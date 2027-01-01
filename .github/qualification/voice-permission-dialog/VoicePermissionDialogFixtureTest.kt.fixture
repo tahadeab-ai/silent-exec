@@ -1,0 +1,299 @@
+package com.silentexec.android
+
+import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Instrumentation
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.layout.LayoutInfo
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.SilentExecSessionViewModel
+import com.silentexec.android.voice.VoicePermissionFixtureDispatch
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * Actual Settings and Android permission dialog, fixture-only inert voice backend.
+ * NEVER install the fixture APK on a personal device. No microphone, audio,
+ * provider, model, or ordinary product APK is exercised.
+ */
+class VoicePermissionDialogFixtureTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun actualSettingsGrantRequiresFreshMicTapToDispatchOnlyFakeVoice() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("voicePermissionDialogFixture"))
+        assertEquals(31, Build.VERSION.SDK_INT)
+        assertEquals("com.silentexec.android.debug", ctx.packageName)
+        assertNull(checkNotNull(ctx.getSystemService(ConnectivityManager::class.java)).activeNetwork)
+        assertNull(SilentExecAccessibilityService.get())
+        assertEquals(PackageManager.PERMISSION_DENIED, ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+        assertEquals(0, VoicePermissionFixtureDispatch.startRequests.get())
+        assertEquals(0, VoicePermissionFixtureDispatch.platformAttempts.get())
+        assertEquals(0, VoicePermissionFixtureDispatch.speakAttempts.get())
+
+        val settings = AppSettings(ctx)
+        settings.inferenceSource = InferenceSource.OFFLINE
+        settings.activeModelFile = ""
+        settings.onboardingReadinessShown = true
+        val automation = inst.uiAutomation
+        val oldFlags = automation.serviceInfo.flags
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
+        var owner: MainActivity? = null
+        try {
+            withFixtureLocale(inst, "en") {
+                val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                owner = activity
+                awaitUiFixtureOwner(inst, activity)
+                lateinit var vm: SilentExecSessionViewModel
+                inst.runOnMainSync { vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java] }
+                awaitState(inst) { vm.chatState.historyLoaded && vm.uiState.activeTab == AgentTab.CHAT }
+                lateinit var session: String
+                var count = -1
+                val draft = "Synthetic voice permission fixture draft"
+                inst.runOnMainSync {
+                    assertFalse(vm.uiState.isArabic)
+                    assertFalse(vm.uiState.microphoneEnabled)
+                    assertTrue(vm.chatState.acceptComposerText(draft))
+                    session = vm.chatState.activeSessionId
+                    count = vm.chatState.messages.size
+                }
+                fun unchanged(expectedStarts: Int) {
+                    inst.runOnMainSync {
+                        assertSame(activity, MainActivity.activeInstance)
+                        assertEquals(session, vm.chatState.activeSessionId)
+                        assertEquals(draft, vm.chatState.composerText)
+                        assertEquals(count, vm.chatState.messages.size)
+                        assertFalse(vm.chatState.isStreaming)
+                        assertFalse(vm.chatState.isModelLoading)
+                        assertFalse(vm.uiState.isRunning)
+                        assertFalse(vm.chatModelWork.hasOutstandingWork())
+                        assertFalse(vm.agentModelWork.hasOutstandingWork())
+                        assertNull(vm.activeEngine)
+                    }
+                    assertEquals(expectedStarts, VoicePermissionFixtureDispatch.startRequests.get())
+                    assertEquals(0, VoicePermissionFixtureDispatch.platformAttempts.get())
+                    assertEquals(0, VoicePermissionFixtureDispatch.speakAttempts.get())
+                    assertNull(checkNotNull(ctx.getSystemService(ConnectivityManager::class.java)).activeNetwork)
+                }
+                fun mark(value: String) = inst.sendStatus(2, Bundle().apply { putString("voice_permission_fixture", value) })
+                fun tap(node: SemanticsNodeInteraction) {
+                    node.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+                    assertEquals(node.getUnclippedBoundsInRoot(), node.getBoundsInRoot())
+                    node.performTouchInput { click() }
+                }
+                unchanged(0)
+                mark("actual_permission_denied_initial_idle")
+                tap(compose.onNodeWithTag("silentexec_nav_settings"))
+                awaitState(inst) { vm.uiState.activeTab == AgentTab.SETTINGS }
+                tap(compose.onNodeWithText("Permissions & skills").performScrollTo())
+                tap(compose.onNodeWithText("Manage permissions").performScrollTo())
+                awaitState(inst) { vm.uiState.showPermissionsHub }
+                val micTitle = activity.getString(R.string.perm_hub_mic_title)
+                val micSubtitle = activity.getString(R.string.perm_hub_mic_subtitle)
+                val allow = activity.getString(R.string.perm_hub_action_allow)
+                val otherTitles = listOf(
+                    R.string.perm_hub_title, R.string.perm_hub_a11y_title,
+                    R.string.perm_hub_overlay_title, R.string.perm_hub_battery_title,
+                    R.string.perm_hub_notif_title, R.string.perm_hub_shizuku_title
+                ).map(activity::getString)
+                assertEquals(6, otherTitles.toSet().size)
+                compose.onNodeWithText(micTitle, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+                assertEquals(PackageManager.PERMISSION_DENIED, ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+                inst.runOnMainSync { assertFalse(vm.uiState.microphoneEnabled) }
+                // Real layout ancestry identifies the nearest row containing the exact
+                // mic title, subtitle and its own clickable Allow in the unmerged tree.
+                // A shared sheet ancestor with any other permission title is not a row.
+                val initialMic = microphoneAction(micTitle, micSubtitle, allow, otherTitles)
+                initialMic.performScrollTo()
+                compose.waitForIdle()
+                val freshMic = microphoneAction(micTitle, micSubtitle, allow, otherTitles)
+                compose.onNodeWithText(micTitle, useUnmergedTree = true).assertIsDisplayed()
+                compose.onNodeWithText(micSubtitle, useUnmergedTree = true).assertIsDisplayed()
+                assertEquals(PackageManager.PERMISSION_DENIED, ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+                inst.runOnMainSync { assertFalse(vm.uiState.microphoneEnabled) }
+                tap(freshMic)
+                val systemPackage = grantInActualDialog(inst, ctx.packageManager.getApplicationLabel(ctx.applicationInfo).toString())
+                assertTrue(systemPackage in controllerPackages)
+                mark("actual_system_mic_dialog_foreground_grant_clicked")
+                awaitUiFixtureOwner(inst, activity)
+                awaitState(inst) {
+                    vm.uiState.microphoneEnabled &&
+                        ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                }
+                compose.waitForIdle()
+                SystemClock.sleep(700)
+                unchanged(0)
+                compose.onAllNodesWithText("Voice Mode").assertCountEquals(0)
+                mark("actual_grant_reconciled_no_voice_overlay_or_fake_dispatch")
+                awaitState(inst) { vm.uiState.showPermissionsHub }
+                tap(compose.onNodeWithText(activity.getString(R.string.perm_hub_dismiss)).performScrollTo())
+                awaitState(inst) { !vm.uiState.showPermissionsHub }
+                tap(compose.onNodeWithTag("silentexec_nav_chat"))
+                awaitState(inst) { vm.uiState.activeTab == AgentTab.CHAT }
+                unchanged(0)
+                compose.onAllNodesWithText("Voice Mode").assertCountEquals(0)
+                // Real composer tap; only the fixture-only inert counter may change.
+                tap(compose.onNodeWithContentDescription("Voice input"))
+                awaitState(inst) { VoicePermissionFixtureDispatch.startRequests.get() == 1 }
+                compose.onNodeWithText("Voice Mode").assertIsDisplayed()
+                unchanged(1)
+                mark("fake_dispatch_only_after_fresh_explicit_composer_tap")
+                tap(compose.onNodeWithContentDescription("Close"))
+                compose.onAllNodesWithText("Voice Mode").assertCountEquals(0)
+                unchanged(1)
+                mark("fixture_completed_no_platform_capture_playback_model_or_requests")
+                inst.runOnMainSync { activity.finish() }
+                owner = null
+            }
+        } finally {
+            owner?.let { inst.runOnMainSync { it.finish() } }
+            automation.serviceInfo = automation.serviceInfo.apply { flags = oldFlags }
+        }
+    }
+
+    private fun awaitState(inst: Instrumentation, predicate: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < end) {
+            var accepted = false
+            inst.runOnMainSync { accepted = predicate() }
+            if (accepted) return
+            SystemClock.sleep(100)
+        }
+        error("Fixture state HOLD")
+    }
+
+    private fun microphoneAction(
+        title: String, subtitle: String, allow: String, otherTitles: List<String>
+    ): SemanticsNodeInteraction {
+        fun ancestors(info: LayoutInfo): List<LayoutInfo> {
+            val chain = generateSequence(info) { it.parentInfo }.take(65).toList()
+            assertTrue("Bounded attached layout ancestry", chain.size in 1..64)
+            assertTrue(chain.all { it.coordinates.isAttached })
+            return chain
+        }
+        fun hasIdentity(chain: List<LayoutInfo>, owner: LayoutInfo): Boolean = chain.any { it === owner }
+        fun exactlyOneText(value: String) = compose.onAllNodesWithText(value, substring = false,
+            useUnmergedTree = true).fetchSemanticsNodes().single()
+        val titleNode = exactlyOneText(title)
+        val subtitleNode = exactlyOneText(subtitle)
+        // All other titles are mandatory on the real non-lazy permission sheet.
+        // Missing/ambiguous titles prove no usable unique row rather than broadening scope.
+        val otherNodes = otherTitles.map(::exactlyOneText)
+        val actionMatcher = hasClickAction() and
+            (hasText(allow, substring = false) or hasAnyDescendant(hasText(allow, substring = false)))
+        val actions = compose.onAllNodes(actionMatcher, useUnmergedTree = true).fetchSemanticsNodes()
+        assertTrue(actions.size in 1..8)
+        val selectedId = compose.runOnIdle {
+            // LayoutInfo is live: inspect attachment and ancestry on the UI thread.
+            val titleChain = ancestors(titleNode.layoutInfo)
+            val subtitleChain = ancestors(subtitleNode.layoutInfo)
+            val otherChains = otherNodes.map { ancestors(it.layoutInfo) }
+            val actionChains = actions.map { it to ancestors(it.layoutInfo) }
+            // First common layout ancestor is the smallest row for this action.
+            val scoped = actionChains.mapNotNull { (action, chain) ->
+                val owner = chain.firstOrNull {
+                    hasIdentity(titleChain, it) && hasIdentity(subtitleChain, it)
+                } ?: return@mapNotNull null
+                if (otherChains.any { hasIdentity(it, owner) }) return@mapNotNull null
+                if (actionChains.count { (_, candidate) -> hasIdentity(candidate, owner) } != 1) return@mapNotNull null
+                action
+            }
+            scoped.single().id
+        }
+        return compose.onNode(actionMatcher and SemanticsMatcher("Exact microphone row action") {
+            it.id == selectedId
+        }, useUnmergedTree = true)
+    }
+
+    private val controllerPackages = setOf("com.android.permissioncontroller", "com.google.android.permissioncontroller")
+    private fun grantInActualDialog(inst: Instrumentation, expectedLabel: String): String {
+        assertTrue(expectedLabel.isNotBlank() && expectedLabel.length <= 128 &&
+            expectedLabel.none { Character.isISOControl(it) })
+        val context = inst.targetContext
+        val pm = context.packageManager
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        fun requireSystemController(pkg: String) {
+            assertTrue(pkg in controllerPackages)
+            val info = pm.getApplicationInfo(pkg, 0)
+            assertTrue(info.flags and ApplicationInfo.FLAG_SYSTEM != 0)
+            assertEquals(PackageManager.SIGNATURE_MATCH, pm.checkSignatures("android", pkg))
+        }
+        fun inspectExact(root: AccessibilityNodeInfo, pkg: String, click: Boolean) {
+            assertEquals(pkg, root.packageName?.toString())
+            val messageId = "$pkg:id/permission_message"
+            val buttonId = "$pkg:id/permission_allow_foreground_only_button"
+            val messages = root.findAccessibilityNodeInfosByViewId(messageId)
+            val buttons = root.findAccessibilityNodeInfosByViewId(buttonId)
+            try {
+                assertEquals(1, messages.size)
+                assertEquals(1, buttons.size)
+                val message = messages.single()
+                val choice = buttons.single()
+                assertTrue(message.refresh())
+                assertTrue(choice.refresh())
+                assertEquals(root.windowId, message.windowId)
+                assertEquals(root.windowId, choice.windowId)
+                assertEquals(pkg, message.packageName?.toString())
+                assertEquals(pkg, choice.packageName?.toString())
+                assertEquals(messageId, message.viewIdResourceName)
+                assertEquals(buttonId, choice.viewIdResourceName)
+                assertTrue(message.isVisibleToUser && message.isEnabled)
+                val text = message.text?.toString().orEmpty()
+                assertTrue(text.length in 1..512 && text.contains(expectedLabel) &&
+                    text.contains("audio", ignoreCase = true))
+                assertTrue(choice.isVisibleToUser && choice.isEnabled && choice.isClickable)
+                assertTrue(choice.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+                assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+                if (click) assertTrue(choice.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            } finally {
+                buttons.forEach { it.recycle() }
+                messages.forEach { it.recycle() }
+            }
+        }
+        while (SystemClock.uptimeMillis() < deadline) {
+            val root = inst.uiAutomation.rootInActiveWindow
+            if (root != null) {
+                try {
+                    val pkg = root.packageName?.toString()
+                    if (pkg != null && pkg in controllerPackages) {
+                        requireSystemController(pkg)
+                        inspectExact(root, pkg, click = false)
+                        val fresh = requireNotNull(inst.uiAutomation.rootInActiveWindow)
+                        try {
+                            assertEquals(root.windowId, fresh.windowId)
+                            assertEquals(pkg, fresh.packageName?.toString())
+                            requireSystemController(pkg)
+                            // Requery both exact nodes from the fresh root, never
+                            // dispatch the first root's cached accessibility node.
+                            inspectExact(fresh, pkg, click = true)
+                            return pkg
+                        } finally { fresh.recycle() }
+                    }
+                } finally { root.recycle() }
+            }
+            SystemClock.sleep(100)
+        }
+        error("Exact system microphone dialog HOLD")
+    }
+}
