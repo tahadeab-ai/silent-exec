@@ -2,7 +2,7 @@ name: Desktop WebView2 pre-app boundary diagnostic
 
 on:
   push:
-    branches: ['qual/desktop-native-webview2-pre-app-8bb70b4-v2']
+    branches: ['qual/desktop-native-webview2-pre-app-42d6349-v3']
     paths: ['.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml']
 
 permissions:
@@ -10,11 +10,11 @@ permissions:
 
 jobs:
   native-webview2-pre-app:
-    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-webview2-pre-app-8bb70b4-v2' && github.event.sender.login == github.repository_owner
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-webview2-pre-app-42d6349-v3' && github.event.sender.login == github.repository_owner
     runs-on: windows-2022
     timeout-minutes: 12
     concurrency:
-      group: silentexec-native-webview2-pre-app-8bb70b4-v2
+      group: silentexec-native-webview2-pre-app-42d6349-v3
       cancel-in-progress: false
     steps:
       - name: Checkout exact candidate
@@ -30,7 +30,7 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.sha }}
         run: |
-          $base = '8bb70b4d4aa5c3be45cf41b65d5073f4d4289ef1'
+          $base = '42d6349ce77c435aa8f60f49e826fba3b1729e76'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact checkout head required' }
           # Only the first creation push of the exact audited branch is admitted.
@@ -39,18 +39,20 @@ jobs:
           if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
               $event['created'] -isnot [bool] -or !$event['created'] -or
               $event['deleted'] -isnot [bool] -or $event['deleted'] -or
-              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-webview2-pre-app-8bb70b4-v2' -or
-              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-webview2-pre-app-8bb70b4-v2' -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-webview2-pre-app-42d6349-v3' -or
+              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-webview2-pre-app-42d6349-v3' -or
               $env:GITHUB_SHA -cne $head -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_WORKFLOW_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml@refs/heads/qual/desktop-native-webview2-pre-app-8bb70b4-v2') {
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml@refs/heads/qual/desktop-native-webview2-pre-app-42d6349-v3') {
             throw 'Exact first branch creation and workflow admission HOLD'
           }
           $parent = (git rev-list --parents -n 1 HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact direct parent required' }
+          $workflowPath = '.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml'
+          $preimage = (git rev-parse --verify "${base}:$workflowPath").Trim()
+          if ($LASTEXITCODE -ne 0 -or $preimage -cne '1d46eb63dd402c2c4d9bdd6bab1fb1227f2854fd') { throw 'Exact prior workflow required' }
           $allowed = @(
-            "A`tdesktop-app/ui/tests/native_webview2_pre_app_diagnostic.py",
-            "A`t.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml"
+            "M`t.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml"
           )
           $observed = @(git diff --name-status --no-renames $base HEAD)
           if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
@@ -204,6 +206,30 @@ jobs:
           # On failure emit only fixed boundary names and HOLD, never paths,
           # process/driver output, exceptions, ports, URLs or private data.
           $lines | Where-Object { $_ -cin $expected -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' } | Select-Object -First 49 | Write-Output
+          # Report only fixed categorical/count evidence about the original
+          # raw merged output and unmodified native exit status. Never echo
+          # an unknown row, even if one resembles a known diagnostic.
+          if (($code -isnot [int] -and $code -isnot [long] -and $code -isnot [uint32]) -or
+              [long]$code -lt -2147483648L -or [long]$code -gt 4294967295L) {
+            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_RECEIPT_EXIT_TYPE_HOLD'
+            throw 'Pre-app diagnostic exit type HOLD'
+          }
+          if ($lines.Count -gt 4096) {
+            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_RECEIPT_COUNT_BOUND_HOLD'
+            throw 'Pre-app diagnostic output bound HOLD'
+          }
+          $holds = @($lines | Where-Object { $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' }).Count
+          $unknown = @($lines | Where-Object { $_ -cnotin $expected -and $_ -cne 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -and $_ -cne 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' }).Count
+          $order = 'MATCH'
+          if ($lines.Count -ne $expected.Count) { $order = 'DIFF' }
+          else {
+            for ($i=0; $i -lt $expected.Count; $i++) {
+              if ($lines[$i] -cne $expected[$i]) { $order = 'DIFF'; break }
+            }
+          }
+          Write-Output "SILENTEXEC_NATIVE_WEBVIEW2_DIAG_RECEIPT EXIT=$([long]$code) ROWS=$($lines.Count) UNKNOWN=$unknown HOLDS=$holds ORDER=$order"
+          # Exactly the same success conditions as V2; no line filtering or
+          # status normalization is used for the actual admission decision.
           if ($code -ne 0 -or $lines.Count -ne $expected.Count) { throw 'Pre-app diagnostic HOLD' }
           for ($i=0; $i -lt $expected.Count; $i++) {
             if ($lines[$i] -cne $expected[$i]) { throw 'Pre-app diagnostic order differs' }
@@ -218,7 +244,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --cached --exit-code
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code 8bb70b4d4aa5c3be45cf41b65d5073f4d4289ef1 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          git diff --exit-code 42d6349ce77c435aa8f60f49e826fba3b1729e76 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
           $trackedCache = @(git ls-files -- $cache)
