@@ -1,0 +1,147 @@
+package com.silentexec.android
+
+import android.Manifest
+import android.app.Instrumentation
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.PerformanceMetrics
+import com.silentexec.android.core.VoicePermissionFixtureOcrGuard
+import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.SilentExecSessionViewModel
+import com.silentexec.android.voice.VoicePermissionFixtureDispatch
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * Actual composer while RECORD_AUDIO remains denied; inert fixture voice backend.
+ * Never inspect or interact with an external permission controller. No grant,
+ * audio, OCR, model, provider, or personal device is used.
+ */
+class VoicePermissionDeniedFixtureTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun actualDeniedComposerTapNeverOpensOrDispatchesVoice() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("voicePermissionDeniedFixture"))
+        assertEquals(31, Build.VERSION.SDK_INT)
+        assertEquals("com.silentexec.android.debug", ctx.packageName)
+        fun assertDeniedAndInert() {
+            assertEquals(PackageManager.PERMISSION_DENIED, ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+            assertNull(checkNotNull(ctx.getSystemService(ConnectivityManager::class.java)).activeNetwork)
+            assertNull(SilentExecAccessibilityService.get())
+            assertEquals(0, VoicePermissionFixtureDispatch.overlayOpenRequests.get())
+            assertEquals(0, VoicePermissionFixtureDispatch.startRequests.get())
+            assertEquals(0, VoicePermissionFixtureDispatch.platformAttempts.get())
+            assertEquals(0, VoicePermissionFixtureDispatch.speakAttempts.get())
+            assertEquals(0, VoicePermissionFixtureOcrGuard.attempts.get())
+            assertEquals(0L, PerformanceMetrics.modelLoadMs)
+            assertTrue(PerformanceMetrics.lastLoadedModelName.isEmpty())
+            assertEquals(0L, PerformanceMetrics.lastFirstTokenMs)
+            assertNull(PerformanceMetrics.lastAgentStep())
+        }
+        fun mark(value: String) =
+            inst.sendStatus(2, Bundle().apply { putString("voice_permission_fixture", value) })
+        assertDeniedAndInert()
+        val settings = AppSettings(ctx)
+        settings.inferenceSource = InferenceSource.OFFLINE
+        settings.activeModelFile = ""
+        settings.onboardingReadinessShown = true
+        var owner: MainActivity? = null
+        try {
+            withFixtureLocale(inst, "en") {
+                val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                owner = activity
+                awaitUiFixtureOwner(inst, activity)
+                lateinit var vm: SilentExecSessionViewModel
+                inst.runOnMainSync { vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java] }
+                awaitState(inst) {
+                    vm.chatState.historyLoaded && vm.uiState.activeTab == AgentTab.CHAT &&
+                        activity.hasWindowFocus()
+                }
+                lateinit var session: String
+                var count = -1
+                val draft = "Synthetic denied voice fixture draft"
+                inst.runOnMainSync {
+                    assertFalse(vm.uiState.isArabic)
+                    assertFalse(vm.uiState.microphoneEnabled)
+                    assertTrue(vm.chatState.acceptComposerText(draft))
+                    session = vm.chatState.activeSessionId
+                    count = vm.chatState.messages.size
+                }
+                fun unchanged(expectFocus: Boolean) {
+                    inst.runOnMainSync {
+                        assertSame(activity, MainActivity.activeInstance)
+                        assertFalse(activity.isDestroyed || activity.isFinishing)
+                        assertEquals(expectFocus, activity.hasWindowFocus())
+                        assertEquals(AgentTab.CHAT, vm.uiState.activeTab)
+                        assertFalse(vm.uiState.microphoneEnabled)
+                        assertEquals(session, vm.chatState.activeSessionId)
+                        assertEquals(draft, vm.chatState.composerText)
+                        assertEquals(count, vm.chatState.messages.size)
+                        assertFalse(vm.chatState.isStreaming)
+                        assertFalse(vm.chatState.isModelLoading)
+                        assertFalse(vm.uiState.isRunning)
+                        assertFalse(vm.chatModelWork.hasOutstandingWork())
+                        assertFalse(vm.agentModelWork.hasOutstandingWork())
+                        assertNull(vm.activeEngine)
+                        assertTrue(settings.activeModelFile.isEmpty())
+                        assertTrue(vm.uiState.activeModelFile.isEmpty())
+                        assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
+                    }
+                    assertDeniedAndInert()
+                }
+                compose.waitForIdle()
+                compose.onAllNodesWithText("Voice Mode").assertCountEquals(0)
+                unchanged(expectFocus = true)
+                mark("actual_denied_owned_composer_idle")
+                // This is the only UI action. It targets the exact owned app
+                // composer control, not any external permission UI.
+                val mic = compose.onNodeWithContentDescription("Voice input")
+                mic.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+                assertEquals(mic.getUnclippedBoundsInRoot(), mic.getBoundsInRoot())
+                mic.performTouchInput { click() }
+                // Observe ONLY our Activity's focus bit. No external window,
+                // controller package, accessibility node or permission dialog
+                // is inspected, and no external navigation or action is taken.
+                awaitState(inst) { !activity.hasWindowFocus() }
+                unchanged(expectFocus = false)
+                mark("actual_owned_focus_lost_after_denied_composer_tap")
+                SystemClock.sleep(700)
+                unchanged(expectFocus = false)
+                mark("actual_still_denied_no_overlay_dispatch_draft_preserved")
+                // End only the exact owned Activity. The runner subsequently
+                // proves denial and tears down the entire owned emulator.
+                inst.runOnMainSync { activity.finish() }
+                owner = null
+            }
+        } finally {
+            owner?.let { inst.runOnMainSync { it.finish() } }
+        }
+    }
+
+    private fun awaitState(inst: Instrumentation, predicate: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < end) {
+            var accepted = false
+            inst.runOnMainSync { accepted = predicate() }
+            if (accepted) return
+            SystemClock.sleep(100)
+        }
+        error("Denied composer fixture state HOLD")
+    }
+}
