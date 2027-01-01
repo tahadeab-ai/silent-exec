@@ -401,6 +401,10 @@ fn execute(prepared: &Prepared, approved_ms: u64, backend: &mut impl Backend,
 }
 
 #[cfg(test)]
+#[path = "agent_readonly_workspace_session.rs"]
+mod session;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
