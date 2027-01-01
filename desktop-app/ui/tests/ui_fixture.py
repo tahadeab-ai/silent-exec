@@ -78,6 +78,7 @@ MOCK = r"""
    lostReturned:null, lateDelivered:null, buttonClicks:[], submitCount:0, submits:[],
    holdNextConfig:false, failNextConfig:false, configResume:null, failNextArchive:false, failNextHistoryReload:false,
    selectionResume:null, selectionReturned:false, mismatchedTestOnce:false,
+   receiptReloadMismatch:null,
    archives:[],
    savedMode() {return config.mode;}, savedEndpoint() {return config.ollama_url;},
    savedAgentModel() {return config.ollama_model;}, savedChatModel() {return chatModel;},
@@ -151,6 +152,21 @@ MOCK = r"""
     case "local_chat_list":
       if(controls.failNextHistoryReload) {controls.failNextHistoryReload=false;throw new Error("Synthetic authoritative reload failed");}
       if(failInitialHistory) {failInitialHistory=false; throw new Error("Synthetic initial history read failed");}
+      if(controls.receiptReloadMismatch) {
+        // Corrupt only the synthetic authoritative DTO; the committed stored
+        // history and exact current receipt remain unchanged.
+        const copy=structuredClone(sessions);
+        const candidate=copy.find(s=>s.id===controls.receiptReloadMismatch.session);
+        const offset=controls.receiptReloadMismatch.offset;
+        if(!candidate || candidate.temporary || candidate.messages.length!==offset+4)
+          throw new Error("Synthetic receipt mismatch requires the exact saved history and later pair");
+        if(controls.receiptReloadMismatch.kind==="prefix") candidate.messages[0].content="Synthetic changed prefix";
+        else if(controls.receiptReloadMismatch.kind==="committed_user") candidate.messages[offset].content="Synthetic changed committed input";
+        else if(controls.receiptReloadMismatch.kind==="odd_suffix") candidate.messages.pop();
+        else if(controls.receiptReloadMismatch.kind==="blank_suffix") candidate.messages[offset+3].content="  ";
+        else throw new Error("Invalid synthetic receipt mismatch");
+        return copy;
+      }
       return structuredClone(sessions);
     case "local_chat_new": {
       const session={id:++nextSession,title:"",messages:[],last_omitted_pairs:0};
@@ -228,7 +244,8 @@ MOCK = r"""
       const text=request.attachment ? evidence.get(request.attachment.attachment_id) : null;
       const answer=text ? (request.mode==="staleAttachmentResult" ? "Synthetic repeated reply: "+text : "Synthetic reply: "+text) :
         request.mode==="staleReviewedSend" ? "Synthetic reply to reviewed history" :
-        request.mode==="staleReloadReviewedSend" ? "Synthetic reply after explicit reload" : "No directly selected file";
+        request.mode==="staleReloadReviewedSend" ? "Synthetic reply after explicit reload" :
+        request.mode.startsWith("lostErrorExternalAppend") ? "Original committed reply: "+request.input : "No directly selected file";
       // Preview deliberately differs from authoritative reply: never persist
       // UI-assembled stream text when the real final session is returned.
       delta(" continuation");
@@ -258,6 +275,23 @@ MOCK = r"""
       if(request.mode==="lostResult") {
         await waitFor("lostResultResume");
         controls.lostReturned=structuredClone(request.ticket);
+      }
+      if(["lostErrorExternalAppend","lostErrorExternalAppendPrefixMismatch","lostErrorExternalAppendOffsetMismatch",
+          "lostErrorExternalAppendOddSuffix","lostErrorExternalAppendBlankSuffix"].includes(request.mode)) {
+        if(item.temporary || request.attachment || item.messages.length<4)
+          throw new Error("Synthetic post-commit append requires saved conversation with prefix");
+        const offset=item.messages.length-2;
+        // A second instance appends only after finish() releases the original
+        // native/mock ticket. The native receipt still identifies original
+        // commit; the later pair shares no ticket or renderer submit.
+        const kind=request.mode==="lostErrorExternalAppendPrefixMismatch" ? "prefix" :
+          request.mode==="lostErrorExternalAppendOffsetMismatch" ? "committed_user" :
+          request.mode==="lostErrorExternalAppendOddSuffix" ? "odd_suffix" :
+          request.mode==="lostErrorExternalAppendBlankSuffix" ? "blank_suffix" : null;
+        item.messages.push({role:"user",content:kind ? request.input : "External later question"},
+          {role:"assistant",content:"External later reply: "+request.input});
+        if(kind) controls.receiptReloadMismatch={session:item.id,offset,kind};
+        throw new Error("Synthetic response lost after commit plus external append");
       }
       if(request.mode==="lostError") throw new Error("Synthetic response lost after commit");
       return result;
@@ -858,6 +892,75 @@ def run(output):
                 expect(message).to_have_value("Later independent draft")
                 assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
                 checks += ["stream-lost-result-receipt-reload-stale-response-isolation", "stream-stop-distinct-submit-control-no-implicit-retry"]
+
+                # The exact saved ticket can commit before the start response
+                # is lost and a cooperating second instance append a later pair.
+                # Reconcile the original position, keep the entire later history,
+                # and never infer/reserve a second time.
+                def receipt_counts():
+                    return page.evaluate("""() => ({
+                        reserves:window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length,
+                        starts:window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length,
+                        lists:window.__fixtureCalls.filter(c=>c==='local_chat_list').length
+                    })""")
+                first_counts=receipt_counts()
+                mode("lostErrorExternalAppend")
+                message.fill("Committed before another instance")
+                send.click()
+                expect(message).to_have_value("")
+                expect(send).to_be_disabled()
+                expect(page.get_by_text("Committed before another instance",exact=True)).to_be_visible()
+                expect(page.get_by_text("Original committed reply: Committed before another instance",exact=True)).to_be_visible()
+                expect(page.get_by_text("External later question",exact=True)).to_be_visible()
+                expect(page.get_by_text("External later reply: Committed before another instance",exact=True)).to_be_visible()
+                expect(page.get_by_text("Outcome uncertain",exact=False)).to_have_count(0)
+                assert receipt_counts()=={"reserves":first_counts["reserves"]+1,
+                    "starts":first_counts["starts"]+1,"lists":first_counts["lists"]+1}
+                assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns+4
+                committed_turns+=4
+                assert page.evaluate("window.__fixtureStream.currentTicket()") is None
+                checks.append("committed-saved-receipt-recovers-original-offset-and-full-later-history")
+
+                # Changed prefix, changed committed user at the original
+                # offset, and malformed later suffixes must remain uncertain.
+                # The later pair repeats the same question; neither scanning
+                # nor truncating the suffix can settle the request. Only an
+                # explicit check against the restored authoritative DTO does.
+                for failure_mode,draft in [
+                    ("lostErrorExternalAppendPrefixMismatch","Prefix mismatch committed question"),
+                    ("lostErrorExternalAppendOffsetMismatch","Offset mismatch committed question"),
+                    ("lostErrorExternalAppendOddSuffix","Odd suffix committed question"),
+                    ("lostErrorExternalAppendBlankSuffix","Blank suffix committed question"),
+                ]:
+                    before=receipt_counts()
+                    mode(failure_mode)
+                    message.fill(draft)
+                    send.click()
+                    expect(page.get_by_role("alert")).to_contain_text("Commit was confirmed, but history could not be reloaded")
+                    expect(page.get_by_text("Outcome uncertain",exact=False)).to_be_visible()
+                    expect(message).to_have_value(draft)
+                    expect(send).to_have_count(0)
+                    expect(page.get_by_text("Original committed reply: "+draft,exact=True)).to_have_count(0)
+                    expect(page.get_by_text("External later reply: "+draft,exact=True)).to_have_count(0)
+                    assert receipt_counts()=={"reserves":before["reserves"]+1,
+                        "starts":before["starts"]+1,"lists":before["lists"]+1}
+                    assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns+4
+                    assert page.evaluate("window.__fixtureStream.currentTicket()") is None
+                    page.clock.run_for(64)
+                    assert receipt_counts()=={"reserves":before["reserves"]+1,
+                        "starts":before["starts"]+1,"lists":before["lists"]+1}
+                    page.evaluate("window.__fixtureStream.receiptReloadMismatch=null")
+                    page.get_by_role("button",name="Check request",exact=True).click()
+                    expect(message).to_have_value("")
+                    expect(page.get_by_text(draft,exact=True)).to_have_count(2)
+                    expect(page.get_by_text("Original committed reply: "+draft,exact=True)).to_be_visible()
+                    expect(page.get_by_text("External later reply: "+draft,exact=True)).to_be_visible()
+                    expect(page.get_by_text("Outcome uncertain",exact=False)).to_have_count(0)
+                    assert receipt_counts()=={"reserves":before["reserves"]+1,
+                        "starts":before["starts"]+1,"lists":before["lists"]+2}
+                    committed_turns+=4
+                    assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
+                checks.append("committed-saved-receipt-refuses-prefix-original-offset-and-malformed-suffix")
                 # Reload while temporary chat still exists in the mock. This resets
                 # synthetic process-local data, not a real Tauri native process.
                 old_calls=page.evaluate("window.__fixtureCalls")

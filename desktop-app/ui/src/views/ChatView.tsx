@@ -390,26 +390,40 @@ export function ChatView({ model, isArabic }: Props) {
       run.phase = "committing";
       publish(run);
       try {
-        const matches = (candidate: LocalChatSession | undefined) => Boolean(candidate &&
+        const committedOffset = run.priorMessages.length;
+        const committedEnd = committedOffset + 2;
+        const matches = (candidate: LocalChatSession | undefined, authoritativeReload = false) => Boolean(candidate &&
           candidate.id === run.targetId && Boolean(candidate.temporary) === run.temporary &&
           matchesAttachmentReceipt(candidate, run) &&
-          Array.isArray(candidate.messages) && candidate.messages.length === run.priorMessages.length + 2 &&
+          Array.isArray(candidate.messages) &&
+          (candidate.messages.length === committedEnd ||
+            // Only saved native history can have grown in another instance
+            // after this ticket committed. A returned DTO or temporary
+            // attachment session still needs its exact original length.
+            (authoritativeReload && !run.temporary && !run.attachment &&
+              candidate.messages.length > committedEnd &&
+              (candidate.messages.length - committedEnd) % 2 === 0 &&
+              candidate.messages.slice(committedEnd).every((later, index) =>
+                later?.role === (index % 2 === 0 ? "user" : "assistant") &&
+                typeof later.content === "string" && later.content.trim()))) &&
           run.priorMessages.every((prior, index) => candidate.messages[index]?.role === prior.role &&
             candidate.messages[index]?.content === prior.content) &&
-          candidate.messages[candidate.messages.length - 2]?.role === "user" &&
-          candidate.messages[candidate.messages.length - 2]?.content === run.input &&
-          candidate.messages[candidate.messages.length - 1]?.role === "assistant" &&
-          typeof candidate.messages[candidate.messages.length - 1]?.content === "string" &&
-          candidate.messages[candidate.messages.length - 1].content.trim());
+          candidate.messages[committedOffset]?.role === "user" &&
+          candidate.messages[committedOffset]?.content === run.input &&
+          candidate.messages[committedOffset + 1]?.role === "assistant" &&
+          typeof candidate.messages[committedOffset + 1]?.content === "string" &&
+          candidate.messages[committedOffset + 1].content.trim());
         let item = matches(returned) ? returned : undefined;
+        let authoritativeReload = false;
         // A lost/mismatched result is never reconstructed from streamed text.
         // Reload the native authoritative history using the confirmed receipt.
         if (!item) {
           const list = await tauriInvoke<LocalChatSession[]>("local_chat_list");
           item = list.find((candidate) => candidate.id === run.targetId);
+          authoritativeReload = true;
         }
         if (!isCurrent(run)) return false;
-        if (!item || !matches(item)) throw new Error("Confirmed complete exchange not found.");
+        if (!item || !matches(item, authoritativeReload)) throw new Error("Confirmed complete exchange not found.");
         const id = item.id;
         putSession(item, false);
         setDrafts((previous) => previous[id] === run.draft ? { ...previous, [id]: "" } : previous);
