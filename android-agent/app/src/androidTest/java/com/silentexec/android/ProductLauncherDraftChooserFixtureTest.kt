@@ -51,6 +51,8 @@ class ProductLauncherDraftChooserFixtureTest {
     private lateinit var activity: MainActivity
     private lateinit var vm: SilentExecSessionViewModel
     private var goal = "Enable focus mode if available"
+    private var fixtureArabic = false
+    private fun label(en: String, ar: String) = if (fixtureArabic) ar else en
 
     private fun <T> main(block: () -> T): T {
         var result: T? = null
@@ -187,9 +189,9 @@ class ProductLauncherDraftChooserFixtureTest {
         }
         val ready = await(15_000) { find() != null }
         if (!ready) observeChooser(when (label) {
-            "Load apps" -> "load_timeout"
-            "Use selected app" -> "select_timeout"
-            "Cancel" -> "cancel_timeout"
+            "Load apps", "عرض التطبيقات" -> "load_timeout"
+            "Use selected app", "اختيار التطبيق" -> "select_timeout"
+            "Cancel", "إلغاء" -> "cancel_timeout"
             "Approve app access" -> "review_timeout"
             else -> error("Unexpected synthetic chooser button")
         })
@@ -210,255 +212,176 @@ class ProductLauncherDraftChooserFixtureTest {
         return result
     }
 
-    private var chooserDiagnosticOrdinal = 0
+    private var chooserSearchOrdinal = 0
 
     private fun pickSyntheticApp() {
-        val targetPkg = inst.context.packageName
-        val targetClass = ProductChooserFixtureActivity::class.java.name
-        val exact = "SilentExec chooser fixture accessibility test\n\u2066$targetPkg\u2069\n\u2066$targetClass\u2069"
-        val started = SystemClock.elapsedRealtime()
-        fun remaining() = (15_000L - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0L)
-        val ordinal = ++chooserDiagnosticOrdinal
+        val ordinal = ++chooserSearchOrdinal
         assertTrue("Bounded synthetic picker invocations", ordinal in 1..16)
-        assertTrue(await(remaining()) {
-            hostRoot()?.findAccessibilityNodeInfosByText("Use selected app")?.any {
-                it.text?.toString() == "Use selected app"
-            } == true && main { activity.productChooserScrollStateForTest()?.idle == true }
+        val exact = "SilentExec chooser fixture accessibility test\n\u2066${inst.context.packageName}\u2069\n\u2066${ProductChooserFixtureActivity::class.java.name}\u2069"
+        val useLabel = label("Use selected app", "اختيار التطبيق")
+        val noMatchText = label("No matching eligible apps. Change or clear search.",
+            "لا توجد تطبيقات مؤهلة مطابقة. غيّر البحث أو امسحه.")
+        val clearLabel = label("Clear search", "مسح البحث")
+        val targetQuery = "chooser fixture accessibility test"
+        fun state() = main { activity.productChooserSearchStateForTest() }
+        fun textIs(expected: String): Boolean = main {
+            (activity.productChooserSearchStateForTest()?.exactInput as? android.widget.EditText)
+                ?.text?.toString() == expected
+        }
+        assertTrue("Actual loaded search projection unavailable", await(15_000L) {
+            hostRoot()?.findAccessibilityNodeInfosByText(useLabel)?.any {
+                it.text?.toString() == useLabel && it.isVisibleToUser
+            } == true && state()?.let { it.queryValid && it.snapshotCount > 0 &&
+                it.resultCount == it.snapshotCount && !it.selected && !it.useEnabled && !it.imeVisible } == true
         })
-        val monitor = requireNotNull(main { activity.productChooserScrollStateForTest() })
-        assertTrue(monitor.idle)
-        fun currentIdle() = main { activity.productChooserScrollStateForTest() }?.takeIf {
-            it.exactMonitor === monitor.exactMonitor && it.idle
+        val initial = requireNotNull(state())
+        assertTrue(textIs(""))
+        if (fixtureArabic) main {
+            val input = initial.exactInput as android.widget.EditText
+            assertEquals(android.view.View.LAYOUT_DIRECTION_RTL, input.layoutDirection)
         }
-        data class Evidence(
-            val generation: Int = -1,
-            val afterGeneration: Int = -1,
-            val rootRefreshed: Boolean = false,
-            val listRefreshed: Boolean = false,
-            val rootSame: Boolean = false,
-            val listSame: Boolean = false,
-            val idle: Boolean = false,
-            val targetExact: Int = -1,
-            val targetVisible: Int = -1,
-            val targetContained: Boolean = false,
-            val parentExact: Boolean = false,
-            val forward: Boolean = false,
-            val backward: Boolean = false,
-            val listNonempty: Boolean = false,
-            val listWithinRoot: Boolean = false
-        )
-        fun emit(iteration: Int, category: String, evidence: Evidence) {
-            check(iteration in 1..32)
-            check(category in setOf("deadline_expired", "monitor_changed_or_busy", "root_unavailable",
-                "root_changed", "list_unavailable_or_ambiguous", "list_changed_or_stale",
-                "list_geometry_unavailable", "target_ambiguous", "target_identity_mismatch",
-                "target_contained", "preaction_reproof_failed", "target_absent_no_forward",
-                "target_partial_no_forward", "forward_ready", "forward_return_false",
-                "forward_true_not_settled", "forward_advanced", "target_state_changed", "iteration_limit"))
-            val e = evidence
-            inst.sendStatus(2, Bundle().apply {
-                // Fixed categories, counts and booleans only. No row text,
-                // component names, raw coordinates, node IDs or tree dump.
-                putString("product_chooser_scroll_iteration",
-                    "picker=$ordinal;iteration=$iteration;category=$category;generation=${e.generation};" +
-                    "after_generation=${e.afterGeneration};root_refreshed=${e.rootRefreshed};" +
-                    "list_refreshed=${e.listRefreshed};root_same=${e.rootSame};list_same=${e.listSame};" +
-                    "idle=${e.idle};target_exact_count=${e.targetExact};target_visible_count=${e.targetVisible};" +
-                    "target_contained=${e.targetContained};target_parent_exact=${e.parentExact};" +
-                    "forward=${e.forward};backward=${e.backward};list_nonempty=${e.listNonempty};" +
-                    "list_within_root=${e.listWithinRoot}")
+
+        fun sameScope(s: com.silentexec.android.ui.ProductChooserSearchStateForTest): Boolean =
+            s.exactInput === initial.exactInput && s.exactSnapshot === initial.exactSnapshot &&
+                s.snapshotCount == initial.snapshotCount
+
+        fun assertFreshNativeList(before: com.silentexec.android.ui.ProductChooserSearchStateForTest,
+                                  after: com.silentexec.android.ui.ProductChooserSearchStateForTest) = main {
+            val old = before.exactList as android.widget.ListView
+            val fresh = after.exactList as android.widget.ListView
+            assertNotSame("Every edited projection owns a new native list", old, fresh)
+            assertNull("Retired list must be detached from the owned shell", old.parent)
+            assertFalse(old.isAttachedToWindow)
+            assertNull("Retired native click listener must be revoked", old.onItemClickListener)
+            assertNull("Retired adapter must be detached", old.adapter)
+            assertTrue("Fresh native list is attached", fresh.isAttachedToWindow)
+            assertNotNull(fresh.onItemClickListener)
+            assertEquals(1, fresh.headerViewsCount)
+            assertEquals(android.widget.AdapterView.INVALID_POSITION, fresh.checkedItemPosition)
+        }
+
+        fun typeThroughActualIme(query: String): com.silentexec.android.ui.ProductChooserSearchStateForTest {
+            val before = requireNotNull(state())
+            assertTrue(sameScope(before) && !before.imeVisible && textIs(""))
+            val root = requireNotNull(hostRoot())
+            val input = allNodes(root).singleOrNull {
+                it.className?.toString() == "android.widget.EditText" && it.isEditable &&
+                    it.isVisibleToUser && it.isEnabled && it.packageName?.toString() == ctx.packageName &&
+                    it.windowId == root.windowId
+            }
+            assertNotNull("Exact visible native search input unavailable", input)
+            tap(requireNotNull(input)) { node, bounds ->
+                assertTrue(node.isEditable && node.windowId == root.windowId)
+                assertTrue(Rect().apply { root.getBoundsInScreen(this) }.contains(bounds))
+            }
+            assertTrue("Actual owned search IME did not become visible", await(8_000L) {
+                state()?.let { sameScope(it) && it.imeVisible } == true
             })
+            // Input is delivered as real key events to the focused native
+            // EditText with a verified visible IME. No direct filter call,
+            // ACTION_SET_TEXT shortcut, paste or private state mutation.
+            inst.sendStringSync(query)
+            assertTrue("Actual focused synthetic search text/projection mismatched", await(8_000L) {
+                state()?.let { sameScope(it) && it.imeVisible && it.revision > before.revision &&
+                    it.queryValid && !it.selected && !it.useEnabled } == true && textIs(query)
+            })
+            val typed = requireNotNull(state())
+            assertFreshNativeList(before, typed)
+            shell("input keyevent KEYCODE_BACK")
+            assertTrue("Android Back must hide IME without dismissing the owned chooser", await(8_000L) {
+                state()?.let { sameScope(it) && !it.imeVisible && it.revision == typed.revision &&
+                    !it.selected && !it.useEnabled } == true && textIs(query)
+            })
+            return requireNotNull(state())
         }
-        fun failClosed(iteration: Int, category: String, evidence: Evidence): Nothing {
-            emit(iteration, category, evidence)
-            throw AssertionError("Synthetic chooser iteration $iteration: $category")
-        }
-        fun exactVisibleList(root: AccessibilityNodeInfo): AccessibilityNodeInfo? =
-            allNodes(root).filter {
-                it.className?.toString() == "android.widget.ListView" && it.isVisibleToUser
-            }.singleOrNull()?.takeIf {
-                it.packageName?.toString() == ctx.packageName && it.windowId == root.windowId
+
+        fun clearActualSearch() {
+            val before = requireNotNull(state())
+            assertTrue(sameScope(before) && !before.imeVisible && !textIs(""))
+            val root = requireNotNull(hostRoot())
+            val clear = allNodes(root).singleOrNull {
+                it.contentDescription?.toString() == clearLabel && it.isVisibleToUser && it.isClickable &&
+                    it.isEnabled && it.packageName?.toString() == ctx.packageName && it.windowId == root.windowId
             }
-        fun advertised(node: AccessibilityNodeInfo, action: Int) = node.actionList.any { it.id == action }
+            assertNotNull("Exact clear-search affordance unavailable", clear)
+            tap(requireNotNull(clear)) { node, bounds ->
+                assertEquals(clearLabel, node.contentDescription?.toString())
+                assertTrue(Rect().apply { root.getBoundsInScreen(this) }.contains(bounds))
+            }
+            assertTrue("User clear must discard selection and restore same immutable snapshot", await(5_000L) {
+                state()?.let { sameScope(it) && it.revision > before.revision &&
+                    it.resultCount == initial.snapshotCount && it.queryValid && !it.selected &&
+                    !it.useEnabled } == true && textIs("")
+            })
+            assertFreshNativeList(before, requireNotNull(state()))
+        }
 
-        var originalRoot: AccessibilityNodeInfo? = null
-        var originalList: AccessibilityNodeInfo? = null
-        var expectedGeneration = monitor.generation
-        repeat(32) { index ->
-            val iteration = index + 1
-            var evidence = Evidence(generation = expectedGeneration)
-            if (remaining() <= 0L) failClosed(iteration, "deadline_expired", evidence)
-            val idle = currentIdle() ?: failClosed(iteration, "monitor_changed_or_busy", evidence)
-            evidence = evidence.copy(generation = idle.generation, idle = idle.idle)
-            if (idle.generation != expectedGeneration)
-                failClosed(iteration, "monitor_changed_or_busy", evidence)
-            val root = hostRoot() ?: failClosed(iteration, "root_unavailable", evidence)
-            val rootRefreshed = root.refresh()
-            val freshRoot = hostRoot()
-            val rootSame = rootRefreshed && freshRoot != null && root == freshRoot &&
-                root.packageName?.toString() == ctx.packageName && root.windowId == freshRoot.windowId &&
-                (originalRoot == null || originalRoot == freshRoot)
-            evidence = evidence.copy(rootRefreshed = rootRefreshed, rootSame = rootSame)
-            if (!rootSame || freshRoot == null) failClosed(iteration, "root_changed", evidence)
-            if (originalRoot == null) originalRoot = freshRoot
-
-            val list = exactVisibleList(freshRoot)
-                ?: failClosed(iteration, "list_unavailable_or_ambiguous", evidence)
-            val listRefreshed = list.refresh()
-            val rootAfterListRefresh = hostRoot()
-            val exactList = rootAfterListRefresh?.let { exactVisibleList(it) }
-            val sameRootAfterList = rootAfterListRefresh != null && rootAfterListRefresh == originalRoot &&
-                rootAfterListRefresh.windowId == freshRoot.windowId
-            val listSame = listRefreshed && exactList != null && list == exactList &&
-                list.packageName?.toString() == ctx.packageName &&
-                list.windowId == freshRoot.windowId &&
-                list.isVisibleToUser && list.isEnabled &&
-                (originalList == null || originalList == exactList)
-            evidence = evidence.copy(rootSame = rootSame && sameRootAfterList,
-                listRefreshed = listRefreshed, listSame = listSame)
-            if (!sameRootAfterList || !listSame || exactList == null || rootAfterListRefresh == null)
-                failClosed(iteration, "list_changed_or_stale", evidence)
-            if (originalList == null) originalList = exactList
-
-            val rootBounds = Rect().apply { rootAfterListRefresh.getBoundsInScreen(this) }
-            val listBounds = Rect().apply { exactList.getBoundsInScreen(this) }
-            evidence = evidence.copy(forward = advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD),
-                backward = advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD),
-                listNonempty = !listBounds.isEmpty, listWithinRoot = !listBounds.isEmpty && rootBounds.contains(listBounds))
-            if (!evidence.listNonempty || !evidence.listWithinRoot)
-                failClosed(iteration, "list_geometry_unavailable", evidence)
-            val matches = rootAfterListRefresh.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
+        fun touchExactMatchedRow(typed: com.silentexec.android.ui.ProductChooserSearchStateForTest) {
+            assertTrue(sameScope(typed) && typed.resultCount == 1 && !typed.selected && !typed.useEnabled)
+            val root = requireNotNull(hostRoot())
+            val matches = root.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
                 .filter { it.text?.toString() == exact }
-            val visible = matches.filter { it.isVisibleToUser }
-            evidence = evidence.copy(targetExact = matches.size, targetVisible = visible.size)
-            if (matches.size > 1 || visible.size > 1)
-                failClosed(iteration, "target_ambiguous", evidence)
-            val row = visible.singleOrNull()
-            val parent = row?.parent
-            val parentExact = parent != null && parent == exactList
-            val rowBounds = Rect().apply { row?.getBoundsInScreen(this) }
-            val contained = row != null && parentExact && !rowBounds.isEmpty &&
-                listBounds.contains(rowBounds) && rootBounds.contains(rowBounds)
-            evidence = evidence.copy(targetContained = contained, parentExact = parentExact)
-            if (row != null && (row.packageName?.toString() != ctx.packageName ||
-                    row.windowId != rootAfterListRefresh.windowId || !parentExact))
-                failClosed(iteration, "target_identity_mismatch", evidence)
-
-            if (contained) {
-                emit(iteration, "target_contained", evidence)
-                observeChooser("row_before_touch")
-                // Reacquire the exact row after the observation and real
-                // native idle. No stale coordinate, fallback or second tap.
-                val touchRoot = requireNotNull(hostRoot())
-                assertEquals(originalRoot, touchRoot)
-                assertEquals(rootAfterListRefresh.windowId, touchRoot.windowId)
-                assertEquals(originalList, exactVisibleList(touchRoot))
-                val touchMatches = touchRoot.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
-                    .filter { it.text?.toString() == exact }
-                assertEquals(1, touchMatches.size)
-                val fresh = touchMatches.singleOrNull {
-                    it.isVisibleToUser && it.packageName?.toString() == ctx.packageName && it.windowId == touchRoot.windowId
-                }
-                assertNotNull("Exact fresh synthetic chooser row unavailable", fresh)
-                tap(requireNotNull(fresh)) { tappedRow, bounds ->
-                    assertEquals(exact, tappedRow.text?.toString())
-                    assertEquals(touchRoot.windowId, tappedRow.windowId)
-                    assertTrue(tappedRow.isClickable && tappedRow.isCheckable && !tappedRow.isChecked)
-                    val tapParent = requireNotNull(tappedRow.parent)
-                    assertTrue(tapParent.refresh())
-                    assertEquals(originalList, tapParent)
-                    assertEquals("android.widget.ListView", tapParent.className?.toString())
-                    assertEquals(ctx.packageName, tapParent.packageName?.toString())
-                    assertEquals(tappedRow.windowId, tapParent.windowId)
-                    assertTrue(tapParent.isVisibleToUser && tapParent.isEnabled)
-                    val tapListBounds = Rect().apply { tapParent.getBoundsInScreen(this) }
-                    assertTrue("Exact row must be contained in visible ListView", tapListBounds.contains(bounds))
-                    assertTrue(tapListBounds.contains(bounds.centerX(), bounds.centerY()))
-                    assertTrue(touchRoot.refresh())
-                    assertEquals(ctx.packageName, touchRoot.packageName?.toString())
-                    assertEquals(touchRoot, requireNotNull(hostRoot()))
-                    assertEquals(tappedRow.windowId, requireNotNull(hostRoot()).windowId)
-                    val touchRootBounds = Rect().apply { touchRoot.getBoundsInScreen(this) }
-                    assertTrue(touchRootBounds.contains(bounds))
-                    val nowIdle = requireNotNull(currentIdle())
-                    assertEquals(idle.generation, nowIdle.generation)
-                    assertTrue("Original chooser deadline expired", remaining() > 0)
-                }
-                observeChooser("row_after_touch")
-                return
+            assertEquals("The filtered exact synthetic row must be unique", 1, matches.size)
+            val row = matches.single()
+            assertTrue(row.isVisibleToUser && row.isCheckable && !row.isChecked &&
+                row.packageName?.toString() == ctx.packageName && row.windowId == root.windowId)
+            tap(row) { node, bounds ->
+                assertEquals(exact, node.text?.toString())
+                val parent = requireNotNull(node.parent)
+                assertTrue(parent.refresh())
+                assertEquals("android.widget.ListView", parent.className?.toString())
+                assertEquals(root.windowId, node.windowId)
+                assertEquals(root.windowId, parent.windowId)
+                assertEquals(ctx.packageName, parent.packageName?.toString())
+                assertTrue(parent.isVisibleToUser && parent.isEnabled)
+                assertTrue(Rect().apply { parent.getBoundsInScreen(this) }.contains(bounds))
+                assertTrue(Rect().apply { root.getBoundsInScreen(this) }.contains(bounds))
+                assertEquals(root, requireNotNull(hostRoot()))
+                val current = requireNotNull(state())
+                assertTrue(sameScope(current) && current.revision == typed.revision &&
+                    !current.selected && !current.useEnabled && !current.imeVisible)
             }
-
-            // Revalidate the same native root/list and exact idle generation
-            // before each original accessibility forward action. The action
-            // must actually be advertised; no blind swipe or backward retry.
-            val beforeActionRoot = hostRoot()
-            val finalRootRefreshed = beforeActionRoot?.refresh() == true
-            val finalListRefreshed = exactList.refresh()
-            val liveRoot = hostRoot()
-            val liveList = liveRoot?.let { exactVisibleList(it) }
-            val beforeActionIdle = currentIdle()
-            val finalRootSame = finalRootRefreshed && liveRoot != null &&
-                beforeActionRoot == liveRoot && liveRoot == originalRoot && liveRoot.windowId == exactList.windowId
-            val finalListSame = finalListRefreshed && liveList != null && liveList == exactList &&
-                exactList == originalList && exactList.packageName?.toString() == ctx.packageName &&
-                exactList.isVisibleToUser && exactList.isEnabled
-            val stillSame = finalRootSame && finalListSame &&
-                beforeActionIdle?.generation == idle.generation && remaining() > 0L
-            evidence = evidence.copy(rootRefreshed = evidence.rootRefreshed && finalRootRefreshed,
-                listRefreshed = evidence.listRefreshed && finalListRefreshed,
-                rootSame = evidence.rootSame && finalRootSame,
-                listSame = evidence.listSame && finalListSame,
-                idle = beforeActionIdle?.idle == true,
-                forward = advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD),
-                backward = advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
-            if (!stillSame || liveRoot == null || liveList == null)
-                failClosed(iteration, "preaction_reproof_failed", evidence)
-            val liveRootBounds = Rect().apply { liveRoot.getBoundsInScreen(this) }
-            val liveListBounds = Rect().apply { liveList.getBoundsInScreen(this) }
-            val liveMatches = liveRoot.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
-                .filter { it.text?.toString() == exact }
-            val liveVisible = liveMatches.filter { it.isVisibleToUser }
-            val liveRow = liveVisible.singleOrNull()
-            val liveParentExact = liveRow?.parent == liveList && liveRow != null
-            val liveRowBounds = Rect().apply { liveRow?.getBoundsInScreen(this) }
-            val liveContained = liveRow != null && liveParentExact && !liveRowBounds.isEmpty &&
-                liveListBounds.contains(liveRowBounds) && liveRootBounds.contains(liveRowBounds)
-            val unchangedTarget = liveMatches.size == matches.size && liveVisible.size == visible.size &&
-                liveRow == row && liveContained == contained && liveParentExact == parentExact
-            evidence = evidence.copy(targetExact = liveMatches.size, targetVisible = liveVisible.size,
-                targetContained = liveContained, parentExact = liveParentExact,
-                listNonempty = !liveListBounds.isEmpty,
-                listWithinRoot = !liveListBounds.isEmpty && liveRootBounds.contains(liveListBounds))
-            if (liveMatches.size > 1 || liveVisible.size > 1)
-                failClosed(iteration, "target_ambiguous", evidence)
-            if (!unchangedTarget || (liveRow != null && (liveRow.packageName?.toString() != ctx.packageName ||
-                        liveRow.windowId != liveRoot.windowId || !liveParentExact)))
-                failClosed(iteration, "target_state_changed", evidence)
-            if (!evidence.listNonempty || !evidence.listWithinRoot)
-                failClosed(iteration, "list_geometry_unavailable", evidence)
-            if (!evidence.forward) failClosed(iteration,
-                if (row == null) "target_absent_no_forward" else "target_partial_no_forward", evidence)
-            if (!exactList.isScrollable || currentIdle()?.generation != idle.generation ||
-                hostRoot() != originalRoot || remaining() <= 0L)
-                failClosed(iteration, "preaction_reproof_failed", evidence)
-            if (!advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
-                failClosed(iteration, if (row == null) "target_absent_no_forward" else "target_partial_no_forward",
-                    evidence.copy(forward = false))
-            emit(iteration, "forward_ready", evidence)
-            if (!exactList.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
-                failClosed(iteration, "forward_return_false", evidence)
-            // Same real API31 native idle/generation gate; no guessed delay.
-            val settled = await(remaining()) {
-                currentIdle()?.let { it.generation > idle.generation } == true
-            }
-            val afterIdle = currentIdle()
-            evidence = evidence.copy(afterGeneration = afterIdle?.generation ?: -1)
-            if (!settled || afterIdle == null || afterIdle.generation <= idle.generation)
-                failClosed(iteration, "forward_true_not_settled", evidence)
-            expectedGeneration = afterIdle.generation
-            emit(iteration, "forward_advanced", evidence)
+            assertTrue("Actual exact row touch must enable selection, never launch", await(5_000L) {
+                state()?.let { sameScope(it) && it.revision == typed.revision &&
+                    it.resultCount == 1 && it.selected && it.useEnabled } == true
+            })
+            assertNull(main { activity.productLauncherDraftForTest() })
+            assertNull(main { activity.productAppOpenApprovalForTest() })
+            assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
         }
-        failClosed(32, "iteration_limit", Evidence(generation = expectedGeneration))
+
+        var noMatch = false
+        var clearedSelection = false
+        if (ordinal == 1) {
+            val missing = typeThroughActualIme("zzsyntheticnomatchzz")
+            assertEquals(0, missing.resultCount)
+            assertFalse(missing.useEnabled)
+            val root = requireNotNull(hostRoot())
+            assertTrue(root.findAccessibilityNodeInfosByText(noMatchText).any {
+                it.text?.toString() == noMatchText && it.isVisibleToUser &&
+                    it.packageName?.toString() == ctx.packageName && it.windowId == root.windowId
+            })
+            noMatch = true
+            clearActualSearch()
+        }
+        val typed = typeThroughActualIme(targetQuery)
+        assertEquals("A user-typed exact synthetic search should expose one row, not auto-select it",
+            1, typed.resultCount)
+        touchExactMatchedRow(typed)
+        if (ordinal == 1) {
+            // Genuine user Clear invalidates the already checked choice.
+            // Re-entering the same query still cannot revive it (A→empty→A).
+            clearActualSearch()
+            val repeated = typeThroughActualIme(targetQuery)
+            assertTrue(repeated.revision > typed.revision && !repeated.selected && !repeated.useEnabled)
+            clearedSelection = true
+            touchExactMatchedRow(repeated)
+        }
+        inst.sendStatus(2, Bundle().apply {
+            putString("product_chooser_search_fixture",
+                "picker=$ordinal;ime_verified=true;snapshot_same=true;target_unique=true;no_auto_select=true;" +
+                "no_match_tested=$noMatch;checked_choice_cleared=$clearedSelection;exact_row_touched=true")
+        })
     }
 
     private fun reviewButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? =
@@ -921,9 +844,12 @@ class ProductLauncherDraftChooserFixtureTest {
     @Test fun actualVisibleChooserStagesOnlyAndRotationRevokes() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("productLauncherChooserFixture") == "true")
         val fixtureMode = InstrumentationRegistry.getArguments().getString("productOpenMode")
-        assertTrue(fixtureMode == "normal" || fixtureMode == "postclaim" || fixtureMode == "review200")
+        assertTrue(fixtureMode == "normal" || fixtureMode == "postclaim" || fixtureMode == "review200" ||
+            fixtureMode == "searchArabic200")
+        fixtureArabic = fixtureMode == "searchArabic200"
         val largeReview = fixtureMode == "review200"
         if (largeReview) goal = "Inspect the selected synthetic application and determine whether the focus mode option is visible; this is a deliberately long draft used to verify that the app-open review presents all details before approval."
+        if (fixtureArabic) goal = "افتح التطبيق التجريبي المختار للتحقق من شاشته فقط مع الحفاظ على نص المهمة دون تنفيذ أي إجراء إضافي."
         assumeTrue(BuildConfig.DEBUG && ctx.packageName == "com.silentexec.android.debug")
         assumeTrue(android.os.Build.VERSION.SDK_INT == 31 &&
             android.os.Build.SUPPORTED_ABIS.contains("x86_64"))
@@ -956,7 +882,7 @@ class ProductLauncherDraftChooserFixtureTest {
             settings.executionMode = ExecutionMode.INTERACTIVE
             settings.fastRouterEnabled = true
             settings.onboardingReadinessShown = true
-            settings.setLanguageAndApply("en")
+            settings.setLanguageAndApply(if (fixtureArabic) "ar" else "en")
             activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
             main {
@@ -968,7 +894,7 @@ class ProductLauncherDraftChooserFixtureTest {
                     activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
                     vm.hasRuntimeAdmission() && vm.chatState.historyLoaded && !vm.chatState.historyInteractionBlocked
             } })
-            if (largeReview) main {
+            if (largeReview || fixtureArabic) main {
                 val bounds = activity.windowManager.currentWindowMetrics.bounds
                 assertEquals(360, bounds.width()); assertEquals(640, bounds.height())
                 assertEquals(160, activity.resources.configuration.densityDpi)
@@ -978,7 +904,7 @@ class ProductLauncherDraftChooserFixtureTest {
                 .performTouchInput { click() }
             assertTrue(await(8_000) { main { vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.isAgentMode } })
             val prior = main { vm.chatState.composerText }
-            val exact = hasText(prior.ifEmpty { "What should I do?" })
+            val exact = hasText(prior.ifEmpty { label("What should I do?", "ماذا تريد أن أفعل؟") })
             compose.onNode(hasSetTextAction() and (exact or hasAnyDescendant(exact)))
                 .assertIsDisplayed().assertIsEnabled().performTextReplacement(goal)
             compose.waitForIdle()
@@ -988,9 +914,9 @@ class ProductLauncherDraftChooserFixtureTest {
             assertTrue(main { activity.enableProductReviewQualificationForTest() })
             workspaceNode("product_select_app").assertIsDisplayed().assertIsEnabled()
                 .performTouchInput { click() }
-            tapButton("Load apps")
+            tapButton(label("Load apps", "عرض التطبيقات"))
             pickSyntheticApp()
-            tapButton("Use selected app")
+            tapButton(label("Use selected app", "اختيار التطبيق"))
             assertTrue(await(15_000) { main { activity.productLauncherDraftForTest() != null } })
             val selection = requireNotNull(main { activity.productLauncherDraftForTest() })
             assertEquals(goal, selection.origin.exactDraft)
@@ -1003,6 +929,20 @@ class ProductLauncherDraftChooserFixtureTest {
             assertTrue(main { vm.activeEngine == null && !vm.agentModelWork.hasOutstandingWork() && !vm.uiState.isRunning })
             assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
             inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_visible_draft_only") })
+            if (fixtureArabic) {
+                // Separate actual Arabic RTL/200% search-only qualification.
+                // The original arbitrary draft survives; no app review or launch.
+                assertTrue(main { vm.uiState.isArabic })
+                workspaceNode("product_cancel_selection").assertIsDisplayed().assertIsEnabled()
+                    .performTouchInput { click() }
+                assertNull(main { activity.productLauncherDraftForTest() })
+                assertNull(main { activity.productAppOpenApprovalForTest() })
+                assertFalse(vm.llamaEngine.isLoaded())
+                assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                assertNoProductTargetCreationYet()
+                inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_arabic_200_search_draft_cancel_no_dispatch") })
+                return
+            }
 
             // The actual visible Agent workspace is the normal qualification
             // entry. App-open review is distinct from choosing the app.

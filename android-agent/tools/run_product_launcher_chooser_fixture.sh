@@ -5,7 +5,7 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${PRODUCT_CHOOSER_DISPOSABLE_EMULATOR:-}" == true ]]
 [[ "$#" == 1 ]]
 mode="$1"
-[[ "$mode" == normal || "$mode" == postclaim || "$mode" == review200 ]]
+[[ "$mode" == normal || "$mode" == postclaim || "$mode" == review200 || "$mode" == searchArabic200 ]]
 : "${RUNNER_TEMP:?}" "${SMOKE_APK:?}" "${SMOKE_TEST_APK:?}" "${PRODUCT_CHOOSER_SIGNER_SHA256:?}"
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 adb_bin="$sdk/platform-tools/adb"
@@ -36,6 +36,8 @@ offline() {
 offline
 old_services="$(read_setting secure enabled_accessibility_services)"
 old_enabled="$(read_setting secure accessibility_enabled)"
+old_show_ime="$(read_setting secure show_ime_with_hard_keyboard)"
+[[ "$old_show_ime" == null || "$old_show_ime" == 0 || "$old_show_ime" == 1 ]]
 [[ "$old_services" == null || -z "$old_services" ]]
 [[ "$old_enabled" == null || "$old_enabled" == 0 ]]
 guest_available="$(adb shell cat /proc/meminfo | awk '/^MemAvailable:/ {print $2}' | tr -d '\r')"
@@ -155,7 +157,7 @@ restore_review_display() {
     return "$status"
 }
 restore_setting() {
-    [[ "$1" == secure && ( "$2" == enabled_accessibility_services || "$2" == accessibility_enabled ) ]] || return 1
+    [[ "$1" == secure && ( "$2" == enabled_accessibility_services || "$2" == accessibility_enabled || "$2" == show_ime_with_hard_keyboard ) ]] || return 1
     if [[ "$3" == null ]]; then adb shell settings delete "$1" "$2" >/dev/null
     elif [[ -z "$3" ]]; then adb shell "settings put $1 $2 ''" >/dev/null
     else adb shell settings put "$1" "$2" "$3" >/dev/null
@@ -173,6 +175,8 @@ cleanup() {
     if [[ "$installed_app" == true && "$owned_app" == true ]]; then adb uninstall "$pkg" >/dev/null || status=1; fi
     restore_setting secure enabled_accessibility_services "$old_services" || status=1
     restore_setting secure accessibility_enabled "$old_enabled" || status=1
+    restore_setting secure show_ime_with_hard_keyboard "$old_show_ime" || status=1
+    [[ "$(read_setting secure show_ime_with_hard_keyboard)" == "$old_show_ime" ]] || status=1
     [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]] || status=1
     [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]] || status=1
     restore_review_display || status=1
@@ -199,7 +203,9 @@ verify_installed "$test_pkg" "$SMOKE_TEST_APK"
 owned_test=true
 adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$instrumentation (target=$pkg)"
 adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
-if [[ "$mode" == review200 ]]; then
+adb shell settings put secure show_ime_with_hard_keyboard 1 >/dev/null
+[[ "$(read_setting secure show_ime_with_hard_keyboard)" == 1 ]]
+if [[ "$mode" == review200 || "$mode" == searchArabic200 ]]; then
     old_size="$(adb shell wm size | tr -d '\r')"
     old_density="$(adb shell wm density | tr -d '\r')"
     old_font="$(read_setting system font_scale)"
@@ -239,110 +245,48 @@ if [[ "$mode" == normal ]]; then
     phases+=(actual_rotation_revoked_no_dispatch actual_held_read_rotation_new_owner_blocked actual_held_read_drain_new_owner_available actual_selection_cancel_no_dispatch actual_open_expired_no_dispatch actual_open_stop_before_dispatch actual_selected_app_observed_no_control actual_same_host_truthful_terminal actual_new_draft_clears_previous_success)
 elif [[ "$mode" == postclaim ]]; then
     phases+=(actual_postclaim_app_visible_no_control actual_postclaim_stop_review_marker_retained actual_scoped_foreign_root_and_previous_warning)
-else
+elif [[ "$mode" == review200 ]]; then
     phases+=(actual_large_review_presented_no_dispatch)
+else
+    phases=(actual_automation_registration_preflight actual_visible_draft_only actual_arabic_200_search_draft_cancel_no_dispatch)
 fi
 for phase in "${phases[@]}"; do
     [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: product_chooser_fixture=$phase" "$report")" == 1 ]]
 done
 [[ "$(grep -Ec '^INSTRUMENTATION_STATUS: product_chooser_fixture=' "$report")" == "${#phases[@]}" ]]
 [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" == 1 ]]
-# On a successful actual named test, prove every native picker sequence
-# consisted solely of bounded exact-forward/idle pairs and one final
-# contained-row touch admission. Failure categories remain in the
-# instrumentation stream; they can never qualify a successful run.
+# Every successful picker must prove real focused IME input, immutable snapshot
+# and a physical row touch. No generic action, model or hidden select.
 python3 - "$report" "$mode" <<'PY'
 import re
 import sys
 from pathlib import Path
-
-prefix = "INSTRUMENTATION_STATUS: product_chooser_scroll_iteration="
-numbers = {"picker", "iteration", "generation", "after_generation", "target_exact_count", "target_visible_count"}
-booleans = {"root_refreshed", "list_refreshed", "root_same", "list_same", "idle",
-            "target_contained", "target_parent_exact", "forward", "backward", "list_nonempty", "list_within_root"}
-expected_keys = numbers | booleans | {"category"}
-categories = {"target_contained", "forward_ready", "forward_advanced"}
-chunks = {"normal": 6, "postclaim": 1, "review200": 1}
+prefix = "INSTRUMENTATION_STATUS: product_chooser_search_fixture="
 try:
-    expected_pickers = chunks[sys.argv[2]]
+    expected = {"normal": 6, "postclaim": 1, "review200": 1, "searchArabic200": 1}[sys.argv[2]]
     raw = Path(sys.argv[1]).read_bytes()
     if len(raw) > 1048576:
         raise ValueError()
-    lines = [line[len(prefix):] for line in raw.decode("utf-8", errors="strict").splitlines()
-             if line.startswith(prefix)]
-    if not expected_pickers <= len(lines) <= expected_pickers * 63:
+    records = [line[len(prefix):] for line in raw.decode("utf-8", errors="strict").splitlines()
+               if line.startswith(prefix)]
+    if len(records) != expected:
         raise ValueError()
-    records = []
-    for line in lines:
-        if len(line) > 1024 or not line.isascii():
+    for i, record in enumerate(records, 1):
+        tested = "true" if i == 1 else "false"
+        want = (f"picker={i};ime_verified=true;snapshot_same=true;target_unique=true;"
+                f"no_auto_select=true;no_match_tested={tested};checked_choice_cleared={tested};exact_row_touched=true")
+        if not record.isascii() or record != want:
             raise ValueError()
-        fields = {}
-        for part in line.split(";"):
-            key, sep, value = part.partition("=")
-            if not sep or key in fields or not re.fullmatch("[a-z_]+", key):
-                raise ValueError()
-            fields[key] = value
-        if set(fields) != expected_keys or fields["category"] not in categories:
-            raise ValueError()
-        for key in numbers:
-            value = fields[key]
-            if not re.fullmatch(r"-1|0|[1-9][0-9]{0,3}", value) or not -1 <= int(value) <= 1024:
-                raise ValueError()
-            fields[key] = int(value)
-        if any(fields[key] not in {"true", "false"} for key in booleans):
-            raise ValueError()
-        if not 1 <= fields["picker"] <= expected_pickers or not 1 <= fields["iteration"] <= 32:
-            raise ValueError()
-        if fields["generation"] < 0 or not 0 <= fields["target_visible_count"] <= fields["target_exact_count"] <= 1:
-            raise ValueError()
-        if any(fields[key] != "true" for key in ("root_refreshed", "list_refreshed", "root_same", "list_same",
-                                          "idle", "list_nonempty", "list_within_root")):
-            raise ValueError()
-        if (fields["target_parent_exact"] == "true") != (fields["target_visible_count"] == 1):
-            raise ValueError()
-        records.append(fields)
-    cursor = 0
-    total_forward = 0
-    for picker in range(1, expected_pickers + 1):
-        expected_generation = None
-        final_touch = False
-        for iteration in range(1, 33):
-            if cursor >= len(records):
-                raise ValueError()
-            first = records[cursor]
-            cursor += 1
-            if first["picker"] != picker or first["iteration"] != iteration or first["after_generation"] != -1:
-                raise ValueError()
-            if expected_generation is not None and first["generation"] != expected_generation:
-                raise ValueError()
-            if first["category"] == "target_contained":
-                if first["target_contained"] != "true" or first["target_visible_count"] != 1:
-                    raise ValueError()
-                final_touch = True
-                break
-            if first["category"] != "forward_ready" or first["forward"] != "true" or first["target_contained"] != "false":
-                raise ValueError()
-            if cursor >= len(records):
-                raise ValueError()
-            second = records[cursor]
-            cursor += 1
-            if second["category"] != "forward_advanced" or second["after_generation"] <= first["generation"]:
-                raise ValueError()
-            if any(first[k] != second[k] for k in expected_keys - {"category", "after_generation"}):
-                raise ValueError()
-            expected_generation = second["after_generation"]
-            total_forward += 1
-        if not final_touch:
-            raise ValueError()
-    if cursor != len(records):
-        raise ValueError()
 except (ValueError, UnicodeError, OSError, KeyError):
-    raise SystemExit("PRODUCT_CHOOSER_SCROLL_ITERATION_SCHEMA_FAIL")
-print(f"PRODUCT_CHOOSER_SCROLL_ITERATION_SCHEMA_PASS pickers={expected_pickers} forward_pairs={total_forward}")
+    raise SystemExit("PRODUCT_CHOOSER_SEARCH_SCHEMA_FAIL")
+print(f"PRODUCT_CHOOSER_SEARCH_SCHEMA_PASS pickers={expected}")
 PY
 # Actual owned review footer proof: exact known keys, including a11y
 # names (the V4 diagnostic regex rejected their literal digit). Native
 # local full-button geometry remains mandatory, not a11y containment alone.
+if [[ "$mode" == searchArabic200 ]]; then
+    [[ "$(grep -c '^INSTRUMENTATION_STATUS: product_chooser_review_diagnostic=' "$report" || true)" == 0 ]]
+else
 python3 - "$report" "$mode" <<'PY'
 import re
 import sys
@@ -464,6 +408,7 @@ except (ValueError, UnicodeError, OSError, KeyError):
     raise SystemExit("PRODUCT_CHOOSER_REVIEW_DIAGNOSTIC_SCHEMA_FAIL")
 print(f"PRODUCT_CHOOSER_REVIEW_FOOTER_SCHEMA_PASS snapshots=2 mode={mode}")
 PY
+fi
 events="$RUNNER_TEMP/product-chooser-activity-events.txt"
 timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S' > "$events"
 # Android 12 r1 EventLogTags.logtags tag 30005:
@@ -477,7 +422,7 @@ timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activi
 # This is a bounded captured creation-event oracle, not proof of all possible
 # foreground/resume events or behavior outside the isolated test window.
 expected_targets=1
-[[ "$mode" != review200 ]] || expected_targets=0
+[[ "$mode" != review200 && "$mode" != searchArabic200 ]] || expected_targets=0
 python3 - "$events" "$expected_targets" <<'PY'
 import re
 import sys

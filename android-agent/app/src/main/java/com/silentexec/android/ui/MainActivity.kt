@@ -557,6 +557,10 @@ class MainActivity : AppCompatActivity() {
         productAppOpenReview?.presentationForTest()
 
     @androidx.annotation.VisibleForTesting
+    internal fun productChooserSearchStateForTest(): ProductChooserSearchStateForTest? =
+        productLauncherChooser?.searchStateForTest()
+
+    @androidx.annotation.VisibleForTesting
     internal fun productChooserScrollStateForTest(): ProductChooserScrollState? =
         productLauncherChooser?.scrollStateForTest()
 
