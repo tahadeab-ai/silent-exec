@@ -1,6 +1,6 @@
-//! Stage-zero, test-only read-only workspace contract.
-//! The parent registers this module under cfg(test). It receives only literal
-//! synthetic selected bytes. No path, IPC, network, process, or model runtime.
+//! Compiled internal read-only selected-snapshot workspace domain.
+//! Receives explicit literal selected bytes only. No path, IPC, network,
+//! process, or model runtime; no product entry point is registered.
 use super::{AttachmentRef, AttachmentSet, MAX_ATTACHMENT_BYTES, MAX_SESSION_ATTACHMENTS};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -133,6 +133,7 @@ pub(crate) struct EvidenceReferenced {
     pub(crate) evidence_bytes: usize,
 }
 impl EvidenceReferenced {
+    #[cfg(test)]
     pub(crate) fn fixture_quotes(&self) -> Vec<&str> {
         self.claims.iter().flat_map(|claim| claim.citations.iter().map(|citation| citation.quote.as_str())).collect()
     }
@@ -153,9 +154,8 @@ pub(crate) struct Consent {
     approved_ms: u64,
 }
 
-/// Non-clone single-session admission gate. The production adapter would need
-/// an independently qualified process-wide lock/fence; this tests only the
-/// pure state contract, not IPC or async worker/process containment.
+/// Non-clone single-session domain gate. Native admission/retirement is a
+/// separate exact ownership boundary; this is not IPC or process containment.
 pub(crate) struct Gate {
     session: u64,
     next: u64,
@@ -261,8 +261,8 @@ impl Gate {
     }
 }
 
-/// Model decision source. The only implementation in this test-only module
-/// is a deterministic test double. No runtime/provider capability is added.
+/// Typed model decision source. No ordinary-build provider implementation
+/// is added in this slice; deterministic adapters remain cfg(test).
 pub(crate) trait Backend {
     fn decide(&mut self, request: &ModelRequest<'_>) -> Result<Vec<u8>, Failure>;
 }
@@ -399,6 +399,9 @@ fn execute(prepared: &Prepared, approved_ms: u64, backend: &mut impl Backend,
     }
     Err(Failure::Bound)
 }
+
+#[path = "agent_readonly_workspace_review.rs"]
+pub(crate) mod review;
 
 #[cfg(test)]
 #[path = "agent_readonly_workspace_session.rs"]

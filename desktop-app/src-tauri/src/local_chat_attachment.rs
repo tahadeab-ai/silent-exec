@@ -5,7 +5,8 @@
 //! Current host keeps the set only in temporary conversation memory. Future
 //! durable support requires a separately qualified private history transaction.
 //! Never serialize the evidence model to renderer IPC; use AttachmentMetadata.
-#[cfg(test)]
+// Compiled internal domain, deliberately dormant until native/IPC gates qualify.
+#[allow(dead_code)]
 #[path = "agent_readonly_workspace.rs"]
 pub(crate) mod agent_readonly_workspace;
 

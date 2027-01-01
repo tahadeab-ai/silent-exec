@@ -1,83 +1,9 @@
-//! Stage two: deterministic, test-only workspace review/session ownership.
-//! Reuses Gate and AttachmentSet, does not register IPC or execute transport.
-//! The simulated admission/exit observation below is NOT an OS process proof.
+//! Stage2 deterministic fixture harness. Compiled domain lives in review.rs.
+//! Simulated shared admission and exit are test-only, not native proof.
 use super::*;
+use super::review::{Clock, ExactStop, Outcome, ReviewOwner};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-
-trait Clock {
-    fn millis(&self) -> u64;
-}
-
-struct SessionClock<C> {
-    clock: C,
-    last: Cell<Option<u64>>,
-}
-impl<C: Clock> SessionClock<C> {
-    fn observe(&self) -> Result<u64, Failure> {
-        let next = self.clock.millis();
-        if self.last.get().is_some_and(|last| next < last) {
-            return Err(Failure::Deadline);
-        }
-        self.last.set(Some(next));
-        Ok(next)
-    }
-}
-
-// Review exposes only exact metadata, goal and explicitly chosen model.
-// No raw selected text, no filesystem path, no serialization/IPC contract.
-// Fresh RunKey identifies the immutable Prepared snapshot even when a
-// replacement has identical names, bytes and line counts.
-#[derive(Clone, PartialEq, Eq)]
-struct Review {
-    key: RunKey,
-    model: String,
-    goal: String,
-    files: Vec<ReviewFile>,
-    prepared_ms: u64,
-    deadline_ms: u64,
-}
-#[derive(Clone, PartialEq, Eq)]
-struct ReviewFile {
-    id: u64,
-    basename: String,
-    bytes: usize,
-    lines: usize,
-}
-impl Review {
-    fn from_prepared(prepared: &Prepared) -> Result<Self, Failure> {
-        Ok(Self {
-            key: prepared.key,
-            model: prepared.model.clone(),
-            goal: prepared.goal.clone(),
-            files: inventory(prepared)?.into_iter().map(|file| ReviewFile {
-                id: file.file_id, basename: file.basename, bytes: file.bytes, lines: file.lines,
-            }).collect(),
-            prepared_ms: prepared.prepared_ms,
-            deadline_ms: prepared.deadline_ms,
-        })
-    }
-}
-
-#[derive(Clone)]
-struct ExactStop(Rc<StopState>);
-struct StopState {
-    key: RunKey,
-    active: Cell<bool>,
-    cancelled: Cell<bool>,
-}
-impl ExactStop {
-    fn new(key: RunKey) -> Self {
-        Self(Rc::new(StopState { key, active: Cell::new(true), cancelled: Cell::new(false) }))
-    }
-    fn request(&self, echoed: RunKey) -> bool {
-        if !self.0.active.get() || self.0.key != echoed { return false; }
-        self.0.cancelled.set(true);
-        true
-    }
-    fn cancelled(&self) -> bool { self.0.cancelled.get() }
-    fn retire(&self) { self.0.active.set(false); }
-}
 
 // Pure fixture ledger models a shared admission while the existing Stage1
 // real process/Chat/Agent fence remains separate. In particular, dropping
@@ -118,175 +44,50 @@ enum SimulatedCleanup { VerifiedIdle, Retained }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SimulatedExit { Unknown, Exact(RunKey) }
 
-enum SessionPhase {
-    Idle,
-    Review { prepared: Prepared, review: Review },
-    Approved { prepared: Prepared, consent: Consent, review: Review, stop: ExactStop },
-    Running { key: RunKey, stop: ExactStop },
-    Retained(RunKey),
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Outcome { EvidenceReferenced, Failed(Failure) }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Receipt { key: RunKey, outcome: Outcome }
 
 struct SessionOwner<C> {
-    gate: Gate,
-    phase: SessionPhase,
-    clock: SessionClock<C>,
+    review: ReviewOwner<C>,
     admission: FixtureAdmission,
-    last: Option<Receipt>,
+}
+impl<C> std::ops::Deref for SessionOwner<C> {
+    type Target = ReviewOwner<C>;
+    fn deref(&self) -> &Self::Target { &self.review }
+}
+impl<C> std::ops::DerefMut for SessionOwner<C> {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.review }
 }
 impl<C: Clock> SessionOwner<C> {
     fn new(clock: C, admission: FixtureAdmission) -> Result<Self, Failure> {
-        Ok(Self { gate: Gate::new()?, phase: SessionPhase::Idle,
-            clock: SessionClock { clock, last: Cell::new(None) }, admission, last: None })
-    }
-
-    fn prepare(&mut self, goal: &str, model: &str, selected: &[(&str, &[u8])]) -> Result<Review, Failure> {
-        if !matches!(self.phase, SessionPhase::Idle) { return Err(Failure::Busy); }
-        let now = self.clock.observe()?;
-        let prepared = self.gate.prepare(goal, model, selected, now)?;
-        let review = match Review::from_prepared(&prepared) {
-            Ok(review) => review,
-            Err(failure) => {
-                self.gate.cancel(prepared.key)?;
-                return Err(failure);
-            }
-        };
-        self.phase = SessionPhase::Review { prepared, review: review.clone() };
-        Ok(review)
-    }
-
-    // Replacing an exact reviewed or approved snapshot first retires it.
-    // Even an invalid replacement cannot revive the prior consent.
-    fn replace(&mut self, prior: RunKey, goal: &str, model: &str,
-        selected: &[(&str, &[u8])]) -> Result<Review, Failure> {
-        self.cancel(prior)?;
-        self.prepare(goal, model, selected)
-    }
-
-    fn approve(&mut self, echo: &Review, approved: bool) -> Result<ExactStop, Failure> {
-        match &self.phase {
-            SessionPhase::Review { review, .. } if review == echo => {}
-            SessionPhase::Approved { review, .. } if review == echo => return Err(Failure::NoConsent),
-            _ => return Err(Failure::Stale),
-        }
-        let SessionPhase::Review { prepared, review } = std::mem::replace(&mut self.phase, SessionPhase::Idle)
-            else { return Err(Failure::Stale); };
-        let now = match self.clock.observe() {
-            Ok(now) => now,
-            Err(failure) => {
-                self.gate.cancel(prepared.key)?;
-                self.publish_failed(prepared.key, failure);
-                return Err(failure);
-            }
-        };
-        match self.gate.approve(&prepared, echo.key, &echo.model, approved, now) {
-            Ok(consent) => {
-                let stop = ExactStop::new(echo.key);
-                self.phase = SessionPhase::Approved { prepared, consent, review, stop: stop.clone() };
-                Ok(stop)
-            }
-            Err(failure) => {
-                // Exact matching review: Gate already retired a decline/expiry.
-                self.publish_failed(echo.key, failure);
-                Err(failure)
-            }
-        }
-    }
-
-    fn publish_failed(&mut self, key: RunKey, failure: Failure) {
-        self.last = Some(Receipt { key, outcome: Outcome::Failed(failure) });
-    }
-
-    fn receipt(&self, key: RunKey) -> Option<Receipt> {
-        self.last.filter(|receipt| receipt.key == key)
-    }
-
-    fn cancel(&mut self, key: RunKey) -> Result<(), Failure> {
-        let stop = match &self.phase {
-            SessionPhase::Review { prepared, .. } if prepared.key == key => None,
-            SessionPhase::Approved { prepared, stop, .. } if prepared.key == key => Some(stop.clone()),
-            SessionPhase::Running { key: active, .. } | SessionPhase::Retained(active) if *active == key => return Err(Failure::Busy),
-            _ => return Err(Failure::Stale),
-        };
-        self.gate.cancel(key)?;
-        if let Some(stop) = stop { stop.retire(); }
-        self.phase = SessionPhase::Idle;
-        self.publish_failed(key, Failure::Cancelled);
-        Ok(())
+        Ok(Self { review: ReviewOwner::new(clock)?, admission })
     }
 
     fn run(&mut self, key: RunKey, backend: &mut impl Backend,
         cleanup: impl FnOnce() -> SimulatedCleanup) -> Result<EvidenceReferenced, Failure> {
-        let (deadline, stop) = match &self.phase {
-            SessionPhase::Approved { prepared, stop, .. } if prepared.key == key =>
-                (prepared.deadline_ms, stop.clone()),
-            SessionPhase::Review { prepared, .. } if prepared.key == key => return Err(Failure::NoConsent),
-            SessionPhase::Retained(active) | SessionPhase::Running { key: active, .. } if *active == key => return Err(Failure::Busy),
-            _ => return Err(Failure::Stale),
-        };
-        // Absolute deadline from original prepare, not a fresh run clock.
-        let early = if stop.cancelled() { Some(Failure::Cancelled) }
-            else if self.clock.observe().map_or(true, |now| now >= deadline) { Some(Failure::Deadline) }
-            else { None };
-        if let Some(failure) = early {
-            self.gate.cancel(key)?;
-            stop.retire();
-            self.phase = SessionPhase::Idle;
-            self.publish_failed(key, failure);
-            return Err(failure);
-        }
-        // A competing owner denies dispatch; leave this exact approved review
-        // pending for an explicit retry, still subject to the original expiry.
+        self.review.check_ready(key)?;
         self.admission.claim(key)?;
-        let SessionPhase::Approved { prepared, consent, .. } =
-            std::mem::replace(&mut self.phase, SessionPhase::Running { key, stop: stop.clone() })
-            else { return Err(Failure::Stale); };
-        let result = self.gate.run(prepared, consent, backend,
-            || self.clock.observe().unwrap_or(u64::MAX), || stop.cancelled());
+        let execution = match self.review.begin_execution(key) {
+            Ok(execution) => execution,
+            Err(failure) => {
+                self.admission.finish(key, SimulatedCleanup::VerifiedIdle)?;
+                return Err(failure);
+            }
+        };
+        let result = self.review.execute(execution, backend)?;
         let cleanup = cleanup();
-        // Never publish evidence when retirement is unknown. Keep admission
-        // blocked even though the pure Gate itself is now idle.
         if cleanup == SimulatedCleanup::Retained {
+            self.review.hold_after_uncertain(result)?;
             self.admission.finish(key, cleanup)?;
-            stop.retire();
-            self.phase = SessionPhase::Retained(key);
             return Err(Failure::Backend);
         }
-        let result = if stop.cancelled() { Err(Failure::Cancelled) }
-            else if self.clock.observe().map_or(true, |now| now >= deadline) { Err(Failure::Deadline) }
-            else { result };
-        // No callback or clock observation between exact release and receipt.
         self.admission.finish(key, cleanup)?;
-        stop.retire();
-        self.phase = SessionPhase::Idle;
-        self.last = Some(Receipt { key, outcome: match &result {
-            Ok(_) => Outcome::EvidenceReferenced,
-            Err(failure) => Outcome::Failed(*failure),
-        }});
-        result
+        self.review.publish_after_verified_idle(result)
     }
 
     fn reconcile(&mut self, key: RunKey, observed: SimulatedExit) -> Result<bool, Failure> {
-        if !matches!(self.phase, SessionPhase::Retained(active) if active == key) {
-            return Err(Failure::Stale);
-        }
+        if !self.review.is_retained(key) { return Err(Failure::Stale); }
         if !self.admission.reconcile(key, observed)? { return Ok(false); }
-        self.phase = SessionPhase::Idle;
-        self.publish_failed(key, Failure::Backend);
+        self.review.reconcile_after_exact_exit(key)?;
         Ok(true)
-    }
-}
-
-impl<C> Drop for SessionOwner<C> {
-    fn drop(&mut self) {
-        // Dropping an unstarted or unwound owner invalidates its exact Stop.
-        // It never releases shared admission or fabricates a terminal result.
-        if let SessionPhase::Approved { stop, .. } | SessionPhase::Running { stop, .. } = &self.phase {
-            stop.retire();
-        }
     }
 }
 

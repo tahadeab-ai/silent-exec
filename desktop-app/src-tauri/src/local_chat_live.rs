@@ -6,6 +6,9 @@ use tokio::{sync::watch, time::Instant};
 #[path = "chat_stream_parser.rs"] mod parser;
 #[path = "chat_request_ticket.rs"] mod ticket;
 #[path = "chat_owned_transport.rs"] mod transport;
+// Compiled dormant no-dispatch seam; no Tauri commands or provider calls.
+#[allow(dead_code)]
+#[path = "agent_readonly_workspace_native.rs"] mod workspace_native;
 use parser::StreamAccumulator;
 #[cfg(test)]
 pub(super) fn length_limit() -> &'static str { parser::LENGTH_LIMIT }
