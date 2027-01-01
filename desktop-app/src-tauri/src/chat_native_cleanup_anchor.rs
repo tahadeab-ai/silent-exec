@@ -4,6 +4,34 @@
 //! No runtime ownership, aggregate journal, product cleanup or crash recovery.
 use super::*;
 
+// Opt-in observation only for one new diagnostic test. Every emitted token
+// is a fixed stage/category; never format a path, ID, native error string or
+// raw test output. Ordinary qualification tests keep diagnostics disabled.
+std::thread_local! {
+    static ANCHOR_DIAGNOSTIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn diag_enabled() -> bool { ANCHOR_DIAGNOSTIC.with(|enabled| enabled.get()) }
+fn diag_stage(stage: &'static str) {
+    if diag_enabled() { eprintln!("SILENTEXEC_ANCHOR_DIAG_STAGE {stage}"); }
+}
+fn diag_win32(stage: &'static str, code: u32) {
+    if !diag_enabled() { return; }
+    match code {
+        2 | 3 | 5 | 6 | 18 | 32 | 33 | 50 | 87 | 122 | 123 | 145 | 183 | 267 | 303 | 995 =>
+            eprintln!("SILENTEXEC_ANCHOR_DIAG_WIN32 {stage} {code}"),
+        _ => eprintln!("SILENTEXEC_ANCHOR_DIAG_WIN32 {stage} OTHER"),
+    }
+}
+fn diag_step<T>(stage: &'static str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    if diag_enabled() { eprintln!("SILENTEXEC_ANCHOR_DIAG_STEP {stage} BEGIN"); }
+    let result = run();
+    if diag_enabled() {
+        let status = if result.is_ok() { "PASS" } else { "HOLD" };
+        eprintln!("SILENTEXEC_ANCHOR_DIAG_STEP {stage} {status}");
+    }
+    result
+}
+
 const FILE_READ_ATTRIBUTES: u32 = 0x80;
 const READ_CONTROL: u32 = 0x0002_0000;
 const DELETE: u32 = 0x0001_0000;
@@ -40,7 +68,13 @@ impl TargetKind {
 fn reopen(file: &File, access: u32, share: u32, kind: TargetKind) -> Result<File> {
     // Never open a deletion target by path or FileID. The original object
     // stays alive through the anchor creation and exclusive re-open.
+    let stage = if access == FILE_READ_ATTRIBUTES { "REOPEN_METADATA" } else { "REOPEN_EXCLUSIVE" };
+    diag_stage(stage);
     let raw = unsafe { ReOpenFile(file.as_raw_handle(), access, share, kind.flags()) };
+    if raw.is_null() || raw as isize == -1 {
+        let code = unsafe { GetLastError() };
+        diag_win32(stage, code);
+    }
     require(!raw.is_null() && raw as isize != -1, "Native cleanup handle reopen failed")?;
     Ok(unsafe { File::from_raw_handle(raw) })
 }
@@ -49,16 +83,24 @@ fn exact_handle_path(file: &File, expected: &Path) -> Result<()> {
     // FILE_NAME_NORMALIZED|VOLUME_NAME_DOS (0). Retrieve from the same
     // live handle; don't canonicalize/open an exclusive target via path.
     let mut buffer = vec![0u16; MAX_PATH_UNITS + 8];
+    diag_stage("HANDLE_PATH_QUERY");
     let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(),
         buffer.len() as u32, 0) } as usize;
+    if n == 0 {
+        let code = unsafe { GetLastError() };
+        diag_win32("HANDLE_PATH_QUERY", code);
+    }
+    diag_stage("HANDLE_PATH_BOUND");
     require(n > 0 && n < buffer.len() && buffer[n] == 0,
         "Native cleanup final handle path unavailable")?;
     let value = String::from_utf16(&buffer[..n]).map_err(|_| "Native cleanup final handle path invalid")?;
     let dos = value.strip_prefix(r"\\?\").ok_or("Native cleanup final handle path not DOS")?;
+    diag_stage("HANDLE_PATH_COMPARE");
     require(expected.to_str() == Some(dos), "Native cleanup final handle path differs")
 }
 
 fn check_identity(file: &File, id: FileIdentity, kind: TargetKind, path: &Path) -> Result<()> {
+    diag_stage("HANDLE_IDENTITY_AND_TYPE");
     require(file_identity(file)? == id &&
         regular(&file.metadata().map_err(|_| "Native cleanup metadata unavailable")?, kind.directory()),
         "Native cleanup object identity or type differs")?;
@@ -71,6 +113,7 @@ fn check_identity(file: &File, id: FileIdentity, kind: TargetKind, path: &Path) 
             standard.directory != 0 && standard.delete_pending == 0,
             "Native cleanup directory state differs")?;
     } else {
+        diag_stage("HANDLE_SINGLE_LINK");
         require_single_link(file)?;
     }
     exact_handle_path(file, path)
@@ -146,14 +189,17 @@ fn check_empty_dir_handle(file: &File) -> Result<()> {
 }
 
 fn check_file_bytes(file: &File, deadline: Instant) -> Result<()> {
+    diag_stage("FILE_SIZE");
     require(file.metadata().map_err(|_| "Native cleanup metadata unavailable")?.len() == FIXTURE_PIN.size,
         "Native cleanup file size differs")?;
+    diag_stage("FILE_MAGIC");
     let mut reader = file.try_clone().map_err(|_| "Native cleanup file clone failed")?;
     reader.seek(SeekFrom::Start(0)).map_err(|_| "Native cleanup file seek failed")?;
     let mut head = vec![0; FIXTURE_PIN.magic.len()];
     reader.read_exact(&mut head).map_err(|_| "Native cleanup file magic read failed")?;
     require(head == FIXTURE_PIN.magic, "Native cleanup file magic differs")?;
     drop(reader);
+    diag_stage("FILE_HASH");
     require(hash_file_checked(file, FIXTURE_PIN.size, deadline, &mut || Ok(()))? == FIXTURE_PIN.sha,
         "Native cleanup file digest differs")
 }
@@ -197,6 +243,7 @@ impl CleanupAnchor {
             hold: Some(file), anchor: None, marked: None, phase: Phase::Held })
     }
     fn verify_parent(&self) -> Result<()> {
+        diag_stage("PARENT_REPROOF");
         require(self.ancestors.last().is_some_and(|dir| self.path.parent() == Some(dir.path.as_path())),
             "Native cleanup parent differs")?;
         for (index, dir) in self.ancestors.iter().enumerate() {
@@ -225,10 +272,12 @@ impl CleanupAnchor {
             self.verify_parent()?;
             let hold = self.hold.as_ref().ok_or("Native cleanup original hold unavailable")?;
             check_identity(hold, self.id, self.kind, &self.path)?;
+            diag_stage("INSTALL_HOLD_ACL");
             self.acl.verify(hold, self.kind.directory())?;
             if !self.kind.directory() { check_file_bytes(hold, deadline)?; }
             let anchor = reopen(hold, FILE_READ_ATTRIBUTES, SHARE_ALL, self.kind)?;
             // Compare two simultaneous live handles before transferring.
+            diag_stage("INSTALL_LIVE_ID_PAIR");
             require(file_identity(hold)? == file_identity(&anchor)?,
                 "Native cleanup anchor original identity differs")?;
             check_identity(&anchor, self.id, self.kind, &self.path)?;
@@ -257,6 +306,7 @@ impl CleanupAnchor {
             let hold = self.hold.as_ref().ok_or("Native cleanup original hold unavailable")?;
             check_identity(hold, self.id, self.kind, &self.path)?;
             let anchor = self.verify_live_anchor()?;
+            diag_stage("RELEASE_LIVE_ID_PAIR");
             require(file_identity(hold)? == file_identity(anchor)?,
                 "Native cleanup anchor original identity differs")
         })();
@@ -289,9 +339,11 @@ impl CleanupAnchor {
             let exclusive = reopen(anchor, GENERIC_READ | DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES, 0, self.kind)?;
             // Both handles remain live. No FileID reuse interval and no
             // path-open fallback between continuity and deletion proof.
+            diag_stage("MARK_LIVE_ID_PAIR");
             require(file_identity(anchor)? == file_identity(&exclusive)?,
                 "Native cleanup exclusive identity differs")?;
             check_identity(&exclusive, self.id, self.kind, &self.path)?;
+            diag_stage("MARK_EXCLUSIVE_ACL");
             self.acl.verify(&exclusive, self.kind.directory())?;
             if self.kind.directory() {
                 check_empty_dir_handle(&exclusive)?;
@@ -299,6 +351,7 @@ impl CleanupAnchor {
                 check_file_bytes(&exclusive, deadline)?;
             }
             self.verify_parent()?;
+            diag_stage("MARK_FINAL_LIVE_ID_PAIR");
             require(file_identity(anchor)? == file_identity(&exclusive)?,
                 "Native cleanup exclusive identity differs")?;
             check_identity(&exclusive, self.id, self.kind, &self.path)?;
@@ -306,9 +359,14 @@ impl CleanupAnchor {
             // FILE_DISPOSITION_INFO.DeleteFile is a one-byte BOOLEAN,
             // not Win32 BOOL. No POSIX/force/readonly/delete-on-close.
             let mut disposition: u8 = 1;
-            require(unsafe { SetFileInformationByHandle(exclusive.as_raw_handle(),
-                FILE_DISPOSITION_INFO, (&mut disposition as *mut u8).cast(), 1) } != 0,
-                "Native cleanup disposition rejected")?;
+            diag_stage("DISPOSITION");
+            let accepted = unsafe { SetFileInformationByHandle(exclusive.as_raw_handle(),
+                FILE_DISPOSITION_INFO, (&mut disposition as *mut u8).cast(), 1) };
+            if accepted == 0 {
+                let code = unsafe { GetLastError() };
+                diag_win32("DISPOSITION", code);
+            }
+            require(accepted != 0, "Native cleanup disposition rejected")?;
             // Nothing except close may be done with the marked handle.
             Ok(exclusive)
         })();
@@ -342,7 +400,19 @@ impl CleanupAnchor {
         // recorded closes under the still-held exact parent is success.
         // AccessDenied, ERROR_PATH_NOT_FOUND, replacement, etc. retain
         // AcceptedAwaitingAbsence; observation may repeat, deletion may not.
-        require(matches!(fs::symlink_metadata(&self.path), Err(ref error) if error.raw_os_error() == Some(2)),
+        diag_stage("ABSENCE_QUERY");
+        let observation = fs::symlink_metadata(&self.path);
+        match &observation {
+            Ok(_) => diag_stage("ABSENCE_ENTRY_PRESENT"),
+            Err(error) => {
+                if let Some(code) = error.raw_os_error() {
+                    diag_win32("ABSENCE_QUERY", code as u32);
+                } else {
+                    diag_stage("ABSENCE_ERROR_WITHOUT_CODE");
+                }
+            }
+        }
+        require(matches!(observation, Err(ref error) if error.raw_os_error() == Some(2)),
             "Native cleanup exact absence not established")?;
         self.verify_parent()?;
         self.phase = Phase::Removed;
@@ -397,6 +467,103 @@ mod tests {
         assert_eq!(owner.phase, Phase::AcceptedAwaitingAbsence);
         owner.close_marked_handles().unwrap();
         owner.observe_absence().unwrap();
+    }
+
+    // One disposable-host diagnostic, not a qualification or cleanup
+    // substitute. At most the same file disposition once, and no retry.
+    // The protected fixture root is intentionally retained even on file
+    // success; do not claim whole-fixture cleanup or run a second mark.
+    fn single_file_diagnostic() -> Result<()> {
+        let parent = diag_step("FIXTURE_PARENT", || {
+            let value = std::env::temp_dir().canonicalize().map_err(|_| "Diagnostic parent unavailable")?;
+            let dos = value.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+                .ok_or("Diagnostic parent not DOS")?;
+            Ok(PathBuf::from(dos))
+        })?;
+        let ancestors = diag_step("FIXTURE_ANCESTORS", || hold_parent(&parent))?;
+        let acl = diag_step("FIXTURE_ACL", OwnerAcl::new)?;
+        let root = diag_step("FIXTURE_ROOT", || create_private_dir(
+            &parent.join(format!("silentexec-cleanup-anchor-{}", nonce()?)), &acl))?;
+        let fixture = Fixture { root, ancestors, acl };
+        let path = fixture.root.path.join(FIXTURE_PIN.name);
+        let mut file = diag_step("FIXTURE_FILE_CREATE", || create_private_file(&path, &fixture.acl))?;
+        let id = diag_step("FIXTURE_FILE_ID", || file_identity(&file))?;
+        diag_step("FIXTURE_FILE_ACL", || fixture.acl.verify(&file, false))?;
+        diag_step("FIXTURE_FILE_WRITE_SYNC", || {
+            file.write_all(FIXTURE_BYTES).map_err(|_| "Diagnostic fixture write failed")?;
+            file.sync_all().map_err(|_| "Diagnostic fixture sync failed")
+        })?;
+        drop(file);
+        let input = diag_step("FIXTURE_FILE_ADMIT", || HeldInput::admit(&path, FIXTURE_PIN, deadline()))?;
+        diag_step("FIXTURE_ADMITTED_ID", || require(input.id == id, "Diagnostic admitted identity differs"))?;
+        let mut owner = diag_step("FIXTURE_OWNER", || CleanupAnchor::file(input, OwnerAcl::new()?))?;
+        let result = (|| {
+            diag_step("INSTALL_ANCHOR", || owner.install_anchor(deadline()))?;
+            diag_step("LIVE_ID_PAIR", || {
+                let hold = owner.hold.as_ref().ok_or("Diagnostic hold unavailable")?;
+                let anchor = owner.anchor.as_ref().ok_or("Diagnostic anchor unavailable")?;
+                require(file_identity(hold)? == file_identity(anchor)?, "Diagnostic live identity differs")
+            })?;
+            diag_step("DATA_HOLD_DELETE_REFUSAL", || {
+                let hold = owner.hold.as_ref().ok_or("Diagnostic hold unavailable")?;
+                require(reopen(hold, GENERIC_READ | DELETE, 0, TargetKind::File).is_err(),
+                    "Diagnostic ordinary hold did not deny exclusive reopen")
+            })?;
+            diag_step("RELEASE_DATA_HOLD", || owner.release_data_hold())?;
+            diag_step("ANCHOR_RETAINED", || {
+                let anchor = owner.anchor.as_ref().ok_or("Diagnostic anchor unavailable")?;
+                require(owner.hold.is_none() && file_identity(anchor)? == id,
+                    "Diagnostic anchor identity differs")
+            })?;
+            diag_step("MARK_FILE_ONCE", || owner.mark_anchored(deadline()))?;
+            diag_step("PENDING_STATE_GUARDS", || {
+                require(owner.phase == Phase::AcceptedAwaitingAbsence &&
+                    owner.marked.is_some() && owner.anchor.is_some(), "Diagnostic pending state differs")?;
+                // No second mark attempt, even as a negative test in this diagnostic.
+                require(owner.observe_absence().is_err(), "Diagnostic pending absence guard failed")
+            })?;
+            diag_step("CLOSE_MARKED_HANDLES", || owner.close_marked_handles())?;
+            diag_step("OBSERVE_EXACT_ABSENCE", || owner.observe_absence())?;
+            diag_step("REMOVED_STATE", || require(owner.phase == Phase::Removed &&
+                matches!(fs::symlink_metadata(&path), Err(ref error) if error.raw_os_error() == Some(2)),
+                "Diagnostic removed state differs"))?;
+            Ok(())
+        })();
+        if result.is_err() {
+            // Keep the exact owner/anchor in scope until the fixed failure
+            // state is reported. No emergency close/mark, recursive
+            // cleanup, retries or success assertion. Hosted process exit
+            // closes handles; no durable quarantine or absence claim.
+            diag_stage(match owner.phase {
+                Phase::Held => "HOLD_STATE_HELD",
+                Phase::Anchored => "HOLD_STATE_ANCHORED",
+                Phase::Quarantined => "HOLD_STATE_QUARANTINED",
+                Phase::AcceptedAwaitingAbsence => "HOLD_STATE_ACCEPTED_AWAITING_ABSENCE",
+                Phase::Removed => "HOLD_STATE_REMOVED",
+            });
+        }
+        // Never invoke Fixture::finish here (it would mark a second object).
+        // No Drop implementation deletes either owner or fixture paths.
+        result
+    }
+
+    #[test]
+    fn cleanup_anchor_single_file_disposition_diagnostic() -> Result<()> {
+        struct ResetDiagnostic;
+        impl Drop for ResetDiagnostic {
+            fn drop(&mut self) { ANCHOR_DIAGNOSTIC.with(|enabled| enabled.set(false)); }
+        }
+        ANCHOR_DIAGNOSTIC.with(|enabled| enabled.set(true));
+        let _reset = ResetDiagnostic;
+        eprintln!("\nSILENTEXEC_ANCHOR_DIAG_STAGE DIAGNOSTIC_ENTRY");
+        let result = single_file_diagnostic();
+        if result.is_ok() {
+            eprintln!("SILENTEXEC_ANCHOR_DIAG_OUTCOME FILE_ABSENCE_CONFIRMED_ROOT_RETAINED");
+            Ok(())
+        } else {
+            eprintln!("SILENTEXEC_ANCHOR_DIAG_OUTCOME HOLD");
+            Err("Native cleanup diagnostic HOLD")
+        }
     }
 
     #[test]
