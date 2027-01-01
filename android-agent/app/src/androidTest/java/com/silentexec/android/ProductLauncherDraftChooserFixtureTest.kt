@@ -26,6 +26,7 @@ import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.ProductChooserReadHold
+import com.silentexec.android.ui.ProductLauncherSearchRowBinding
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -82,7 +83,8 @@ class ProductLauncherDraftChooserFixtureTest {
     private fun hostRoot(): AccessibilityNodeInfo? =
         ui.rootInActiveWindow?.takeIf { it.packageName?.toString() == ctx.packageName }
 
-    private fun tap(node: AccessibilityNodeInfo, verifyRow: ((AccessibilityNodeInfo, Rect) -> Unit)? = null) {
+    private fun tap(node: AccessibilityNodeInfo, notAfterElapsedMs: Long? = null,
+                    verifyRow: ((AccessibilityNodeInfo, Rect) -> Unit)? = null) {
         assertTrue(node.refresh())
         assertTrue(node.isVisibleToUser && node.isEnabled)
         assertEquals(ctx.packageName, node.packageName?.toString())
@@ -95,6 +97,8 @@ class ProductLauncherDraftChooserFixtureTest {
         try {
             down.source = InputDevice.SOURCE_TOUCHSCREEN
             up.source = InputDevice.SOURCE_TOUCHSCREEN
+            assertTrue("Physical touch admission deadline expired", notAfterElapsedMs == null ||
+                SystemClock.elapsedRealtime() < notAfterElapsedMs)
             assertTrue(ui.injectInputEvent(down, true))
             assertTrue(ui.injectInputEvent(up, true))
         } finally { down.recycle(); up.recycle() }
@@ -316,34 +320,138 @@ class ProductLauncherDraftChooserFixtureTest {
             assertFreshNativeList(before, requireNotNull(state()))
         }
 
+        data class NativeRowEvidence(val list: android.widget.ListView,
+                                     val row: android.widget.CheckedTextView,
+                                     val bounds: Rect)
+        data class AccessibleRowEvidence(val root: AccessibilityNodeInfo, val row: AccessibilityNodeInfo,
+                                         val native: NativeRowEvidence)
+        var readyTouches = 0
+
         fun touchExactMatchedRow(typed: com.silentexec.android.ui.ProductChooserSearchStateForTest) {
-            assertTrue(sameScope(typed) && typed.resultCount == 1 && !typed.selected && !typed.useEnabled)
-            val root = requireNotNull(hostRoot())
-            val matches = root.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
-                .filter { it.text?.toString() == exact }
-            assertEquals("The filtered exact synthetic row must be unique", 1, matches.size)
-            val row = matches.single()
-            assertTrue(row.isVisibleToUser && row.isCheckable && !row.isChecked &&
-                row.packageName?.toString() == ctx.packageName && row.windowId == root.windowId)
-            tap(row) { node, bounds ->
-                assertEquals(exact, node.text?.toString())
-                val parent = requireNotNull(node.parent)
-                assertTrue(parent.refresh())
-                assertEquals("android.widget.ListView", parent.className?.toString())
-                assertEquals(root.windowId, node.windowId)
-                assertEquals(root.windowId, parent.windowId)
-                assertEquals(ctx.packageName, parent.packageName?.toString())
-                assertTrue(parent.isVisibleToUser && parent.isEnabled)
-                assertTrue(Rect().apply { parent.getBoundsInScreen(this) }.contains(bounds))
-                assertTrue(Rect().apply { root.getBoundsInScreen(this) }.contains(bounds))
-                assertEquals(root, requireNotNull(hostRoot()))
-                val current = requireNotNull(state())
-                assertTrue(sameScope(current) && current.revision == typed.revision &&
-                    !current.selected && !current.useEnabled && !current.imeVisible)
+            assertTrue(sameScope(typed) && typed.resultCount == 1 && !typed.selected && !typed.useEnabled &&
+                !typed.imeVisible && typed.queryValid)
+            val start = SystemClock.elapsedRealtime()
+            val deadline = start + 8_000L
+            fun withinReadDeadline() = SystemClock.elapsedRealtime() in start until deadline
+            fun sameProjection(current: com.silentexec.android.ui.ProductChooserSearchStateForTest) =
+                sameScope(current) && current.exactList === typed.exactList &&
+                    current.revision == typed.revision && current.resultCount == 1 &&
+                    current.queryValid && !current.selected && !current.useEnabled && !current.imeVisible
+
+            // The only pending operation here is a bounded observation
+            // of the already issued, user-filtered projection. No scroll,
+            // state change, another query, or fallback coordinates.
+            fun nativeRow(): NativeRowEvidence? = main {
+                val current = requireNotNull(activity.productChooserSearchStateForTest()) {
+                    "Owned chooser lost before row readiness"
+                }
+                assertTrue("Chooser projection changed before row readiness", sameProjection(current))
+                val input = current.exactInput as? android.widget.EditText ?: return@main null
+                val list = current.exactList as? android.widget.ListView ?: return@main null
+                val adapter = list.adapter ?: return@main null
+                if (!input.isAttachedToWindow || !list.isAttachedToWindow || !list.isShown ||
+                    !list.isEnabled || !list.hasWindowFocus() || list.windowToken == null ||
+                    list.windowToken !== input.windowToken || !list.isLaidOut ||
+                    list.isLayoutRequested || list.headerViewsCount != 1 ||
+                    list.checkedItemPosition != android.widget.AdapterView.INVALID_POSITION ||
+                    adapter.count != 2) return@main null
+                val rowIndex = 1 - list.firstVisiblePosition
+                if (rowIndex !in 0 until list.childCount) return@main null
+                val row = list.getChildAt(rowIndex) as? android.widget.CheckedTextView ?: return@main null
+                val binding = row.tag as? ProductLauncherSearchRowBinding ?: return@main null
+                if (row.parent !== list || list.getPositionForView(row) != 1 ||
+                    !row.isAttachedToWindow || !row.isShown || !row.isEnabled || !row.isLaidOut ||
+                    row.isLayoutRequested || row.isChecked || row.windowToken !== list.windowToken ||
+                    row.text.toString() != exact || binding.owner !== list || binding.position != 0 ||
+                    binding.shownText != exact || binding.projection.snapshot !== typed.exactSnapshot ||
+                    binding.projection.revision != typed.revision || !binding.projection.queryValid ||
+                    binding.projection.choices.singleOrNull() !== binding.choice ||
+                    adapter.getItem(1) !== binding.choice) return@main null
+                val rowLocal = Rect()
+                val listLocal = Rect()
+                if (row.width <= 0 || row.height <= 0 ||
+                    !row.getLocalVisibleRect(rowLocal) || rowLocal != Rect(0, 0, row.width, row.height) ||
+                    !list.getLocalVisibleRect(listLocal)) return@main null
+                val rowLocation = IntArray(2)
+                val listLocation = IntArray(2)
+                row.getLocationOnScreen(rowLocation)
+                list.getLocationOnScreen(listLocation)
+                rowLocal.offset(rowLocation[0], rowLocation[1])
+                listLocal.offset(listLocation[0], listLocation[1])
+                if (!listLocal.contains(rowLocal)) return@main null
+                NativeRowEvidence(list, row, rowLocal)
+            }
+
+            fun accessibleRow(native: NativeRowEvidence): AccessibleRowEvidence? {
+                val root = hostRoot() ?: return null
+                if (!root.refresh() || !root.isVisibleToUser ||
+                    root.packageName?.toString() != ctx.packageName) return null
+                val matches = root.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
+                    .filter { it.text?.toString() == exact }
+                val row = matches.singleOrNull() ?: return null
+                if (!row.refresh() || row.text?.toString() != exact || !row.isVisibleToUser ||
+                    !row.isEnabled || !row.isCheckable || row.isChecked ||
+                    row.packageName?.toString() != ctx.packageName || row.windowId != root.windowId) return null
+                val parent = row.parent ?: return null
+                if (!parent.refresh() || parent.className?.toString() != "android.widget.ListView" ||
+                    parent.packageName?.toString() != ctx.packageName || parent.windowId != root.windowId ||
+                    !parent.isVisibleToUser || !parent.isEnabled) return null
+                val bounds = Rect().apply { row.getBoundsInScreen(this) }
+                if (bounds.width() <= 0 || bounds.height() <= 0 || bounds != native.bounds ||
+                    !Rect().apply { parent.getBoundsInScreen(this) }.contains(bounds) ||
+                    !Rect().apply { root.getBoundsInScreen(this) }.contains(bounds)) return null
+                val latest = hostRoot() ?: return null
+                if (!latest.refresh() || latest.packageName?.toString() != ctx.packageName ||
+                    latest != root || latest.windowId != root.windowId) return null
+                return AccessibleRowEvidence(root, row, native)
+            }
+
+            fun sameNative(a: NativeRowEvidence, b: NativeRowEvidence) =
+                a.list === b.list && a.row === b.row && a.bounds == b.bounds
+
+            fun proveReady(): AccessibleRowEvidence? {
+                if (!withinReadDeadline()) return null
+                assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                val before = nativeRow() ?: return null
+                val accessible = accessibleRow(before) ?: return null
+                val after = nativeRow() ?: return null
+                return accessible.takeIf { sameNative(before, after) && withinReadDeadline() }
+            }
+
+            var readiness: AccessibleRowEvidence? = null
+            while (withinReadDeadline() && readiness == null) {
+                readiness = proveReady()
+                if (readiness == null && withinReadDeadline()) SystemClock.sleep(50)
+            }
+            assertTrue("Exact visible native and accessible row did not become ready before deadline",
+                readiness != null && withinReadDeadline())
+            val admitted = requireNotNull(readiness)
+            // Exactly one real touch. All checks are performed again before
+            // input; a changed/root-lost/expired proof fails, never retried.
+            tap(admitted.row, notAfterElapsedMs = deadline) { node, bounds ->
+                val current = requireNotNull(proveReady()) { "Exact ready row no longer current before touch" }
+                assertTrue("Ready row changed before physical touch",
+                    withinReadDeadline() && sameNative(admitted.native, current.native) &&
+                        admitted.root == current.root && node == current.row &&
+                        bounds == current.native.bounds && node.text?.toString() == exact &&
+                        node.isVisibleToUser && node.isEnabled && node.isCheckable && !node.isChecked)
+                inst.sendStatus(2, Bundle().apply {
+                    putString("product_chooser_row_ready_fixture",
+                        "picker=$ordinal;touch=${++readyTouches};same_projection=true;" +
+                            "native_visible=true;accessible_unique_contained=true")
+                })
+                // Marker delivery may yield. Reprove exact same evidence
+                // once afterwards; fail closed rather than touch stale UI.
+                val afterMarker = requireNotNull(proveReady()) { "Ready row lost after readiness marker" }
+                assertTrue("Ready row changed after readiness marker",
+                    withinReadDeadline() && sameNative(current.native, afterMarker.native) &&
+                        current.root == afterMarker.root && node == afterMarker.row &&
+                        bounds == afterMarker.native.bounds)
             }
             assertTrue("Actual exact row touch must enable selection, never launch", await(5_000L) {
-                state()?.let { sameScope(it) && it.revision == typed.revision &&
-                    it.resultCount == 1 && it.selected && it.useEnabled } == true
+                state()?.let { sameScope(it) && it.exactList === typed.exactList &&
+                    it.revision == typed.revision && it.resultCount == 1 &&
+                    it.selected && it.useEnabled } == true
             })
             assertNull(main { activity.productLauncherDraftForTest() })
             assertNull(main { activity.productAppOpenApprovalForTest() })

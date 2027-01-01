@@ -262,24 +262,41 @@ import re
 import sys
 from pathlib import Path
 prefix = "INSTRUMENTATION_STATUS: product_chooser_search_fixture="
+ready_prefix = "INSTRUMENTATION_STATUS: product_chooser_row_ready_fixture="
 try:
     expected = {"normal": 6, "postclaim": 1, "review200": 1, "searchArabic200": 1}[sys.argv[2]]
     raw = Path(sys.argv[1]).read_bytes()
     if len(raw) > 1048576:
         raise ValueError()
-    records = [line[len(prefix):] for line in raw.decode("utf-8", errors="strict").splitlines()
-               if line.startswith(prefix)]
+    lines = raw.decode("utf-8", errors="strict").splitlines()
+    records = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+    ready = [line[len(ready_prefix):] for line in lines if line.startswith(ready_prefix)]
+    expected_ready = [
+        f"picker={i};touch={j};same_projection=true;native_visible=true;accessible_unique_contained=true"
+        for i in range(1, expected + 1) for j in range(1, (2 if i == 1 else 1) + 1)
+    ]
+    if ready != expected_ready or not all(record.isascii() for record in ready):
+        raise ValueError()
     if len(records) != expected:
         raise ValueError()
+    expected_interleaved = []
     for i, record in enumerate(records, 1):
         tested = "true" if i == 1 else "false"
         want = (f"picker={i};ime_verified=true;snapshot_same=true;target_unique=true;"
                 f"no_auto_select=true;no_match_tested={tested};checked_choice_cleared={tested};exact_row_touched=true")
         if not record.isascii() or record != want:
             raise ValueError()
+        expected_interleaved.extend(
+            ready_prefix + f"picker={i};touch={j};same_projection=true;native_visible=true;accessible_unique_contained=true"
+            for j in range(1, (2 if i == 1 else 1) + 1)
+        )
+        expected_interleaved.append(prefix + want)
+    if [line for line in lines if line.startswith((prefix, ready_prefix))] != expected_interleaved:
+        raise ValueError()
 except (ValueError, UnicodeError, OSError, KeyError):
     raise SystemExit("PRODUCT_CHOOSER_SEARCH_SCHEMA_FAIL")
 print(f"PRODUCT_CHOOSER_SEARCH_SCHEMA_PASS pickers={expected}")
+print(f"PRODUCT_CHOOSER_ROW_READINESS_SCHEMA_PASS touches={len(expected_ready)}")
 PY
 # Actual owned review footer proof: exact known keys, including a11y
 # names (the V4 diagnostic regex rejected their literal digit). Native
