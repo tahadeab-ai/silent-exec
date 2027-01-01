@@ -6,6 +6,8 @@ use tokio::{sync::watch, time::Instant};
 #[path = "chat_stream_parser.rs"] mod parser;
 #[path = "chat_request_ticket.rs"] mod ticket;
 #[path = "chat_owned_transport.rs"] mod transport;
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "chat_native_process_owner.rs"] mod native_process_owner;
 use parser::StreamAccumulator;
 pub(super) fn length_limit() -> &'static str { parser::LENGTH_LIMIT }
 use ticket::{Outcome, Receipt, Snapshot, StopResult, Ticket, TicketRegistry};

@@ -400,8 +400,66 @@ impl StagedPair<'_> {
     }
 }
 
+// Explicit test-only cleanup, only exact known file identities.
+// Retain if any unexpected entry/identity/ACL cannot be verified. No
+// recursive deletion and no cleanup on failed partial admission Drop.
+impl Workspace {
+    fn cleanup_entries_verified(&self) -> Result<()> {
+        self.verify()?;
+        let expected: BTreeSet<String> = [(MODEL.name, self.model_id), (ARCHIVE.name, self.archive_id)]
+            .iter().filter_map(|(name, id)| id.map(|_| (*name).to_owned())).collect();
+        require(directory_names(&self.child.path)? == expected, "Native fixture cleanup namespace differs")?;
+        // First verify all existing known candidates before deleting any.
+        for (name, id) in [(MODEL.name, self.model_id), (ARCHIVE.name, self.archive_id)] {
+            if let Some(id) = id {
+                let file = open_held(&self.child.path.join(name), false)?;
+                require(file_identity(&file)? == id, "Native fixture cleanup identity differs")?;
+                self.acl.verify(&file, false)?;
+            }
+        }
+        Ok(())
+    }
+    fn cleanup_owned(self) -> Result<()> {
+        self.cleanup_entries_verified()?;
+        for (name, id) in [(MODEL.name, self.model_id), (ARCHIVE.name, self.archive_id)] {
+            if let Some(id) = id {
+                self.verify()?;
+                let path = self.child.path.join(name);
+                let file = open_held(&path, false)?;
+                require(file_identity(&file)? == id, "Native fixture cleanup identity differs")?;
+                self.acl.verify(&file, false)?;
+                drop(file);
+                fs::remove_file(&path).map_err(|_| "Native fixture cleanup file remove failed")?;
+            }
+        }
+        require(directory_names(&self.child.path)?.is_empty(), "Native fixture cleanup directory not empty")?;
+        self.verify()?;
+        let Self { parent, root, child, acl, .. } = self;
+        let child_path = child.path.clone();
+        let root_path = root.path.clone();
+        // Drop only the child's retained directory handle before removal;
+        // keep root and all outer ancestors pinned throughout child cleanup.
+        child.verify()?;
+        acl.verify(&child.file, true)?;
+        drop(child);
+        fs::remove_dir(&child_path).map_err(|_| "Native fixture cleanup child remove failed")?;
+        root.verify()?;
+        acl.verify(&root.file, true)?;
+        require(directory_names(&root_path)?.is_empty(), "Native fixture cleanup root not empty")?;
+        drop(root);
+        fs::remove_dir(&root_path).map_err(|_| "Native fixture cleanup root remove failed")?;
+        drop(parent);
+        require(matches!(fs::symlink_metadata(&root_path),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound),
+            "Native fixture cleanup root still present")
+    }
+}
+
 #[path = "chat_native_manual_folder.rs"]
 mod manual_folder;
+
+#[path = "chat_native_model_lease.rs"]
+mod model_lease;
 
 #[cfg(test)]
 mod tests {
@@ -418,61 +476,6 @@ mod tests {
         PathBuf::from(path.to_str().unwrap().strip_prefix(r"\\?\").unwrap())
     }
     fn deadline() -> Instant { Instant::now() + Duration::from_secs(10) }
-
-    // Explicit test-only cleanup, only exact known file identities.
-    // Retain if any unexpected entry/identity/ACL cannot be verified. No
-    // recursive deletion and no cleanup on failed partial admission Drop.
-    impl Workspace {
-        fn cleanup_entries_verified(&self) -> Result<()> {
-            self.verify()?;
-            let expected: BTreeSet<String> = [(MODEL.name, self.model_id), (ARCHIVE.name, self.archive_id)]
-                .iter().filter_map(|(name, id)| id.map(|_| (*name).to_owned())).collect();
-            require(directory_names(&self.child.path)? == expected, "Native fixture cleanup namespace differs")?;
-            // First verify all existing known candidates before deleting any.
-            for (name, id) in [(MODEL.name, self.model_id), (ARCHIVE.name, self.archive_id)] {
-                if let Some(id) = id {
-                    let file = open_held(&self.child.path.join(name), false)?;
-                    require(file_identity(&file)? == id, "Native fixture cleanup identity differs")?;
-                    self.acl.verify(&file, false)?;
-                }
-            }
-            Ok(())
-        }
-        fn cleanup_owned(self) -> Result<()> {
-            self.cleanup_entries_verified()?;
-            for (name, id) in [(MODEL.name, self.model_id), (ARCHIVE.name, self.archive_id)] {
-                if let Some(id) = id {
-                    self.verify()?;
-                    let path = self.child.path.join(name);
-                    let file = open_held(&path, false)?;
-                    require(file_identity(&file)? == id, "Native fixture cleanup identity differs")?;
-                    self.acl.verify(&file, false)?;
-                    drop(file);
-                    fs::remove_file(&path).map_err(|_| "Native fixture cleanup file remove failed")?;
-                }
-            }
-            require(directory_names(&self.child.path)?.is_empty(), "Native fixture cleanup directory not empty")?;
-            self.verify()?;
-            let Self { parent, root, child, acl, .. } = self;
-            let child_path = child.path.clone();
-            let root_path = root.path.clone();
-            // Drop only the child's retained directory handle before removal;
-            // keep root and all outer ancestors pinned throughout child cleanup.
-            child.verify()?;
-            acl.verify(&child.file, true)?;
-            drop(child);
-            fs::remove_dir(&child_path).map_err(|_| "Native fixture cleanup child remove failed")?;
-            root.verify()?;
-            acl.verify(&root.file, true)?;
-            require(directory_names(&root_path)?.is_empty(), "Native fixture cleanup root not empty")?;
-            drop(root);
-            fs::remove_dir(&root_path).map_err(|_| "Native fixture cleanup root remove failed")?;
-            drop(parent);
-            require(matches!(fs::symlink_metadata(&root_path),
-                Err(ref e) if e.kind() == std::io::ErrorKind::NotFound),
-                "Native fixture cleanup root still present")
-        }
-    }
 
     fn make_source() -> (Workspace, AdmittedInputs) {
         let mut source = Workspace::create_at(&fixture_parent()).unwrap();

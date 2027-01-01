@@ -313,6 +313,59 @@ impl FolderStage {
         fence(deadline, copied, &mut stop)?;
         Ok(stage)
     }
+    // The borrowed proof owns retained file handles, but borrows this stage.
+    // Move just those handles out after verification; no self-reference and
+    // no directory copy or reopening gap is needed to create an owned lease.
+    fn stage_files(&mut self, source: &AdmittedFolder, deadline: Instant,
+        stop: &mut impl FnMut(u64) -> bool) -> Result<Vec<(usize, HeldInput)>> {
+        let proof = self.stage(source, deadline, stop)?;
+        Ok(proof.files)
+    }
+
+    fn stage_owned(mut self, source: &AdmittedFolder, deadline: Instant,
+        mut stop: impl FnMut(u64) -> bool)
+        -> std::result::Result<OwnedFolderLease, (Self, &'static str)> {
+        // A failed preparation gives the caller the exact pre-launch owner
+        // back. Known files can be inspected/cleaned explicitly; foreign or
+        // untracked entries stay untouched. There is no process capability.
+        let preparation = (|| {
+            require(!self.attempted, "Runtime fixture stage already attempted")?;
+            require(source.inventory == self.inventory, "Runtime fixture inventory differs")?;
+            fence(deadline, 0, &mut stop)?;
+            self.verify_root()?;
+            source.verify()?;
+            require(folder_names(&self.child.path, self.inventory)?.is_empty(), "Runtime fixture stage not empty")?;
+            check_folder_capacity(&self.child, self.inventory)?;
+            fence(deadline, 0, &mut stop)?;
+            self.stage_files(source, deadline, &mut stop)
+        })();
+        let files = match preparation {
+            Ok(files) => files,
+            Err(error) => return Err((self, error)),
+        };
+        self.finish_owned(files, deadline, &mut stop)
+    }
+
+    fn finish_owned(self, files: Vec<(usize, HeldInput)>, deadline: Instant,
+        stop: &mut impl FnMut(u64) -> bool)
+        -> std::result::Result<OwnedFolderLease, (Self, &'static str)> {
+        let lease = OwnedFolderLease { owner: self, files };
+        // Revalidate the moved ownership proof, with the same absolute
+        // deadline and total selected byte count. If this fails, transfer
+        // the exact owner back without deleting any path.
+        let copied = selected_bytes(lease.owner.inventory);
+        let confirmed = copied.and_then(|bytes| {
+            lease.verify()?;
+            fence(deadline, bytes, stop)
+        });
+        if let Err(error) = confirmed {
+            let OwnedFolderLease { owner, files } = lease;
+            drop(files);
+            return Err((owner, error));
+        }
+        Ok(lease)
+    }
+
     // Test-only cleanup: verify all exact identities, ACL and namespace
     // before deleting anything. No recursion, no automatic Drop deletion,
     // no unknown objects. Current-user/admin adversarial races not claimed.
@@ -368,24 +421,76 @@ struct StagedFolder<'a> {
 }
 impl StagedFolder<'_> {
     fn verify(&self) -> Result<()> {
-        self.owner.verify_root()?;
-        require(folder_names(&self.owner.child.path, self.owner.inventory)? == expected_names(self.owner.inventory, false) &&
-            self.owner.tracked_names() == expected_names(self.owner.inventory, false) &&
-            self.files.len() == self.owner.inventory.entries().iter().filter(|entry| entry.role != Role::Ignore).count(),
-            "Runtime fixture stage namespace differs")?;
-        let expected = self.owner.inventory.entries().iter().enumerate().filter(|(_, entry)| entry.role != Role::Ignore).map(|(i, _)| i);
-        for ((index, file), expected_index) in self.files.iter().zip(expected) {
-            require(*index == expected_index, "Runtime fixture stage index differs")?;
-            file.verify()?;
-            require(pin_matches(file.pin, self.owner.inventory.entries()[*index].pin) && self.owner.created[*index] == Some(file.id) &&
-                file.path == self.owner.child.path.join(self.owner.inventory.entries()[*index].pin.name) &&
-                file.ancestors.last().is_some_and(|dir| dir.id == self.owner.child.id),
-                "Runtime fixture stage identity differs")?;
-            self.owner.acl.verify(&file.file, false)?;
-            check_pe(file, self.owner.inventory.entries()[*index].role)?;
-        }
-        Ok(())
+        verify_staged_folder(self.owner, &self.files)
     }
+}
+
+// Nonclone owned pre-launch lease. No renderer, model process, Job, or
+// executor accessor exists in this slice. Explicit cleanup is valid only
+// before launch; future process ownership must consume it into a different
+// lifecycle state that does not expose this pre-launch cleanup method.
+struct OwnedFolderLease {
+    owner: FolderStage,
+    files: Vec<(usize, HeldInput)>,
+}
+impl OwnedFolderLease {
+    fn verify(&self) -> Result<()> {
+        verify_staged_folder(&self.owner, &self.files)
+    }
+    fn cleanup_before_launch(self) -> Result<()> {
+        self.verify()?;
+        let Self { owner, files } = self;
+        drop(files);
+        owner.cleanup_owned()
+    }
+}
+fn verify_staged_folder(owner: &FolderStage, files: &[(usize, HeldInput)]) -> Result<()> {
+    owner.verify_root()?;
+    require(folder_names(&owner.child.path, owner.inventory)? == expected_names(owner.inventory, false) &&
+        owner.tracked_names() == expected_names(owner.inventory, false) &&
+        files.len() == owner.inventory.entries().iter().filter(|entry| entry.role != Role::Ignore).count(),
+        "Runtime fixture stage namespace differs")?;
+    let expected = owner.inventory.entries().iter().enumerate().filter(|(_, entry)| entry.role != Role::Ignore).map(|(i, _)| i);
+    for ((index, file), expected_index) in files.iter().zip(expected) {
+        require(*index == expected_index, "Runtime fixture stage index differs")?;
+        file.verify()?;
+        require(pin_matches(file.pin, owner.inventory.entries()[*index].pin) && owner.created[*index] == Some(file.id) &&
+            file.path == owner.child.path.join(owner.inventory.entries()[*index].pin.name) &&
+            file.ancestors.last().is_some_and(|dir| dir.id == owner.child.id),
+            "Runtime fixture stage identity differs")?;
+        owner.acl.verify(&file.file, false)?;
+        check_pe(file, owner.inventory.entries()[*index].role)?;
+    }
+    Ok(())
+}
+
+const FOLDER_STAGE_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetDiskFreeSpaceExW(path: *const u16, caller_available: *mut u64,
+        total: *mut u64, total_free: *mut u64) -> i32;
+}
+fn selected_bytes(inventory: Inventory) -> Result<u64> {
+    inventory.entries().iter().filter(|entry| entry.role != Role::Ignore)
+        .try_fold(0u64, |total, entry| total.checked_add(entry.pin.size))
+        .ok_or("Runtime fixture capacity count overflow")
+}
+fn require_folder_capacity(available: u64, bytes: u64) -> Result<()> {
+    let required = bytes.checked_add(FOLDER_STAGE_RESERVE_BYTES)
+        .ok_or("Runtime fixture capacity count overflow")?;
+    require(available >= required, "Runtime fixture stage capacity insufficient")
+}
+fn check_folder_capacity(child: &HeldDir, inventory: Inventory) -> Result<()> {
+    // Query caller-available quota, not total volume free space. Existing
+    // retained canonical directory must match before and after query. This
+    // is a preflight, not reserved space or an I/O interruption guarantee.
+    child.verify()?;
+    let encoded = wide(child.path.as_os_str())?;
+    let mut available = 0u64;
+    require(unsafe { GetDiskFreeSpaceExW(encoded.as_ptr(), &mut available, null_mut(), null_mut()) } != 0,
+        "Runtime fixture stage capacity unavailable")?;
+    child.verify()?;
+    require_folder_capacity(available, selected_bytes(inventory)?)
 }
 
 #[cfg(test)]
@@ -569,6 +674,111 @@ mod tests {
         input.verify().unwrap();
         drop(input);
         source.cleanup_owned().unwrap();
+    }
+
+    #[test]
+    fn owned_folder_lease_retains_exact_stage_after_source_release() {
+        let source = source_fixture();
+        let input = admit(&source).unwrap();
+        let source_ids: Vec<_> = input.files.iter().map(|file| file.id).collect();
+        let source_path = source.child.path.clone();
+        let stage = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
+        let stage_path = stage.child.path.clone();
+        let lease = stage.stage_owned(&input, deadline(), |_| false)
+            .unwrap_or_else(|(_, error)| panic!("Owned folder preparation failed: {error}"));
+        assert_eq!(lease.files.len(), 3);
+        assert_eq!(selected_bytes(Inventory::Synthetic).unwrap(), 223);
+        assert_eq!(selected_bytes(Inventory::Official).unwrap(), 55_742_749);
+        // The stage retains its own independent identity/ACL and read-only
+        // handles after the source admission capability has been released.
+        drop(input);
+        lease.verify().unwrap();
+        for (index, staged) in &lease.files {
+            assert_eq!(fs::read(&staged.path).unwrap(), bytes(*index));
+            assert!(!source_ids.contains(&staged.id));
+            assert!(OpenOptions::new().write(true).open(&staged.path).is_err());
+            assert!(fs::remove_file(&staged.path).is_err());
+            assert!(fs::rename(&staged.path, stage_path.join("unwanted-rename")).is_err());
+            assert_eq!(hash_file_checked(&staged.file, staged.pin.size, deadline(), &mut || Ok(())).unwrap(), staged.pin.sha);
+        }
+        assert!(fs::rename(&stage_path, lease.owner.root.path.join("unwanted-child-rename")).is_err());
+        assert!(!stage_path.join(SYNTHETIC_ENTRIES[3].pin.name).exists());
+        lease.verify().unwrap();
+        let staged_root = lease.owner.root.path.clone();
+        lease.cleanup_before_launch().unwrap();
+        assert!(!staged_root.exists());
+        for (index, entry) in SYNTHETIC_ENTRIES.iter().enumerate() {
+            assert_eq!(fs::read(source_path.join(entry.pin.name)).unwrap(), bytes(index));
+        }
+        let admitted = admit(&source).unwrap();
+        assert!(admitted.files.iter().zip(&source_ids).all(|(file, id)| file.id == *id));
+        drop(admitted);
+        source.cleanup_owned().unwrap();
+    }
+
+    #[test]
+    fn owned_folder_lease_returns_exact_owner_on_failure() {
+        let source = source_fixture();
+        let input = admit(&source).unwrap();
+        let stage = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
+        let id = stage.root.id;
+        let (stage, error) = stage.stage_owned(&input, deadline(), |copied| copied > 0).err().unwrap();
+        assert_eq!(error, "Native stage cancelled");
+        assert!(stage.root.id == id && stage.attempted && stage.created[0].is_some());
+        assert!(stage.created[1..].iter().all(Option::is_none));
+        assert_eq!(folder_names(&stage.child.path, Inventory::Synthetic).unwrap(),
+            BTreeSet::from([SYNTHETIC_ENTRIES[0].pin.name.to_owned()]));
+        let (stage, error) = stage.stage_owned(&input, deadline(), |_| false).err().unwrap();
+        assert_eq!(error, "Runtime fixture stage already attempted");
+        assert!(stage.root.id == id);
+        stage.cleanup_owned().unwrap();
+
+        // Force cancellation specifically at the final moved-proof fence.
+        // No timing or repeated callback count assumption.
+        let mut stage = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
+        let id = stage.root.id;
+        let files = stage.stage_files(&input, deadline(), &mut |_| false).unwrap();
+        let (stage, error) = stage.finish_owned(files, deadline(), &mut |_| true).err().unwrap();
+        assert_eq!(error, "Native stage cancelled");
+        assert!(stage.root.id == id && stage.attempted);
+        assert_eq!(stage.created.iter().filter(|id| id.is_some()).count(), 3);
+        stage.cleanup_owned().unwrap();
+
+        let stage = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
+        let id = stage.root.id;
+        let (stage, error) = stage.stage_owned(&input, Instant::now(), |_| false).err().unwrap();
+        assert_eq!(error, "Native stage deadline exceeded");
+        assert!(stage.root.id == id && stage.created.iter().all(Option::is_none));
+        stage.cleanup_owned().unwrap();
+
+        let stage = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
+        let id = stage.root.id;
+        let unknown = stage.child.path.join(SYNTHETIC_ENTRIES[0].pin.name);
+        let unknown_id = known_extra(&stage, &unknown);
+        let (stage, error) = stage.stage_owned(&input, deadline(), |_| false).err().unwrap();
+        assert_eq!(error, "Runtime fixture stage not empty");
+        assert!(stage.root.id == id && stage.created.iter().all(Option::is_none));
+        assert!(stage.cleanup_entries_verified().is_err());
+        assert_eq!(fs::read(&unknown).unwrap(), b"owned extra");
+        remove_extra(&stage, &unknown, unknown_id);
+        stage.cleanup_owned().unwrap();
+        input.verify().unwrap();
+        drop(input);
+        source.cleanup_owned().unwrap();
+    }
+
+    #[test]
+    fn owned_folder_lease_capacity_is_caller_available_and_bounded() {
+        let bytes = selected_bytes(Inventory::Synthetic).unwrap();
+        assert_eq!(bytes, 223);
+        assert_eq!(require_folder_capacity(bytes + FOLDER_STAGE_RESERVE_BYTES - 1, bytes).err(),
+            Some("Runtime fixture stage capacity insufficient"));
+        require_folder_capacity(bytes + FOLDER_STAGE_RESERVE_BYTES, bytes).unwrap();
+        assert_eq!(require_folder_capacity(u64::MAX, u64::MAX).err(),
+            Some("Runtime fixture capacity count overflow"));
+        let stage = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
+        check_folder_capacity(&stage.child, Inventory::Synthetic).unwrap();
+        stage.cleanup_owned().unwrap();
     }
 
     #[test]
