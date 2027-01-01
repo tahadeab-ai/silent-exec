@@ -1,0 +1,404 @@
+name: Kirinki Global frozen bilingual host CPU qualification
+on:
+  push:
+    branches: [test/cloud-kirinki-global-fleurs-v1]
+permissions:
+  contents: read
+concurrency:
+  group: kirinki-global-fleurs-v1
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/test/cloud-kirinki-global-fleurs-v1' && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: project-src
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Admit exact direct-base three-file diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = tahadeab-ai/silent-exec
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/test/cloud-kirinki-global-fleurs-v1
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git -C project-src rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C project-src show -s --format=%P HEAD)" = 28cd6ed4b8576295e617c49905a3fe900c4cf298
+          test "$GITHUB_WORKFLOW_REF" = tahadeab-ai/silent-exec/.github/workflows/kirinki-global-fleurs-cpu.yml@refs/heads/test/cloud-kirinki-global-fleurs-v1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test -z "$(git -C project-src status --porcelain)"
+          test "$(git -C project-src diff --name-status --no-renames HEAD^ HEAD)" = "$(printf 'A\t%s\n' \
+            '.github/workflows/kirinki-global-fleurs-cpu.yml' \
+            'scripts/voice-research/kirinki_global_fleurs_cpu.py' \
+            'scripts/voice-research/kirinki_global_fleurs_driver.cpp')"
+          for file in .github/workflows/kirinki-global-fleurs-cpu.yml scripts/voice-research/kirinki_global_fleurs_cpu.py scripts/voice-research/kirinki_global_fleurs_driver.cpp; do
+            test -f "project-src/$file" && test ! -L "project-src/$file"
+            test "$(git -C project-src ls-tree HEAD "$file" | awk '{print $1}')" = 100644
+            test "$(git hash-object "project-src/$file")" = "$(git -C project-src rev-parse "HEAD:$file")"
+            test -z "$(git -C project-src ls-tree HEAD^ "$file")"
+          done
+          test "$(git hash-object project-src/scripts/voice-research/kirinki_global_fleurs_cpu.py)" = fdac1b43b0ae228e1cd574a0d915a259ba37e30f
+          test "$(git hash-object project-src/scripts/voice-research/kirinki_global_fleurs_driver.cpp)" = 750a7b35465929639d2efd768389d1ab2245983e
+          printf '%s  %s\n' 2721676c09489743e28948728b13ed8a46371c7d688881c3f6b883955c206ae6 project-src/scripts/voice-research/kirinki_global_fleurs_cpu.py | sha256sum -c -
+          printf '%s  %s\n' e3deb2e00d6c85b43a4d1babf696f32511bd42d1fd5d59a8f4d6a3fe15b8b658 project-src/scripts/voice-research/kirinki_global_fleurs_driver.cpp | sha256sum -c -
+          echo KIRINKI_EXACT_PROJECT_SOURCE_ADMITTED
+      - name: Checkout exact official native source only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Feanor-Labs/kirinki
+          ref: cafd4191917b27dcaf65d9595231d7e828ff85bd
+          path: asr-source
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /LICENSE
+            /NOTICE
+            /cpp/CMakeLists.txt
+            /cpp/include/
+            /cpp/src/
+      - name: Checkout exact prior tested process supervisor only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: tahadeab-ai/silent-exec
+          ref: 0aa87ba2636d1787448bc679d3552ec28d47166f
+          path: supervisor-source
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/voice-research/tinyasr_fleurs_cpu.py
+      - name: Checkout exact frozen public corpus intake and lock only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: tahadeab-ai/silent-exec
+          ref: 0c7e17fab1955039c88bb161a1fb893fa0aba5f5
+          path: locked-fixture-source
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/whisper_bilingual_cpu_smoke.py
+            /scripts/whisper_bilingual_sample_lock.json
+            /scripts/whisper_bilingual_validation.py
+            /scripts/whisper_bilingual_validation_lock.json
+            /scripts/whisper_vad_locked_gate.py
+      - name: Verify source closure, isolated static build, pinned intake and one CPU qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = x86_64
+          grep -qw avx2 /proc/cpuinfo
+          test "$(git -C asr-source rev-parse HEAD)" = cafd4191917b27dcaf65d9595231d7e828ff85bd
+          test "$(git -C asr-source rev-parse 'HEAD^{tree}')" = 5b549e1fdc2a10d54e25f9f90e24c4d21c38bcf7
+          test "$(git -C supervisor-source rev-parse HEAD)" = 0aa87ba2636d1787448bc679d3552ec28d47166f
+          test "$(git -C locked-fixture-source rev-parse HEAD)" = 0c7e17fab1955039c88bb161a1fb893fa0aba5f5
+          for dir in asr-source supervisor-source locked-fixture-source; do
+            test -z "$(git -C "$dir" status --porcelain)"
+          done
+          work="$(mktemp -d "$RUNNER_TEMP/kirinki-fleurs.XXXXXX")"
+          cleanup_safe=0
+          cleanup_workspace() {
+            local status=$?
+            trap - EXIT
+            if [[ "$cleanup_safe" == 1 ]]; then
+              rm -rf -- "$work" || status=1
+            else
+              echo KIRINKI_PRIVATE_TEMP_RETAINED_UNCONFIRMED_SETTLEMENT
+              if (( status == 0 )); then status=1; fi
+            fi
+            exit "$status"
+          }
+          trap cleanup_workspace EXIT
+          cat > "$work/source-pins" <<'PINS'
+          cpp/CMakeLists.txt a161a3efa27b58f7950d5c33b43ad8fd969197c6 7534
+          cpp/include/kbin_format.h e51475a8eb523400e00270131a17fb0ce3203d8b 34605
+          cpp/include/kirinki.h 4fad75c62b25d6353e2ceff419a0fd99ecbfcc80 23956
+          cpp/src/edit_runner.cpp 449abb178e6c83be340eff8b26edf787dc383452 23105
+          cpp/src/edit_runner.h d8ea727b4a2761619e3f5c60c6486aad338ee350 5132
+          cpp/src/en110m_runner.cpp 037388a494bc8844418e5977e5cad9745593fd33 26820
+          cpp/src/en110m_runner.h 64a6d0c0620ad671a7195e93aae233b7da6b240b 5253
+          cpp/src/global_runner.cpp 24c39e905bd33aed76a6b0714aa28169f1ae7598 36374
+          cpp/src/global_runner.h 439c336071c93a876cf023095adb4d88d1e9729a 6253
+          cpp/src/kbin_loader.cpp 83f30e870a30b320aaf142c090623c5e85cc26bd 28375
+          cpp/src/kbin_loader.h f740e8093362507fcc9adb792e6f1eada39ae86d 9480
+          cpp/src/kirinki_c_api.cpp 082ccd871d1f7263715c9ecc1aef5b314bd65bce 34125
+          cpp/src/lut_gemm.cpp b25f4423e3c8609b0d0b3dd19ad537b326f5fa2c 120896
+          cpp/src/lut_gemm.h cd5842e4d1d732c7394ba006dd53d17e1aa34a35 4945
+          cpp/src/mel_frontend.cpp d50736d254c95b49331313bc91dafa40af9f91ea 19095
+          cpp/src/mel_frontend.h 927f479b64d714b38e5bc8a88ecc5398bfd5b8f8 5140
+          cpp/src/nn_ops.cpp f12b245e29403ff68e24bcf27733a8991963eff1 141268
+          cpp/src/nn_ops.h 9c1504c8417b2621f5406877ec82d34ef77482fb 15504
+          cpp/src/offline_itn.cpp 5e944c7ca05c1d3d0bcda85a6d321758bd56afcc 86477
+          cpp/src/offline_itn.h 69265c4524f29ad8c99df6ddbf50a7cc9662f8e2 1012
+          cpp/src/overlap_stitcher.cpp 04140a9c9aacef64d4f6fb37efa4baac9288f007 28410
+          cpp/src/overlap_stitcher.h e5cd3370f88a68bec631064c465d860445187741 2023
+          cpp/src/thread_pool.cpp b4d0030009787460d1810d7f82046d329858e05a 25209
+          cpp/src/thread_pool.h 6dd34a247d66d7ea3f50fd5032618d6d4d9442a5 10218
+          cpp/src/tokenizer.cpp 0872fa4765e94636ddb97ea7ea43e1abc2f3af20 33829
+          cpp/src/tokenizer.h dbc40746b3ff8ad4445e21b4fdaf114c4bb40d69 7914
+          LICENSE 57ce3cd73ac7b5641e2a42c991fe5f3c3a148041 10755
+          NOTICE db450b353bf917fe6afa13b0fa231b4fccbda8bf 1336
+          PINS
+          python3 -B -I - "$GITHUB_WORKSPACE/asr-source" "$work/source" "$work/source-pins" <<'PY'
+          import hashlib,os,pathlib,stat,sys
+          src,dst,pins=map(pathlib.Path,sys.argv[1:])
+          expected={}
+          for line in pins.read_text(encoding="ascii").splitlines():
+              name,oid,size=line.split()
+              p=pathlib.PurePosixPath(name)
+              assert not p.is_absolute() and ".." not in p.parts and name not in expected
+              expected[name]=(oid,int(size))
+          actual=set()
+          for root,dirs,names in os.walk(src,followlinks=False):
+              if pathlib.Path(root)==src and ".git" in dirs: dirs.remove(".git")
+              for name in dirs: assert stat.S_ISDIR((pathlib.Path(root)/name).lstat().st_mode)
+              for name in names:
+                  p=pathlib.Path(root)/name
+                  assert stat.S_ISREG(p.lstat().st_mode)
+                  actual.add(p.relative_to(src).as_posix())
+          assert actual==set(expected) and len(expected)==28
+          count=0
+          for name,(oid,size) in expected.items():
+              p=src/name
+              assert stat.S_ISREG(p.lstat().st_mode) and p.stat().st_size==size
+              data=p.read_bytes()
+              assert hashlib.sha1(b"blob "+str(size).encode("ascii")+b"\0"+data).hexdigest()==oid
+              if name.startswith(("cpp/src/","cpp/include/")):
+                  assert b"SPDX-License-Identifier: Apache-2.0" in data
+                  count+=1
+              target=dst/name
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(data)
+          assert count==25 and b"Apache License" in (dst/"LICENSE").read_bytes()
+          cmake=(dst/"cpp/CMakeLists.txt").read_text()
+          assert "FetchContent" not in cmake and "ExternalProject" not in cmake
+          print("KIRINKI_SOURCE_CLOSURE_VERIFIED files=28 apache_cpp=25")
+          PY
+          supervisor="$GITHUB_WORKSPACE/supervisor-source/scripts/voice-research/tinyasr_fleurs_cpu.py"
+          test -f "$supervisor" && test ! -L "$supervisor"
+          test "$(git hash-object "$supervisor")" = 65695382b84d21add6d23a08cbfc450fa48fdf94
+          test "$(stat -c %s "$supervisor")" = 34522
+          printf '%s  %s\n' ead6a68b99bcfd0e2bfaaffd09f4842e1c3656da54f33fe213e4745fd506b906 "$supervisor" | sha256sum -c -
+          mkdir -p "$work/home"
+          host_netns="$(readlink /proc/self/ns/net)"
+          project="$GITHUB_WORKSPACE/project-src"
+          locked="$GITHUB_WORKSPACE/locked-fixture-source/scripts"
+          script="$project/scripts/voice-research/kirinki_global_fleurs_cpu.py"
+          driver_src="$project/scripts/voice-research/kirinki_global_fleurs_driver.cpp"
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$work/home" LC_ALL=C.UTF-8 \
+            WORK="$work" SCRIPT="$script" LOCKED="$locked" SUPERVISOR="$supervisor" \
+            HOST_NETNS="$host_netns" DRIVER_SRC="$driver_src" \
+            bash --noprofile --norc -euo pipefail <<'BUILD'
+          python3 -B -I "$SCRIPT" verify-network --supervisor "$SUPERVISOR" --locked-scripts "$LOCKED" --host-netns "$HOST_NETNS"
+          python3 -B -I "$SCRIPT" supervisor-self-test --supervisor "$SUPERVISOR" --locked-scripts "$LOCKED" \
+            --host-netns "$HOST_NETNS" --self-test-dir "$WORK/supervisor-fixture"
+          /usr/bin/gcc --version
+          /usr/bin/g++ --version
+          /usr/bin/cmake --version
+          /usr/bin/ninja --version
+          cd "$WORK/source/cpp"
+          # No install, optional examples, model tools, shared/plugin library,
+          # test download or publishing task. Native C++20 closure only.
+          if ! /usr/bin/cmake -S . -B "$WORK/build" -G Ninja -DCMAKE_MAKE_PROGRAM=/usr/bin/ninja \
+              -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
+              -DCMAKE_BUILD_TYPE=Release -DKIRINKI_BUILD_SHARED=OFF -DKIRINKI_BUILD_CLI=OFF \
+              -DKIRINKI_BUILD_TESTS=OFF -DKIRINKI_ENABLE_ASAN=OFF -DKIRINKI_ENABLE_WERROR=ON \
+              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > "$WORK/configure.private.log" 2>&1; then
+            echo KIRINKI_CPU_CONFIGURE_FAILED
+            exit 1
+          fi
+          if ! /usr/bin/cmake --build "$WORK/build" --target kirinki --parallel 4 > "$WORK/build.private.log" 2>&1; then
+            echo KIRINKI_CPU_SOURCE_BUILD_FAILED
+            exit 1
+          fi
+          test -s "$WORK/build/libkirinki.a"
+          python3 -B -I - "$WORK" <<'PY'
+          import json,pathlib,sys
+          work=pathlib.Path(sys.argv[1])
+          rows=json.loads((work/"build/compile_commands.json").read_text())
+          source=work/"source/cpp/src"
+          expected={str(source/name) for name in ("kbin_loader.cpp","thread_pool.cpp","lut_gemm.cpp","nn_ops.cpp","mel_frontend.cpp","tokenizer.cpp","overlap_stitcher.cpp","offline_itn.cpp","global_runner.cpp","en110m_runner.cpp","edit_runner.cpp","kirinki_c_api.cpp")}
+          assert len(rows)==len(expected)==12 and {r["file"] for r in rows}==expected
+          assert all(r["command"].startswith("/usr/bin/g++ ") and "-std=c++20" in r["command"] for r in rows)
+          print("KIRINKI_NATIVE_OBJECT_CLOSURE_VERIFIED units=12")
+          PY
+          /usr/bin/g++ -std=c++20 -O2 -Wall -Wextra -Werror -I "$WORK/source/cpp/include" \
+            "$DRIVER_SRC" "$WORK/build/libkirinki.a" -pthread -lm -o "$WORK/kirinki-driver"
+          test -x "$WORK/kirinki-driver"
+          readelf -d -W "$WORK/kirinki-driver" > "$WORK/readelf.private"
+          # Direct names are source-derived (C++20 standard library, libm,
+          # libgcc_s, libc), plus ONLY a possible canonical system TLS loader
+          # previously demonstrated on this Ubuntu host lane. Not ldd or a run.
+          python3 -B -I - "$WORK" <<'PY'
+          import hashlib,pathlib,re,stat,struct,subprocess,sys
+          work=pathlib.Path(sys.argv[1])
+          def require(ok):
+              if not ok: raise ValueError("link evidence mismatch")
+          def read(p,limit):
+              with p.open("rb") as f: data=f.read(limit+1)
+              require(0<len(data)<=limit)
+              return data
+          def command(args,limit):
+              r=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=30,check=True)
+              require(len(r.stdout)<=limit)
+              return r.stdout
+          def root_entry(p,kind):
+              st=p.lstat()
+              require(st.st_uid==0)
+              if kind!="link": require(not st.st_mode & 0o022)
+              require({"dir":stat.S_ISDIR,"regular":stat.S_ISREG,"link":stat.S_ISLNK}[kind](st.st_mode))
+          def parents(p):
+              for parent in p.parents: root_entry(parent,"dir")
+          def interp(raw,allowed):
+              require(len(raw)>=64 and raw[:7]==b"\x7fELF\x02\x01\x01")
+              typ,arch,version=struct.unpack_from("<HHI",raw,16)
+              off=struct.unpack_from("<Q",raw,32)[0]
+              eh,ent,count=struct.unpack_from("<HHH",raw,52)
+              require(typ in allowed and arch==62 and version==1 and eh==64 and ent==56 and 1<=count<=128 and 64<=off<=len(raw)-ent*count)
+              result=[]
+              for i in range(count):
+                  tag,_,pos,_,_,size,_,_=struct.unpack_from("<IIQQQQQQ",raw,off+i*ent)
+                  if tag==3:
+                      require(1<=size<=256 and pos<=len(raw)-size)
+                      result.append(raw[pos:pos+size])
+              return result
+          def direct_names(raw):
+              pattern=re.compile(rb"^\s*0x0*1\s+\(NEEDED\)\s+Shared library:\s+\[([A-Za-z0-9][A-Za-z0-9._+-]{0,95})\]\s*$")
+              names=[]
+              for row in raw.splitlines():
+                  if b"(NEEDED)" in row:
+                      m=pattern.fullmatch(row)
+                      require(m is not None)
+                      names.append(m[1])
+              require(1<=len(names)<=8 and len(set(names))==len(names))
+              return names
+          # Exact package ownership and integrity against root-owned installed
+          # metadata; not a signed upstream artifact or redistributable runtime.
+          package_cache={}
+          def verify_system_file(package,filename):
+              p=pathlib.Path(filename)
+              parents(p); root_entry(p,"regular")
+              owner=command(["/usr/bin/dpkg-query","-S","--",str(p)],4096)
+              require(owner==(package+": "+str(p)+"\n").encode("ascii"))
+              if package not in package_cache:
+                  status=command(["/usr/bin/dpkg-query","-W","-f=${db:Status-Abbrev}|${Architecture}|${Version}\n",package],256)
+                  m=re.fullmatch(rb"ii \|amd64\|([A-Za-z0-9][A-Za-z0-9.+~:-]{0,95})\n",status)
+                  require(m is not None)
+                  db=pathlib.Path("/var/lib/dpkg/info")/(package+".md5sums")
+                  parents(db); root_entry(db,"regular")
+                  meta=command(["/usr/bin/dpkg-query","--control-show",package,"md5sums"],262144)
+                  require(meta==read(db,262144))
+                  require(command(["/usr/bin/dpkg","--verify",package],65536)==b"")
+                  package_cache[package]=(m[1].decode("ascii"),meta.splitlines())
+              version,records=package_cache[package]
+              relative=str(p).lstrip("/").encode("ascii")
+              matches=[re.fullmatch(rb"([0-9a-fA-F]{32})  "+re.escape(relative),r) for r in records]
+              matches=[m for m in matches if m is not None]
+              raw=read(p,16*1024*1024)
+              require(len(matches)==1 and hashlib.md5(raw,usedforsecurity=False).hexdigest().encode("ascii")==matches[0][1].lower())
+              interps=interp(raw,{3})
+              if p.name=="libc.so.6":
+                  # glibc libc.so.6 can itself be an executable shared object.
+                  require(interps in ([],[b"/lib64/ld-linux-x86-64.so.2\0"]))
+              else: require(interps==[])
+              print(f"KIRINKI_SYSTEM_DEPENDENCY package={package} version={version} sha256={hashlib.sha256(raw).hexdigest()} bytes={len(raw)}")
+              return version,raw
+          try:
+              osrelease=read(pathlib.Path("/usr/lib/os-release"),16384).splitlines()
+              require(b"ID=ubuntu" in osrelease and (b'VERSION_ID="24.04"' in osrelease or b"VERSION_ID=24.04" in osrelease))
+              raw=read(work/"readelf.private",65536)
+              names=direct_names(raw)
+              for n in names: print("KIRINKI_DIRECT_DT_NEEDED soname="+n.decode("ascii"))
+              base={b"libstdc++.so.6",b"libgcc_s.so.1",b"libm.so.6",b"libc.so.6"}
+              loader_name=b"ld-linux-x86-64.so.2"
+              require(set(names) in (base,base|{loader_name}))
+              require(not any(b"("+tag+b")" in raw for tag in (b"RPATH",b"RUNPATH",b"AUDIT",b"DEPAUDIT",b"FILTER",b"AUXILIARY")))
+              driver=work/"kirinki-driver"
+              require(interp(read(driver,64*1024*1024),{2,3})==[b"/lib64/ld-linux-x86-64.so.2\0"])
+              root_entry(pathlib.Path("/lib64"),"link")
+              require(pathlib.Path("/lib64").resolve(strict=True)==pathlib.Path("/usr/lib64"))
+              loader=pathlib.Path("/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")
+              packaged_link=pathlib.Path("/usr/lib64/ld-linux-x86-64.so.2")
+              parents(packaged_link); root_entry(packaged_link,"link")
+              require(pathlib.Path("/lib64/ld-linux-x86-64.so.2").resolve(strict=True)==packaged_link.resolve(strict=True)==loader)
+              require(command(["/usr/bin/dpkg-query","-S","--",str(packaged_link)],4096)==("libc6:amd64: "+str(packaged_link)+"\n").encode("ascii"))
+              preload=pathlib.Path("/etc/ld.so.preload")
+              require(not preload.exists() and not preload.is_symlink())
+              version,loader_raw=verify_system_file("libc6:amd64",str(loader))
+              # Exact prior actual canonical package/loader hash, no new system-loader version.
+              require(version=="2.39-0ubuntu8.12" and len(loader_raw)==236616 and
+                      hashlib.sha256(loader_raw).hexdigest()=="5fc0940888e9d2e1a00e66d6b1a559c36364ee867683652e1074fa576952cc3f")
+              dyn=command(["/usr/bin/readelf","-d","-W",str(loader)],65536)
+              require(re.findall(rb"(?m)^\s*0x0*e\s+\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]\s*$",dyn)==[loader_name])
+              # Direct loader dependency, if linked, must expose the same
+              # exact established public TLS ABI reference; otherwise reject.
+              if loader_name in names:
+                  versions=command(["/usr/bin/readelf","-V","-W",str(driver)],262144)
+                  groups=re.split(rb"(?m)^.*\bFile: ",versions)[1:]
+                  group=[g for g in groups if g.startswith(loader_name+b" ")]
+                  require(len(group)==1 and re.match(rb"ld-linux-x86-64\.so\.2\s+Cnt:\s+1\s*\n",group[0]) is not None)
+                  need=re.findall(rb"(?m)\bName: (GLIBC_[0-9.]+)\s+Flags: none\s+Version:\s+([0-9]{1,3})\s*$",group[0])
+                  require(len(need)==1 and need[0][0]==b"GLIBC_2.3")
+                  syms=command(["/usr/bin/readelf","--dyn-syms","-W",str(driver)],1048576)
+                  refs=re.findall(rb"(?m)^\s*[0-9]+:\s+[0-9a-fA-F]+\s+[0-9]+\s+\S+\s+\S+\s+\S+\s+UND\s+([^\s]+)\s+\("+need[0][1]+rb"\)\s*$",syms)
+                  require(refs==[b"__tls_get_addr@GLIBC_2.3"])
+                  exports=command(["/usr/bin/readelf","--dyn-syms","-W",str(loader)],1048576)
+                  require(len(re.findall(rb"(?m)^\s*[0-9]+:\s+[0-9a-fA-F]+\s+[0-9]+\s+FUNC\s+GLOBAL\s+DEFAULT\s+[0-9]+\s+__tls_get_addr@@GLIBC_2\.3\s*$",exports))==1)
+              verify_system_file("libc6:amd64","/usr/lib/x86_64-linux-gnu/libc.so.6")
+              verify_system_file("libc6:amd64","/usr/lib/x86_64-linux-gnu/libm.so.6")
+              verify_system_file("libgcc-s1:amd64","/usr/lib/x86_64-linux-gnu/libgcc_s.so.1")
+              cxxlink=pathlib.Path("/usr/lib/x86_64-linux-gnu/libstdc++.so.6")
+              cxxreal=pathlib.Path("/usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.33")
+              root_entry(cxxlink,"link")
+              require(cxxlink.resolve(strict=True)==cxxreal)
+              require(command(["/usr/bin/dpkg-query","-S","--",str(cxxlink)],4096)==("libstdc++6:amd64: "+str(cxxlink)+"\n").encode("ascii"))
+              verify_system_file("libstdc++6:amd64",str(cxxreal))
+              print("KIRINKI_EXACT_SYSTEM_LINK_ADMITTED direct_count="+str(len(names))+" canonical_interpreter=1 prior_loader_hash=1")
+          except (OSError,ValueError,struct.error,subprocess.SubprocessError):
+              print("KIRINKI_SYSTEM_LINK_EVIDENCE_REJECTED")
+              sys.exit(1)
+          PY
+          printf 'KIRINKI_CPU_DRIVER_BUILT sha256=%s archive_sha256=%s\n' "$(sha256sum "$WORK/kirinki-driver" | awk '{print $1}')" "$(sha256sum "$WORK/build/libkirinki.a" | awk '{print $1}')"
+          BUILD
+          # Only after verified source, containment and link admission.
+          env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$work/home" LC_ALL=C.UTF-8 \
+            python3 -B -I "$script" prepare --supervisor "$supervisor" --locked-scripts "$locked" \
+            --fixtures "$work/fixtures" --models "$work/models"
+          set +e
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$work/home" LC_ALL=C.UTF-8 \
+            /usr/bin/timeout --signal=TERM --kill-after=15s 600s \
+            python3 -B -I "$script" evaluate --supervisor "$supervisor" --locked-scripts "$locked" \
+            --fixtures "$work/fixtures" --models "$work/models" \
+            --driver "$work/kirinki-driver" --host-netns "$host_netns" \
+            --settlement-file "$work/evaluation-settlement"
+          evaluation_status=$?
+          set -e
+          case "$evaluation_status" in
+            0|1|2)
+              test -f "$work/evaluation-settlement" && test ! -L "$work/evaluation-settlement"
+              test "$(stat -c %s "$work/evaluation-settlement")" -le 64
+              printf 'KIRINKI_EVALUATION_SETTLED status=%s\n' "$evaluation_status" | cmp - "$work/evaluation-settlement"
+              cleanup_safe=1
+              ;;
+            *) echo KIRINKI_EVALUATION_SETTLEMENT_UNCONFIRMED; exit "$evaluation_status" ;;
+          esac
+          test "$evaluation_status" = 0 || exit "$evaluation_status"
+          echo KIRINKI_HOST_ONLY_CPU_GATE_PASSED
+          # No artifact, APK, release, model distribution, Android wiring or
+          # native cooperative cancellation claim.
