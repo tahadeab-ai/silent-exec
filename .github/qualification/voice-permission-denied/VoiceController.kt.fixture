@@ -36,13 +36,13 @@ enum class VoicePhase {
 private data class VoiceError(val message: String, val recognitionLanguageSpecific: Boolean)
 
 class VoiceUiState {
-    private var overlayOpen by mutableStateOf(false)
+    private var fixtureOverlayOpenState by mutableStateOf(false)
     var isOverlayOpen: Boolean
-        get() = overlayOpen
+        get() = fixtureOverlayOpenState
         set(value) {
             // Receipt even for a transient attempted opening before onPause closes it.
             if (value) VoicePermissionFixtureDispatch.overlayOpenRequests.incrementAndGet()
-            overlayOpen = value
+            fixtureOverlayOpenState = value
         }
     var phase by mutableStateOf(VoicePhase.IDLE)
     var rmsAmplitude by mutableStateOf(0f)
