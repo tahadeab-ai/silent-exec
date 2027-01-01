@@ -284,31 +284,41 @@ static HWND find_window(const Owner&o,const fs::path&exe){
 struct ComScope {ComScope(){hr(CoInitializeEx(nullptr,COINIT_MULTITHREADED));}~ComScope(){CoUninitialize();}};
 struct NodeHits{unsigned chatHeading=0,message=0,send=0,disabledSend=0,answer=0,other=0;std::array<unsigned,5> nav{};};
 struct Walker{
- const Owner&o;HWND root;fs::path exe,runtime;ComPtr<IUIAutomationTreeWalker> walker;
+ const Owner&o;HWND root;fs::path exe,runtime;const char*& phase;ComPtr<IUIAutomationTreeWalker> walker;
  std::map<DWORD,Handle> held;unsigned count=0;NodeHits hits;
  void prove_pid(DWORD pid){
   req(pid!=0);if(pid==o.pid){req(o.member(o.process.get())&&same_path(process_path(o.process.get()),exe.wstring()));return;}
   auto it=held.find(pid);if(it==held.end()){req(held.size()<32);Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));req(GetProcessId(h.get())==pid&&o.member(h.get())&&same_path(process_path(h.get()),runtime.wstring()));it=held.emplace(pid,std::move(h)).first;}
   req(GetProcessId(it->second.get())==pid&&o.member(it->second.get())&&same_path(process_path(it->second.get()),runtime.wstring()));
  }
- void prove_element_owner(int pid,UIA_HWND raw){
-  req(pid>0);prove_window(o,root,exe);prove_pid(DWORD(pid));
+ void prove_element_owner(int pid,UIA_HWND raw,bool fresh){
+  phase=fresh?"UIA_NODE_FRESH_ROOT_HOLD":"UIA_NODE_INITIAL_ROOT_HOLD";
+  req(pid>0);prove_window(o,root,exe);
+  phase=fresh?"UIA_NODE_FRESH_PID_OWNER_HOLD":"UIA_NODE_INITIAL_PID_OWNER_HOLD";
+  prove_pid(DWORD(pid));
+  phase=fresh?"UIA_NODE_FRESH_HWND_OWNER_HOLD":"UIA_NODE_INITIAL_HWND_OWNER_HOLD";
   HWND native=reinterpret_cast<HWND>(raw);
   if(native){DWORD wp=0;req(IsWindow(native)&&(native==root||IsChild(root,native))&&GetWindowThreadProcessId(native,&wp)&&wp==DWORD(pid));}
  }
  void inspect(IUIAutomationElement* element,unsigned depth){
-  req(element&&depth<=16&&++count<=512);prove_window(o,root,exe);
-  int pid=0;hr(element->get_CurrentProcessId(&pid));req(pid>0);prove_pid(DWORD(pid));
-  UIA_HWND raw{};hr(element->get_CurrentNativeWindowHandle(&raw));prove_element_owner(pid,raw);
+  phase="UIA_NODE_TREE_BOUND_HOLD";req(element&&depth<=16&&++count<=512);
+  phase="UIA_NODE_ROOT_REPROOF_HOLD";prove_window(o,root,exe);
+  phase="UIA_NODE_PID_PROPERTY_HOLD";int pid=0;hr(element->get_CurrentProcessId(&pid));req(pid>0);
+  phase="UIA_NODE_PID_OWNER_HOLD";prove_pid(DWORD(pid));
+  phase="UIA_NODE_HWND_PROPERTY_HOLD";UIA_HWND raw{};hr(element->get_CurrentNativeWindowHandle(&raw));prove_element_owner(pid,raw,false);
   CONTROLTYPEID type=0;BOOL hidden=TRUE,enabled=FALSE;
-  hr(element->get_CurrentControlType(&type));hr(element->get_CurrentIsOffscreen(&hidden));hr(element->get_CurrentIsEnabled(&enabled));
-  BSTR name=nullptr;hr(element->get_CurrentName(&name));
+  phase="UIA_NODE_CONTROL_TYPE_HOLD";hr(element->get_CurrentControlType(&type));
+  phase="UIA_NODE_OFFSCREEN_PROPERTY_HOLD";hr(element->get_CurrentIsOffscreen(&hidden));
+  phase="UIA_NODE_ENABLED_PROPERTY_HOLD";hr(element->get_CurrentIsEnabled(&enabled));
+  phase="UIA_NODE_NAME_PROPERTY_HOLD";BSTR name=nullptr;hr(element->get_CurrentName(&name));
+  phase="UIA_NODE_NAME_BOUND_HOLD";
   std::wstring value;try{req(!name||SysStringLen(name)<=256);if(name)value.assign(name,SysStringLen(name));}catch(...){SysFreeString(name);throw;}SysFreeString(name);
   // UIA element identity is not frozen by reading its other properties.
   // Re-read both current identifiers and reprove ownership before counting.
   int freshPid=0;UIA_HWND freshRaw{};
+  phase="UIA_NODE_FRESH_IDENTITY_PROPERTY_HOLD";
   hr(element->get_CurrentProcessId(&freshPid));hr(element->get_CurrentNativeWindowHandle(&freshRaw));
-  req(freshPid==pid&&freshRaw==raw);prove_element_owner(freshPid,freshRaw);
+  phase="UIA_NODE_IDENTITY_CHANGED_HOLD";req(freshPid==pid&&freshRaw==raw);prove_element_owner(freshPid,freshRaw,true);
   if(value==L"Fixture unrelated answer 9201")++hits.other;
   if(!hidden){
    if(type==UIA_TextControlTypeId&&value==L"Chat")++hits.chatHeading;
@@ -317,34 +327,62 @@ struct Walker{
    if(type==UIA_TextControlTypeId&&value==L"Fixture selected answer 3817")++hits.answer;
    if(type==UIA_ButtonControlTypeId){static const wchar_t* keys[]={L"Chat",L"Agent",L"Models",L"Tools",L"Settings"};for(size_t i=0;i<5;++i)if(value==keys[i])++hits.nav[i];}
   }
-  ComPtr<IUIAutomationElement> child;hr(walker->GetFirstChildElement(element,&child));
-  while(child){inspect(child.Get(),depth+1);ComPtr<IUIAutomationElement> next;hr(walker->GetNextSiblingElement(child.Get(),&next));child=std::move(next);}
+  phase="UIA_NODE_FIRST_CHILD_HOLD";ComPtr<IUIAutomationElement> child;hr(walker->GetFirstChildElement(element,&child));
+  while(child){inspect(child.Get(),depth+1);phase="UIA_NODE_NEXT_SIBLING_HOLD";ComPtr<IUIAutomationElement> next;hr(walker->GetNextSiblingElement(child.Get(),&next));child=std::move(next);}
  }
  std::vector<DWORD> job_pids(){
   struct List{DWORD assigned,count;ULONG_PTR ids[32];} list{};
-  req(QueryInformationJobObject(o.job.get(),JobObjectBasicProcessIdList,&list,sizeof(list),nullptr));
-  req(list.count>=2&&list.count<=32&&list.assigned==list.count);
+  phase="UIA_RUNTIME_JOB_LIST_QUERY_HOLD";req(QueryInformationJobObject(o.job.get(),JobObjectBasicProcessIdList,&list,sizeof(list),nullptr));
+  phase="UIA_RUNTIME_JOB_LIST_SHAPE_HOLD";req(list.count>=2&&list.count<=32&&list.assigned==list.count);
   std::vector<DWORD> pids;for(DWORD i=0;i<list.count;++i){req(list.ids[i]>0&&list.ids[i]<=MAXDWORD);pids.push_back(DWORD(list.ids[i]));}
   std::sort(pids.begin(),pids.end());req(std::adjacent_find(pids.begin(),pids.end())==pids.end()&&std::binary_search(pids.begin(),pids.end(),o.pid));return pids;
  }
  void verify_runtime(){
-  auto pids=job_pids();for(auto pid:pids)prove_pid(pid);
-  req(pids==job_pids());for(auto pid:pids)prove_pid(pid);
+  auto pids=job_pids();phase="UIA_RUNTIME_JOB_FIRST_PID_PROOF_HOLD";for(auto pid:pids)prove_pid(pid);
+  auto fresh=job_pids();phase="UIA_RUNTIME_JOB_LIST_STABILITY_HOLD";req(pids==fresh);
+  phase="UIA_RUNTIME_JOB_FRESH_PID_PROOF_HOLD";for(auto pid:pids)prove_pid(pid);
  }
  bool complete()const{return hits.chatHeading==1&&hits.message==1&&hits.send==1&&hits.disabledSend==1&&hits.answer==1&&hits.other==0&&std::all_of(hits.nav.begin(),hits.nav.end(),[](unsigned n){return n==1;});}
 };
+// Only fixed synthetic counters are reported on failure. 2 denotes >=2.
+static void mark_counts(const NodeHits&h){
+ auto bucket=[](unsigned n){return std::min(n,2u);};
+ std::cout<<"SILENTEXEC_NATIVE_UIA_FIXED_COUNTS chat="<<bucket(h.chatHeading)
+   <<" message="<<bucket(h.message)<<" send="<<bucket(h.send)<<" disabled="<<bucket(h.disabledSend)
+   <<" answer="<<bucket(h.answer)<<" other="<<bucket(h.other)
+   <<" nav_chat="<<bucket(h.nav[0])<<" nav_agent="<<bucket(h.nav[1])<<" nav_models="<<bucket(h.nav[2])
+   <<" nav_tools="<<bucket(h.nav[3])<<" nav_settings="<<bucket(h.nav[4])<<std::endl;
+}
 static void inspect_ui(const Owner&o,HWND root,const fs::path&exe,const fs::path&runtime){
- ComScope com;ComPtr<IUIAutomation> uia;hr(CoCreateInstance(CLSID_CUIAutomation8,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(uia.GetAddressOf())));
- ComPtr<IUIAutomation2> uia2;hr(uia.As(&uia2));hr(uia2->put_AutoSetFocus(FALSE));hr(uia2->put_ConnectionTimeout(1000));hr(uia2->put_TransactionTimeout(3000));
- mark("UIA_MTA_BOUNDED_NO_INPUT");
- auto deadline=steady_clock::now()+seconds(30);
- while(steady_clock::now()<deadline){
-  prove_window(o,root,exe);ComPtr<IUIAutomationElement> element;hr(uia->ElementFromHandle(root,&element));int pid=0;hr(element->get_CurrentProcessId(&pid));req(DWORD(pid)==o.pid);
-  Walker w{o,root,exe,runtime};hr(uia->get_ControlViewWalker(&w.walker));w.inspect(element.Get(),0);
-  if(w.complete()){w.verify_runtime();for(auto&[child,h]:w.held)w.prove_pid(child);prove_unique_window(o,root,exe);mark("OWNED_WEBVIEW2_PROCESS_MEMBERSHIP_PASS");mark("OWNED_ACCESSIBLE_CHAT_AND_SEEDED_ANSWER_PASS");return;}
-  req(w.hits.other==0);Sleep(150);
+ const char* phase="UIA_COM_SETUP_HOLD";NodeHits snapshot{};bool completeSnapshot=false;
+ try{
+  ComScope com;ComPtr<IUIAutomation> uia;hr(CoCreateInstance(CLSID_CUIAutomation8,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(uia.GetAddressOf())));
+  ComPtr<IUIAutomation2> uia2;hr(uia.As(&uia2));hr(uia2->put_AutoSetFocus(FALSE));hr(uia2->put_ConnectionTimeout(1000));hr(uia2->put_TransactionTimeout(3000));
+  mark("UIA_MTA_BOUNDED_NO_INPUT");
+  auto deadline=steady_clock::now()+seconds(30);
+  while(steady_clock::now()<deadline){
+   completeSnapshot=false;
+   phase="UIA_ROOT_OWNER_HOLD";prove_window(o,root,exe);
+   phase="UIA_ROOT_PROVIDER_ACQUIRE_HOLD";ComPtr<IUIAutomationElement> element;hr(uia->ElementFromHandle(root,&element));req(bool(element));
+   phase="UIA_ROOT_PID_PROPERTY_HOLD";int pid=0;hr(element->get_CurrentProcessId(&pid));
+   phase="UIA_ROOT_PID_MISMATCH_HOLD";req(DWORD(pid)==o.pid);
+   phase="UIA_CONTROL_WALKER_ACQUIRE_HOLD";Walker w{o,root,exe,runtime,phase};hr(uia->get_ControlViewWalker(&w.walker));req(bool(w.walker));
+   w.inspect(element.Get(),0);
+   snapshot=w.hits;completeSnapshot=true;
+   if(w.complete()){
+    w.verify_runtime();phase="UIA_RETAINED_NODE_PID_REPROOF_HOLD";for(auto&[child,h]:w.held)w.prove_pid(child);
+    phase="UIA_FINAL_UNIQUE_WINDOW_HOLD";prove_unique_window(o,root,exe);
+    mark("OWNED_WEBVIEW2_PROCESS_MEMBERSHIP_PASS");mark("OWNED_ACCESSIBLE_CHAT_AND_SEEDED_ANSWER_PASS");return;
+   }
+   phase="UIA_UNRELATED_SYNTHETIC_PRESENT_HOLD";req(w.hits.other==0);Sleep(150);
+  }
+  phase="UIA_FIXED_CONTROL_COUNTS_DEADLINE_HOLD";throw std::runtime_error("UIA selected workspace unavailable");
+ }catch(...){
+  mark(phase);
+  if(completeSnapshot)mark_counts(snapshot);
+  else mark("UIA_FIXED_COUNTS_UNAVAILABLE");
+  throw;
  }
- throw std::runtime_error("UIA selected workspace unavailable");
 }
 static void verify_blocked_open(const fs::path&p,DWORD access){
  HANDLE h=CreateFileW(p.c_str(),access,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);

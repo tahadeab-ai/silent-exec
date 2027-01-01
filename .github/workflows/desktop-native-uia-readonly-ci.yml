@@ -2,7 +2,7 @@ name: Desktop native UI Automation read-only qualification
 
 on:
   push:
-    branches: ['qual/desktop-native-uia-full-window-diagnostic-98ed588-v1']
+    branches: ['qual/desktop-native-uia-inspector-diagnostic-4508efc-v1']
     paths: ['.github/workflows/desktop-native-uia-readonly-ci.yml']
 
 permissions:
@@ -15,11 +15,11 @@ env:
 
 jobs:
   native-uia-readonly:
-    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-uia-full-window-diagnostic-98ed588-v1' && github.event.sender.login == github.repository_owner
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-uia-inspector-diagnostic-4508efc-v1' && github.event.sender.login == github.repository_owner
     runs-on: windows-2022
     timeout-minutes: 35
     concurrency:
-      group: silentexec-native-uia-full-window-diagnostic-98ed588-v1
+      group: silentexec-native-uia-inspector-diagnostic-4508efc-v1
       cancel-in-progress: false
     steps:
       - name: Checkout exact candidate
@@ -35,7 +35,7 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.sha }}
         run: |
-          $base = '98ed588dadf48a0192ff844171a55dcf38b9b4dc'
+          $base = '4508efcd650c7ec4c65cc80a7ec4ed8a36a87b35'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact checkout head required' }
           $parent = (git rev-list --parents -n 1 HEAD).Trim()
@@ -44,18 +44,18 @@ jobs:
           if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
               $event['created'] -isnot [bool] -or !$event['created'] -or
               $event['deleted'] -isnot [bool] -or $event['deleted'] -or
-              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-uia-full-window-diagnostic-98ed588-v1' -or
-              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-uia-full-window-diagnostic-98ed588-v1' -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-uia-inspector-diagnostic-4508efc-v1' -or
+              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-uia-inspector-diagnostic-4508efc-v1' -or
               $env:GITHUB_SHA -cne $head -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_WORKFLOW_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-uia-readonly-ci.yml@refs/heads/qual/desktop-native-uia-full-window-diagnostic-98ed588-v1') { throw 'Exact first branch creation HOLD' }
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-uia-readonly-ci.yml@refs/heads/qual/desktop-native-uia-inspector-diagnostic-4508efc-v1') { throw 'Exact first branch creation HOLD' }
           $workflowPath = '.github/workflows/desktop-native-uia-readonly-ci.yml'
           $preimage = (git rev-parse --verify "${base}:$workflowPath").Trim()
-          if ($LASTEXITCODE -ne 0 -or $preimage -cne 'f927b8e80cd0b5d531371a9b88ca874a9867392f') { throw 'Exact prior workflow required' }
+          if ($LASTEXITCODE -ne 0 -or $preimage -cne '4f10ccb74d0e0842f5f4f56bcc1ffd220fba3e13') { throw 'Exact prior workflow required' }
           $probePath = 'desktop-app/ui/tests/native_uia_readonly.cpp'
           $probePreimage = (git rev-parse --verify "${base}:$probePath").Trim()
           if ($LASTEXITCODE -ne 0 -or $probePreimage -cne '5606e15f42f82c63e3f5de4776487183b4b2f9fb') { throw 'Exact prior probe required' }
-          $allowed = @("M`t.github/workflows/desktop-native-uia-readonly-ci.yml")
+          $allowed = @("M`t.github/workflows/desktop-native-uia-readonly-ci.yml","M`tdesktop-app/ui/tests/native_uia_readonly.cpp")
           $observed = @(git diff --name-status --no-renames $base HEAD)
           if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
               @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) {
@@ -78,7 +78,7 @@ jobs:
             "desktop-app/ui/src/components/Sidebar.tsx" = "69d9e90f2714d422ef3016a81f42ea62a9544d54"
             "desktop-app/ui/src/views/AgentView.tsx" = "f3b6698c8247f0d9ee2bce59cf3736b58bc5d315"
             "desktop-app/ui/src/views/ChatView.tsx" = "e16f250b49dc43c19ca99e8c318ca15d0ac718fe"
-            "desktop-app/ui/tests/native_uia_readonly.cpp" = "5606e15f42f82c63e3f5de4776487183b4b2f9fb"
+            "desktop-app/ui/tests/native_uia_readonly.cpp" = "75a55da47fc6ef3404545c05f90f8fc8a66dba70"
             "desktop-app/ui/tests/native_uia_window_child.cpp" = "8a966fdf509cc28342fe05ce1c9669aee0fb64c9"
           }
           if ($expected.Count -ne 18) { throw 'Exact pin count differs' }
@@ -314,11 +314,48 @@ jobs:
             'SILENTEXEC_NATIVE_UIA_WINDOW_ROOT_REPROOF_HOLD',
             'SILENTEXEC_NATIVE_UIA_WINDOW_DEADLINE',
             'SILENTEXEC_NATIVE_UIA_WINDOW_PRIMARY_EXITED',
-            'SILENTEXEC_NATIVE_UIA_OWNED_JOB_FAILURE_DRAIN_PASS'
+            'SILENTEXEC_NATIVE_UIA_OWNED_JOB_FAILURE_DRAIN_PASS',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_FRESH_ROOT_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_INITIAL_ROOT_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_FRESH_PID_OWNER_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_INITIAL_PID_OWNER_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_FRESH_HWND_OWNER_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_INITIAL_HWND_OWNER_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_TREE_BOUND_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_ROOT_REPROOF_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_PID_PROPERTY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_PID_OWNER_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_HWND_PROPERTY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_CONTROL_TYPE_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_OFFSCREEN_PROPERTY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_ENABLED_PROPERTY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_NAME_PROPERTY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_NAME_BOUND_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_FRESH_IDENTITY_PROPERTY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_IDENTITY_CHANGED_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_FIRST_CHILD_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_NODE_NEXT_SIBLING_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_RUNTIME_JOB_LIST_QUERY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_RUNTIME_JOB_LIST_SHAPE_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_RUNTIME_JOB_FIRST_PID_PROOF_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_RUNTIME_JOB_LIST_STABILITY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_RUNTIME_JOB_FRESH_PID_PROOF_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_COM_SETUP_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_ROOT_OWNER_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_ROOT_PROVIDER_ACQUIRE_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_ROOT_PID_PROPERTY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_ROOT_PID_MISMATCH_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_CONTROL_WALKER_ACQUIRE_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_RETAINED_NODE_PID_REPROOF_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_FINAL_UNIQUE_WINDOW_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_UNRELATED_SYNTHETIC_PRESENT_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_FIXED_CONTROL_COUNTS_DEADLINE_HOLD',
+            'SILENTEXEC_NATIVE_UIA_UIA_FIXED_COUNTS_UNAVAILABLE'
           )
+          $countSchema = '^SILENTEXEC_NATIVE_UIA_FIXED_COUNTS chat=[012] message=[012] send=[012] disabled=[012] answer=[012] other=[012] nav_chat=[012] nav_agent=[012] nav_models=[012] nav_tools=[012] nav_settings=[012]\z'
           $allowed = @($expected) + @($singleLink) + @($diagnostics)
-          $unknown = @($lines | Where-Object { $_ -cnotin $allowed }).Count
-          $lines | Where-Object { $_ -cin $allowed } | Select-Object -First 33 | Write-Output
+          $unknown = @($lines | Where-Object { $_ -cnotin $allowed -and $_ -cnotmatch $countSchema }).Count
+          $lines | Where-Object { $_ -cin $allowed -or $_ -cmatch $countSchema } | Select-Object -First 35 | Write-Output
           Write-Output "SILENTEXEC_NATIVE_UIA_EXECUTION_RECEIPT EXIT=$([long]$code) ROWS=$($lines.Count) UNKNOWN=$unknown"
           if ($code -ne 0 -or $lines.Count -ne $expected.Count -or $unknown -ne 0) { throw 'Native read-only UIA proof HOLD' }
           for ($i=0; $i -lt $expected.Count; $i++) {
@@ -338,7 +375,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --cached --exit-code
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code 98ed588dadf48a0192ff844171a55dcf38b9b4dc HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          git diff --exit-code 4508efcd650c7ec4c65cc80a7ec4ed8a36a87b35 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
           $trackedCache = @(git ls-files -- $cache)
