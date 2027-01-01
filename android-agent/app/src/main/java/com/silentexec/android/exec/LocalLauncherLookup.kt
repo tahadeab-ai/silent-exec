@@ -155,6 +155,16 @@ internal class LocalLauncherLookup(
         return (result as? ExplicitAppIdentityResult.Candidate)?.identity == expected
     }
 
+    // Explicit read-only selection, not an executable launch request. No canned routing or fallback.
+    fun resolveReadOnlyName(name: String): LocalLauncherIdentity? {
+        if (!ExplicitAppIdentitySelector.validReadOnlyName(name)) return null
+        val scope = ExplicitAppIdentitySelector.readOnlyPackageScope(name)
+        return ExplicitAppIdentitySelector.selectReadOnly(name, hostPackage, rows(scope) ?: return null)
+    }
+
+    fun stillEligibleReadOnly(expected: LocalLauncherIdentity): Boolean =
+        resolveReadOnlyName(expected.packageName) == expected
+
     companion object {
         /** Construct only; no platform query happens until a subsequent admitted request. */
         fun forApplication(context: Context): LocalLauncherLookup {

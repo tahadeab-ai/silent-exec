@@ -99,10 +99,13 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastActivityName: String = ""
+    private val captureInterruptions = AtomicLong(0)
+    private val captureWindowTransitions = AtomicLong(0)
 
     override fun onServiceConnected() {
         runCatching {
             super.onServiceConnected()
+            captureInterruptions.incrementAndGet()
             instance = WeakReference(this)
         }
     }
@@ -116,6 +119,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 lastAccessibilityEventAtMs.set(System.currentTimeMillis())
             }
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                captureWindowTransitions.incrementAndGet()
                 val cls = event.className?.toString().orEmpty()
                 val pkg = event.packageName?.toString().orEmpty()
                 if (cls.isNotBlank() && pkg != applicationContext.packageName) {
@@ -126,10 +130,12 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        captureInterruptions.incrementAndGet()
         // Service interrupted
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        captureInterruptions.incrementAndGet()
         // Stop publishing this connection as soon as the system unbinds it,
         // rather than leaving a stale live-service probe until onDestroy.
         if (instance.get() === this) instance = WeakReference(null)
@@ -137,6 +143,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        captureInterruptions.incrementAndGet()
         if (instance.get() === this) instance = WeakReference(null)
         super.onDestroy()
     }
@@ -462,6 +469,15 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 resources.displayMetrics.heightPixels, time = budget)
         }
 
+    /** Package/window metadata only; never reads child count, labels or content. */
+    internal fun probeScopedForeground(scope: StrictGenericExpectedReadScope,
+                                       time: StrictGenericObservationBudget): StrictGenericWindowIdentity? =
+        try { StrictGenericRead(time, scope).probeIdentity() }
+        catch (_: StrictGenericObservationBudget.Exceeded) { null }
+
+    internal fun scopedCaptureInterruptionRevision(): Long = captureInterruptions.get()
+    internal fun scopedCaptureWindowRevision(): Long = captureWindowTransitions.get()
+
     /** Transient scoped local detailed frame; not model input or dispatch authority. */
     internal fun observeScopedStrictGenericDetailed(
         scope: StrictGenericExpectedReadScope,
@@ -499,6 +515,9 @@ class SilentExecAccessibilityService : AccessibilityService() {
         private val selfPackages = setOf(applicationContext.packageName, "com.silentexec.android", "com.silentexec.android.debug")
         private var acquiredRoot: AccessibilityNodeInfo? = null
         private var acquiredIdentity: StrictGenericWindowIdentity? = null
+
+        fun probeIdentity(): StrictGenericWindowIdentity? =
+            scopedCurrent(requireNonEmpty = false)?.first
 
         fun acquire(): Pair<StrictGenericWindowIdentity, AccessibilityNodeInfo>? {
             val result = if (scope == null) current() else scopedCurrent(requireNonEmpty = true)

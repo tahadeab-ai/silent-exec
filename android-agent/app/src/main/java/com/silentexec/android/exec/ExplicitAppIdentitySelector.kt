@@ -101,6 +101,24 @@ internal object ExplicitAppIdentitySelector {
             row.launcher && row.currentProfile && row.applicationEnabled &&
             row.activityEnabled && row.exported && !row.suspended && !row.requiresPermission
 
+    /** Exact user-entered app identity for a read-only picker, independent of execution routes. */
+    fun readOnlyPackageScope(name: String): String? = parseName("open $name")?.takeIf(::validPackage)
+
+    fun validReadOnlyName(name: String): Boolean = parseName("open $name") != null
+
+    fun selectReadOnly(name: String, hostPackage: String,
+                       candidates: List<LocalLauncherCandidate>): LocalLauncherIdentity? {
+        val parsed = parseName("open $name") ?: return null
+        if (!validPackage(hostPackage) || candidates.size > MAX_ROWS) return null
+        val packageRequest = validPackage(parsed)
+        val label = normalizeLabel(parsed)
+        val rows = candidates.filter {
+            if (packageRequest) it.packageName == parsed else label != null && normalizeLabel(it.label) == label
+        }.distinct()
+        val row = rows.singleOrNull()?.takeIf { allowed(it, hostPackage) } ?: return null
+        return LocalLauncherIdentity(row.packageName, row.activityName)
+    }
+
     /** Pure package scope for a request that has already passed preflight.
      * A whole label requires an all-launcher lookup; a valid package never does. */
     fun exactPackageScope(goal: String): String? = parseName(goal)?.takeIf(::validPackage)
