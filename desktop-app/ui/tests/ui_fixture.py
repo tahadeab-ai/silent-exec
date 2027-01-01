@@ -76,7 +76,7 @@ MOCK = r"""
  const callbacks=new Map();
  const controls={mode:"normal", reserveResume:null, startResume:null, lostResultResume:null, advancePreview:null,
    lostReturned:null, lateDelivered:null, buttonClicks:[], submitCount:0, submits:[],
-   holdNextConfig:false, failNextConfig:false, configResume:null, failNextArchive:false,
+   holdNextConfig:false, failNextConfig:false, configResume:null, failNextArchive:false, failNextHistoryReload:false,
    selectionResume:null, selectionReturned:false, mismatchedTestOnce:false,
    archives:[],
    savedMode() {return config.mode;}, savedEndpoint() {return config.ollama_url;},
@@ -149,6 +149,7 @@ MOCK = r"""
       return {model:args.expectedModel,request_id:mismatch?args.requestId+1:args.requestId,success:true,latency_ms:1,message:"Synthetic local Chat receipt."};
     }
     case "local_chat_list":
+      if(controls.failNextHistoryReload) {controls.failNextHistoryReload=false;throw new Error("Synthetic authoritative reload failed");}
       if(failInitialHistory) {failInitialHistory=false; throw new Error("Synthetic initial history read failed");}
       return structuredClone(sessions);
     case "local_chat_new": {
@@ -175,6 +176,18 @@ MOCK = r"""
     }
     case "local_chat_stream_reserve": {
       if (stream || !target || !args.trustedOllama || args.selectedModel!==chatModel) throw new Error("Fixture refuses reservation");
+      if (controls.mode==="externalAppendBeforeReserve" || controls.mode==="externalAppendBeforeReserveReloadFail") {
+        // Simulate a cooperating app writing the identical user text
+        // after this renderer's last authoritative read, before reserve.
+        if(target.temporary) throw new Error("Fixture expected durable conversation");
+        const failedReload=controls.mode==="externalAppendBeforeReserveReloadFail";
+        target.messages.push({role:"user",content:args.input},{role:"assistant",content:failedReload?"External reply after failed reload":"Intervening external reply"});
+        controls.failNextHistoryReload=failedReload;
+        controls.mode="normal";
+      }
+      if (!Array.isArray(args.expectedMessages) || args.expectedMessages.length!==target.messages.length ||
+          args.expectedMessages.some((message,i)=>message.role!==target.messages[i].role || message.content!==target.messages[i].content))
+        throw "LOCAL_CHAT_HISTORY_STALE";
       if (args.attachment && (!target.temporary || args.attachment.session_id!==target.id || !target.attachments.some(a=>a.reference.attachment_id===args.attachment.attachment_id))) throw new Error("Fixture refuses stale/cross-session attachment");
       const ticket={session_id:target.id,request_id:++nextRequest};
       const request={ticket, target, input:args.input, attachment:args.attachment, started:false,cancelled:false,mode:controls.mode};
@@ -389,6 +402,24 @@ def run(output):
                 expect(page.get_by_text("Read-only summary.", exact=False)).to_be_visible()
                 checks.append("agent-history-readonly")
                 shot("agent-history-dark-en.png")
+                # New task must not discard a draft or leave history unexpectedly
+                # when confirmation is cancelled, nor carry that draft forward.
+                new_task = page.get_by_role("button", name="New task", exact=True)
+                page.once("dialog", lambda dialog: dialog.dismiss())
+                new_task.click()
+                expect(page.locator("#agent-history-select")).to_have_value("1")
+                expect(page.get_by_text("Read-only summary.", exact=False)).to_be_visible()
+                page.locator("#agent-history-select").select_option("")
+                expect(page.get_by_role("textbox", name="Task goal")).to_have_value("Open Calculator")
+                page.once("dialog", lambda dialog: dialog.accept())
+                new_task.click()
+                expect(page.get_by_role("textbox", name="Task goal")).to_have_value("")
+                expect(page.locator("#agent-history-select")).to_have_value("")
+                page.locator("#agent-history-select").select_option("1")
+                expect(page.get_by_text("Read-only summary.", exact=False)).to_be_visible()
+                page.locator("#agent-history-select").select_option("")
+                assert page.evaluate("window.__fixtureCalls.filter(c=>c==='run_agent_task').length")==0
+                checks.append("agent-new-task-draft-cancel-and-confirm")
 
                 nav("Models")
                 assert page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_model_discover'||c==='local_chat_model_test').length")==0
@@ -435,6 +466,7 @@ def run(output):
                 expect(page.locator("html")).to_have_attribute("data-theme", "light")
                 checks.append("appearance-light")
                 shot("settings-light-en.png")
+                expect(page.get_by_text("On startup, an explicitly saved Agent model may seed the Chat model selection", exact=False)).to_be_visible()
 
                 nav("Chat")
                 expect(page.get_by_role("textbox", name="Message", exact=True)).to_have_value("Draft A")
@@ -444,6 +476,8 @@ def run(output):
                 page.get_by_role("button", name="العربية", exact=True).click()
                 expect(page.locator("html")).to_have_attribute("dir", "rtl")
                 shot("settings-light-ar.png")
+                expect(page.get_by_text("عند بدء التطبيق قد يستخدم نموذج الوكيل المحفوظ صراحةً كتلميح لاختيار نموذج الدردشة", exact=False)).to_be_visible()
+                checks.append("agent-model-startup-hint-disclosed-bilingually")
                 page.get_by_role("navigation", name="مساحات العمل").get_by_role(
                     "button", name="الدردشة", exact=True
                 ).click()
@@ -601,6 +635,64 @@ def run(output):
                 mode = lambda value: page.evaluate("(v) => {window.__fixtureStream.mode=v;}", value)
                 wait_gate = lambda key: page.wait_for_function("(k) => !!window.__fixtureStream[k]", arg=key)
                 release = lambda key: page.evaluate("(k) => window.__fixtureStream.release(k)", key)
+                # A cooperating instance appends the identical question
+                # between the renderer's last read and native reservation.
+                # Native rejects before ticket/start; authoritative reload
+                # preserves the draft and never retries Send automatically.
+                initial_turns=page.evaluate("window.__fixtureStream.turns(1)")
+                stale_reserves=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")
+                stale_starts=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")
+                stale_lists=page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_list').length")
+                mode("externalAppendBeforeReserve")
+                message.fill("Repeated external question")
+                send.click()
+                expect(page.get_by_role("alert")).to_contain_text("Conversation history changed and was reloaded.")
+                expect(page.get_by_text("Intervening external reply",exact=True)).to_be_visible()
+                expect(message).to_have_value("Repeated external question")
+                expect(send).to_be_enabled()
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==stale_reserves+1
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==stale_starts
+                assert page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_list').length")==stale_lists+1
+                assert page.evaluate("window.__fixtureStream.turns(1)")==initial_turns+2
+                assert page.evaluate("window.__fixtureStream.currentTicket()") is None
+                # Explicit Send after review is distinct from the already
+                # recorded external identical question, and is dispatched once.
+                send.click()
+                expect(message).to_have_value("")
+                expect(send).to_be_disabled()
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==stale_reserves+2
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==stale_starts+1
+                assert page.evaluate("window.__fixtureStream.turns(1)")==initial_turns+4
+                expect(page.get_by_text("Repeated external question",exact=True)).to_have_count(2)
+                checks.append("stale-renderer-baseline-reloads-before-explicit-resend")
+                # An authoritative reload can itself fail. Even keyboard
+                # submission must not re-reserve until explicit successful reload.
+                failure_reserves=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")
+                failure_starts=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")
+                failure_turns=page.evaluate("window.__fixtureStream.turns(1)")
+                mode("externalAppendBeforeReserveReloadFail")
+                message.fill("Keep draft until explicit reload")
+                send.click()
+                expect(page.get_by_role("alert")).to_contain_text("Conversation history changed; no request started. Reload history before sending.")
+                expect(message).to_have_value("Keep draft until explicit reload")
+                expect(send).to_be_disabled()
+                message.press("Enter")
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==failure_reserves+1
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==failure_starts
+                assert page.evaluate("window.__fixtureStream.turns(1)")==failure_turns+2
+                expect(page.get_by_text("External reply after failed reload",exact=True)).to_have_count(0)
+                page.get_by_role("button",name="Reload history",exact=True).click()
+                expect(page.get_by_text("External reply after failed reload",exact=True)).to_be_visible()
+                expect(message).to_have_value("Keep draft until explicit reload")
+                expect(send).to_be_enabled()
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==failure_reserves+1
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==failure_starts
+                send.click()
+                expect(message).to_have_value("")
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==failure_reserves+2
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==failure_starts+1
+                assert page.evaluate("window.__fixtureStream.turns(1)")==failure_turns+4
+                checks.append("stale-reload-failure-blocks-send-until-authoritative-reload")
                 committed_turns = page.evaluate("window.__fixtureStream.turns(1)")
 
                 mode("holdReserve")

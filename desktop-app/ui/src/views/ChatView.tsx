@@ -132,6 +132,11 @@ export function ChatView({ model, isArabic }: Props) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  // A failed authoritative reload after native stale-baseline refusal
+  // blocks only that conversation. The synchronous ref closes the event
+  // boundary before React renders the disabled Send control.
+  const [reloadRequired, setReloadRequired] = useState<ReadonlyMap<number, boolean>>(() => new Map());
+  const reloadRequiredRef = useRef<ReadonlyMap<number, boolean>>(new Map());
   const [limitedPreviews, setLimitedPreviews] = useState<Record<number, LimitedPreview>>({});
   const [archiveReceipt, setArchiveReceipt] = useState<ArchiveReceipt | null>(null);
   const [busy, setBusy] = useState(false);
@@ -145,10 +150,28 @@ export function ChatView({ model, isArabic }: Props) {
   const responseEnd = useRef<HTMLDivElement | null>(null);
   const t = (ar: string, en: string) => (isArabic ? ar : en);
   const session = sessions.find((item) => item.id === selected);
+  const needsReload = selected !== null && reloadRequired.has(selected);
   const trusted = Boolean(model.trim()) && (session?.temporary ? trustedFileModel : trustedModel) === model;
   const limitedPreview = selected === null ? undefined : limitedPreviews[selected];
   const selectedAttachment = session?.attachments?.find((item) =>
     item.reference.attachment_id === selectedAttachments[draftKey]);
+
+  function requireAuthoritativeReload(run: StreamRun) {
+    if (run.targetId === null) return;
+    const next = new Map(reloadRequiredRef.current);
+    next.set(run.targetId, run.temporary);
+    reloadRequiredRef.current = next;
+    setReloadRequired(next);
+  }
+
+  function acknowledgeAuthoritativeReload(list: LocalChatSession[]) {
+    const next = new Map(reloadRequiredRef.current);
+    for (const item of list) {
+      if (next.has(item.id) && next.get(item.id) === Boolean(item.temporary)) next.delete(item.id);
+    }
+    reloadRequiredRef.current = next;
+    setReloadRequired(next);
+  }
 
   async function refresh() {
     if (inFlight.current) return;
@@ -158,6 +181,7 @@ export function ChatView({ model, isArabic }: Props) {
     try {
       const result = await tauriInvoke<LocalChatSession[]>("local_chat_list");
       setSessions(result);
+      acknowledgeAuthoritativeReload(result);
       setSelected((current) => result.some((item) => item.id === current) ? current : result[result.length - 1]?.id ?? null);
       setHistoryLoaded(true);
     } catch (err) {
@@ -503,9 +527,18 @@ export function ChatView({ model, isArabic }: Props) {
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     if (!sendButton.current || submitter !== sendButton.current || sendButton.current.disabled) return;
     const input = draft.trim();
-    if (loading || inFlight.current || !input || !trusted) return;
+    if (loading || inFlight.current || !input || !trusted ||
+      (selected !== null && reloadRequiredRef.current.has(selected))) return;
     if (new TextEncoder().encode(input).length > 2048) {
       setError(t("الرسالة طويلة جدًا. الحد 2 KiB.", "Message is too long (2 KiB limit)."));
+      return;
+    }
+    // The exact ordinary messages are already renderer-visible. Bound the
+    // IPC baseline by the native history limit; no attachment source bytes,
+    // paths, or another conversation are included.
+    const priorMessages = (session?.messages ?? []).map(({ role, content }) => ({ role, content }));
+    if (new TextEncoder().encode(JSON.stringify(priorMessages)).length > 8 * 1024 * 1024) {
+      setError(t("سجل المحادثة أكبر من الحد المدعوم. أعد تحميل السجل.", "Conversation history exceeds the supported size. Reload history."));
       return;
     }
     // Beginning another explicit request replaces the unsaved preview for
@@ -517,7 +550,7 @@ export function ChatView({ model, isArabic }: Props) {
       attachmentTextBytes: session?.temporary ? (selectedAttachment?.text_bytes ?? null) : null,
       // Capture an independent append-only prefix before reserving. An old
       // DTO may have the same question, file and byte receipt as this turn.
-      priorMessages: (session?.messages ?? []).map(({ role, content }) => ({ role, content })),
+      priorMessages,
       temporary: Boolean(session?.temporary),
       ticket: null, sequence: 0, preview: "", previewInvalid: false, phase: "reserving",
       stopWanted: false, stopPending: false, checking: false, settling: false,
@@ -546,6 +579,7 @@ export function ChatView({ model, isArabic }: Props) {
       const ticket = await tauriInvoke<StreamTicket>("local_chat_stream_reserve", {
         sessionId: target.id, input: run.input, selectedModel: run.model,
         trustedOllama: trusted, attachment: run.attachment,
+        expectedMessages: run.priorMessages,
       });
       if (!validTicket(ticket, target.id)) throw new Error("Invalid native stream ticket.");
       if (!isCurrent(run)) {
@@ -608,6 +642,30 @@ export function ChatView({ model, isArabic }: Props) {
           publish(run);
           await checkRequest(run, true);
         }
+      } else if (run.failure === "LOCAL_CHAT_HISTORY_STALE") {
+        // Native compares the exact renderer prefix against its own
+        // reservation snapshot before creating a ticket. This specific
+        // refusal proves no model start or new reservation was issued.
+        // Refresh from the authoritative list, but never auto-reserve or
+        // consume the draft/attachment even if the intervening turn matches.
+        try {
+          const list = await tauriInvoke<LocalChatSession[]>("local_chat_list");
+          if (!isCurrent(run)) return;
+          const current = list.find((item) => item.id === run.targetId);
+          if (!current || Boolean(current.temporary) !== run.temporary) throw new Error("Conversation no longer available.");
+          setSessions(list);
+          acknowledgeAuthoritativeReload(list);
+          setHistoryLoaded(true);
+          setError(t("تغيّر سجل المحادثة، وتم تحديثه. بقيت مسودتك؛ راجع السجل ثم أرسل مجددًا إن أردت.",
+            "Conversation history changed and was reloaded. Your draft was kept; review the history before sending again."));
+        } catch (_) {
+          if (!isCurrent(run)) return;
+          requireAuthoritativeReload(run);
+          setHistoryLoaded(false);
+          setError(t("تغيّر سجل المحادثة ولم يبدأ الطلب. أعد تحميل السجل قبل الإرسال.",
+            "Conversation history changed; no request started. Reload history before sending."));
+        }
+        finish(run);
       } else {
         // A reservation may have been created although its response was
         // lost. No start was sent; native expiry will clear it. No retry.
@@ -895,7 +953,7 @@ export function ChatView({ model, isArabic }: Props) {
                   <Square className="w-4 h-4" aria-hidden="true" />
                 </button>
               ) : (
-                <button key="stream-send" ref={sendButton} type="submit" disabled={loading || busy || !draft.trim() || !trusted} aria-label={t("إرسال", "Send")}
+                <button key="stream-send" ref={sendButton} type="submit" disabled={loading || busy || !draft.trim() || !trusted || needsReload} aria-label={t("إرسال", "Send")}
                   className="shrink-0 rounded-lg bg-sky-600 text-white p-3 disabled:opacity-40">
                   <Send className="w-4 h-4" aria-hidden="true" />
                 </button>

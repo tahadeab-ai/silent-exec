@@ -99,7 +99,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {agentModelSave && <p role="status" className="text-xs text-amber-400">{agentModelSave.phase === "pending"
               ? t("جار حفظ نموذج الوكيل.", "Saving Agent model.")
               : t("لم يتم تأكيد نموذج الوكيل. بقيت المسودة.", "Agent model not confirmed. Draft retained.")}</p>}
-            <p className="text-xs text-slate-400">{t("تحفظ إعدادات الوكيل دون اختبار تلقائي. الدردشة لا تستخدم نقطة الاتصال أو النموذج هنا.", "Agent settings are saved without an automatic connection test. Chat does not use this endpoint or model.")}</p>
+            <p className="text-xs text-slate-400">{t("تحفظ إعدادات الوكيل دون اختبار تلقائي. لا تستخدم الدردشة نقطة الاتصال هذه. عند بدء التطبيق قد يستخدم نموذج الوكيل المحفوظ صراحةً كتلميح لاختيار نموذج الدردشة، دون اتصال تلقائي. يمكنك اختيار نموذج الدردشة بشكل مستقل من صفحة النماذج.", "Agent settings are saved without an automatic connection test. Chat does not use this endpoint. On startup, an explicitly saved Agent model may seed the Chat model selection without automatically connecting. You can select a Chat model independently on Models.")}</p>
           </form>
         </section>
         <section className="rounded-xl border border-borderSubtle bg-card p-4 space-y-3">

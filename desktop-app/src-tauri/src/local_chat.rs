@@ -345,29 +345,48 @@ fn request_with_attachment(model: &str, session: &ChatSession, input: &str, atta
     }
     let mut total = attachment.map_or(input.len(), AttachmentPrompt::content_bytes);
     let mut selected_messages = if attachment.is_some() { 2 } else { 1 };
+    // Enforce the owned transport's existing 16 KiB encoded-body limit as
+    // well as the content budget: JSON escapes can expand one byte to six.
+    // The false stream flag has the larger wire representation (live Chat
+    // replaces it with true). Never truncate the current question or evidence.
+    const MAX_ENCODED_REQUEST: usize = 16 * 1024;
+    let build = |start: usize| {
+        let mut messages = Vec::new();
+        if let Some(attachment) = attachment {
+            messages.push(json!({"role":"system", "content":attachment.system_content()}));
+        }
+        messages.extend(session.messages[start..].iter().map(|m| json!(m)));
+        messages.push(json!({"role":"user", "content": attachment.map_or(input, AttachmentPrompt::user_content)}));
+        json!({
+            "model": model,
+            "messages": messages,
+            "stream": false,
+            "options": { "num_ctx": 4096, "num_predict": 512 }
+        })
+    };
+    let fits = |payload: &Value| -> Result<bool, String> {
+        Ok(serde_json::to_vec(payload).map_err(|_| "Could not encode local request.")?.len() <= MAX_ENCODED_REQUEST)
+    };
     let mut start = session.messages.len();
+    let mut payload = build(start);
+    if total > MAX_CONTEXT || !fits(&payload)? {
+        return Err("The current message and selected attachment exceed the local request budget.".into());
+    }
     for pair in session.messages.chunks_exact(2).rev() {
         let pair_size = pair[0].content.len().saturating_add(pair[1].content.len());
         if total.saturating_add(pair_size) > MAX_CONTEXT || selected_messages + 2 > MAX_MESSAGES {
             break;
         }
+        let candidate = build(start - 2);
+        if !fits(&candidate)? {
+            break;
+        }
         total += pair_size;
         selected_messages += 2;
         start -= 2;
+        payload = candidate;
     }
-    let omitted_pairs = start / 2;
-    let mut messages = Vec::new();
-    if let Some(attachment) = attachment {
-        messages.push(json!({"role":"system", "content":attachment.system_content()}));
-    }
-    messages.extend(session.messages[start..].iter().map(|m| json!(m)));
-    messages.push(json!({"role":"user", "content": attachment.map_or(input, AttachmentPrompt::user_content)}));
-    Ok((json!({
-        "model": model,
-        "messages": messages,
-        "stream": false,
-        "options": { "num_ctx": 4096, "num_predict": 512 }
-    }), omitted_pairs))
+    Ok((payload, start / 2))
 }
 
 // serde_json::Value normally uses last-key-wins. For untrusted local
@@ -1196,6 +1215,38 @@ mod tests {
         }).unwrap();
         assert_eq!(result.last_omitted_pairs, 2);
         assert_eq!(result.messages.len(), 8);
+    }
+
+    #[test]
+    fn context_respects_encoded_transport_budget_without_skipping_or_truncating() {
+        let mut history = History::default();
+        let id = create_session(&mut history).unwrap().id;
+        let escaped = "\0".repeat(2_900);
+        let session = &mut history.sessions[0];
+        record_exchange(session, "older", "small".into(), 0);
+        record_exchange(session, "middle", escaped, 0);
+        record_exchange(session, "newest", "kept".into(), 0);
+        let before = session.messages.len();
+        let model = "\0".repeat(256);
+        let input = "\0".repeat(32);
+        let (mut payload, omitted) = request(&model, session, &input).unwrap();
+        assert_eq!(omitted, 2);
+        assert_eq!(payload["messages"], json!([
+            {"role":"user","content":"newest"},
+            {"role":"assistant","content":"kept"},
+            {"role":"user","content":input}
+        ]));
+        assert!(serde_json::to_vec(&payload).unwrap().len() <= 16 * 1024);
+        payload["stream"] = json!(true);
+        assert!(serde_json::to_vec(&payload).unwrap().len() <= 16 * 1024);
+        assert_eq!(session.messages.len(), before);
+        assert_eq!(session.id, id);
+        // The same control characters must remain exact when the mandatory
+        // user message fits alone; no sanitization or partial substitute.
+        let input = "\0".repeat(MAX_INPUT);
+        let (payload, _) = request(&model, session, &input).unwrap();
+        assert_eq!(payload["messages"].as_array().unwrap().last().unwrap()["content"], input);
+        assert!(serde_json::to_vec(&payload).unwrap().len() <= 16 * 1024);
     }
 
     #[test]

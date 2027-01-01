@@ -137,10 +137,50 @@ fn snapshot_bytes(session: &ChatSession, temporary: Option<&TemporaryChat>) -> R
     serde_json::to_vec(&session_dto(session, temporary)?)
         .map_err(|_| "Could not capture session snapshot.".into())
 }
+const RENDERER_HISTORY_STALE: &str = "LOCAL_CHAT_HISTORY_STALE";
+
+struct BaselineSize(u64);
+impl std::io::Write for BaselineSize {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.checked_add(bytes.len() as u64).filter(|size| *size <= MAX_FILE)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "Baseline size limit"))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+fn bound_renderer_baseline(expected: &[ChatMessage]) -> Result<(), String> {
+    // Stream the actual serde JSON size into a counting sink without a
+    // second potentially large allocation. Same 8 MiB durable history cap.
+    serde_json::to_writer(BaselineSize(0), expected)
+        .map_err(|_| "Local Chat history baseline exceeds the supported size.".into())
+}
+
+fn verify_renderer_baseline(session: &ChatSession, expected: Option<&[ChatMessage]>) -> Result<(), String> {
+    if let Some(expected) = expected {
+        // Compare against the very session used for request/snapshot, not
+        // a second disk read. The data is already renderer-visible, and
+        // this exact comparison avoids digest collision and prefix-only
+        // acceptance. Native-owned auxiliary probes have no renderer DTO.
+        if expected.len() != session.messages.len() || expected.iter().zip(&session.messages)
+            .any(|(a, b)| a.role != b.role || a.content != b.content) {
+            return Err(RENDERER_HISTORY_STALE.into());
+        }
+    }
+    Ok(())
+}
+
 fn prepare(temp: &mut TemporaryChats, path: &Path, id: u64, model: &str,
     input: &str, reference: Option<AttachmentRef>) -> Result<Prepared, String> {
+    prepare_checked(temp, path, id, model, input, reference, None)
+}
+fn prepare_checked(temp: &mut TemporaryChats, path: &Path, id: u64, model: &str,
+    input: &str, reference: Option<AttachmentRef>, expected: Option<&[ChatMessage]>) -> Result<Prepared, String> {
     if id >= TEMP_ID_BASE {
-        let entry = temp.find_mut(id)?;
+        let entry = temp.find_mut(id).map_err(|err| if expected.is_some() {
+            RENDERER_HISTORY_STALE.into()
+        } else { err })?;
+        verify_renderer_baseline(&entry.session, expected)?;
         if entry.session.messages.len() / 2 >= MAX_TEMP_TURNS {
             return Err("Temporary conversation turn limit reached (100).".into());
         }
@@ -154,7 +194,9 @@ fn prepare(temp: &mut TemporaryChats, path: &Path, id: u64, model: &str,
     } else {
         if reference.is_some() { return Err("Attachments require a separate temporary conversation.".into()); }
         let history = load(path)?;
-        let session = history.sessions.iter().find(|s| s.id == id).ok_or("Conversation not found.")?;
+        let session = history.sessions.iter().find(|s| s.id == id)
+            .ok_or(if expected.is_some() { RENDERER_HISTORY_STALE } else { "Conversation not found." })?;
+        verify_renderer_baseline(session, expected)?;
         let (payload, omitted) = request(model, session, input)?;
         Ok(Prepared { payload, omitted, attachment: None,
             session_bytes: snapshot_bytes(session, None)?,
@@ -254,9 +296,16 @@ fn select_discovered(ctl: &StreamControl, model: String) -> Result<String, Strin
 
 fn reserve(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl, id: u64,
     input: String, model: String, attachment: Option<AttachmentRef>) -> Result<Ticket, String> {
+    // Only native-owned synthetic probes/tests use this internal wrapper.
+    reserve_checked(temp, path, ctl, id, input, model, attachment, None)
+}
+fn reserve_checked(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl, id: u64,
+    input: String, model: String, attachment: Option<AttachmentRef>,
+    expected: Option<&[ChatMessage]>) -> Result<Ticket, String> {
     ctl.ensure_idle()?;
     ctl.ensure_transport_idle()?;
-    let session_bytes = prepare(temp, path, id, &model, &input, attachment)?.session_bytes;
+    if let Some(expected) = expected { bound_renderer_baseline(expected)?; }
+    let session_bytes = prepare_checked(temp, path, id, &model, &input, attachment, expected)?.session_bytes;
     let epoch = ctl.epoch.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
         .map_err(|_| "Local stream reservation versions exhausted.")? + 1;
     let snapshot = Snapshot { session_version: epoch, evidence_version: epoch, model_version: epoch };
@@ -270,7 +319,8 @@ fn reserve(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl, id: u64,
 
 #[tauri::command]
 pub async fn local_chat_stream_reserve(app: tauri::AppHandle, session_id: u64,
-    input: String, selected_model: String, trusted_ollama: bool, attachment: Option<AttachmentRef>) -> Result<Ticket, String> {
+    input: String, selected_model: String, trusted_ollama: bool, attachment: Option<AttachmentRef>,
+    expected_messages: Vec<ChatMessage>) -> Result<Ticket, String> {
     if !trusted_ollama { return Err("Confirm that you trust your local Ollama server and have disabled its cloud features.".into()); }
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<ChatStore>();
@@ -279,7 +329,8 @@ pub async fn local_chat_stream_reserve(app: tauri::AppHandle, session_id: u64,
         store.2.ensure_transport_idle()?;
         crate::AuxiliaryAgentFence::require_clear(&app.state::<crate::AppState>().agent_task)?;
         admission_model(&store.1, &selected_model)?;
-        reserve(&mut temp, &history_path(), &store.1, session_id, input, selected_model, attachment)
+        reserve_checked(&mut temp, &history_path(), &store.1, session_id, input, selected_model, attachment,
+            Some(&expected_messages))
     }).await.map_err(|_| "Local stream reservation task failed.")?
 }
 
@@ -769,6 +820,69 @@ mod tests {
         assert!(temporary.entries[0].session.messages.is_empty());
         assert_eq!(fs::read(&path).unwrap(), before);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn renderer_baseline_denies_intervening_append_and_same_length_change_before_reserve() {
+        let dir = FixtureDir::new(); let path = dir.path();
+        let mut history = History::default();
+        let id = create_session(&mut history).unwrap().id;
+        exchange(&mut history, id, MODEL, "prior question", |_| Ok("prior answer".into())).unwrap();
+        save(&path, &history).unwrap();
+        let stale = history.sessions[0].messages.clone();
+
+        // A second cooperating app instance saves the same user input that
+        // the first renderer is about to Send, before native reservation.
+        {
+            let _second_writer = history_write_lock(&path).unwrap();
+            let mut changed = load(&path).unwrap();
+            exchange(&mut changed, id, MODEL, "question", |_| Ok("external answer".into())).unwrap();
+            save(&path, &changed).unwrap();
+        }
+        let external_bytes = fs::read(&path).unwrap();
+        let current = load(&path).unwrap().sessions[0].messages.clone();
+        let store = ChatStore::default(); let mut temp = store.0.lock().unwrap(); let ctl = &store.1;
+        let mut same_length_mismatch = current.clone();
+        same_length_mismatch[1].content = "old different answer".into();
+        for baseline in [&stale, &same_length_mismatch] {
+            let error = reserve_checked(&mut temp, &path, ctl, id, "question".into(), MODEL.into(),
+                None, Some(baseline)).err().unwrap();
+            assert_eq!(error, RENDERER_HISTORY_STALE);
+            assert!(ctl.registry.current().unwrap().is_none());
+            assert!(ctl.reservation.lock().unwrap().is_none());
+            assert_eq!(ctl.epoch.load(Ordering::Relaxed), 0);
+            assert!(!ctl.slot.lock().unwrap().retained());
+            assert_eq!(fs::read(&path).unwrap(), external_bytes);
+        }
+        let oversized = vec![ChatMessage { role: Role::User, content: "x".repeat(MAX_FILE as usize) }];
+        assert!(bound_renderer_baseline(&oversized).is_err());
+
+        // A fresh renderer explicitly reviews the loaded history and sends
+        // once. It may use the same input text; the resulting pair is new.
+        let ticket = reserve_checked(&mut temp, &path, ctl, id, "question".into(), MODEL.into(),
+            None, Some(&current)).unwrap();
+        let (listener, port) = listener();
+        thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                serve_tags(&listener); serve_show(&listener);
+                let (chat, body) = accept(&listener, "/api/chat");
+                assert!(body.to_string().contains("external answer"));
+                raw_reply(chat, "200 OK", &frame("fresh answer", true));
+            });
+            let result = run(&mut temp, &path, ctl, ticket, port, |_| Ok(()), || Ok(())).unwrap();
+            assert_eq!(result.receipt.outcome, Outcome::Committed);
+            assert_eq!(result.session.messages.len(), current.len() + 2);
+            assert_eq!(result.session.messages.last().unwrap().content, "fresh answer");
+            server.join().unwrap();
+        });
+        let saved = load(&path).unwrap();
+        let messages = &saved.sessions[0].messages;
+        assert_eq!(messages.len(), current.len() + 2);
+        assert!(messages[..current.len()].iter().zip(&current)
+            .all(|(a,b)| a.role == b.role && a.content == b.content));
+        assert_eq!(messages[current.len()].content, "question");
+        assert_eq!(messages[current.len()+1].content, "fresh answer");
+        assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::Committed);
     }
 
     #[test]

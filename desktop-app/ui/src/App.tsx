@@ -398,6 +398,10 @@ export function App() {
                 void handleStop();
                 return;
               }
+              if (composerText.length > 0 && !window.confirm(isArabic
+                ? "هل تريد تجاهل مسودة المهمة الحالية وبدء مهمة جديدة؟"
+                : "Discard the current task draft and start a new task?")) return;
+              setComposerText("");
               setSelectedHistoryId(null);
               setTurns([]);
               setTakeoverReason(null);
