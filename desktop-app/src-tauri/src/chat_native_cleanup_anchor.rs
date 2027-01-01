@@ -9,6 +9,10 @@ use super::*;
 // raw test output. Ordinary qualification tests keep diagnostics disabled.
 std::thread_local! {
     static ANCHOR_DIAGNOSTIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Negative boundary diagnostics must not delete a fixture even if an
+    // existing target predicate unexpectedly admits it. Reaching this
+    // additional test-only sentinel is a distinct HOLD, never a refusal pass.
+    static ANCHOR_DIAGNOSTIC_FORBID_DISPOSITION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn diag_enabled() -> bool { ANCHOR_DIAGNOSTIC.with(|enabled| enabled.get()) }
 fn diag_stage(stage: &'static str) {
@@ -108,9 +112,15 @@ fn check_identity(file: &File, id: FileIdentity, kind: TargetKind, path: &Path) 
         // Directories have filesystem-dependent link counts; require a
         // directory and absence of pending deletion, not a file link count.
         let mut standard: FileStandardInfo = unsafe { zeroed() };
-        require(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 1,
-            (&mut standard as *mut FileStandardInfo).cast(), size_of::<FileStandardInfo>() as u32) } != 0 &&
-            standard.directory != 0 && standard.delete_pending == 0,
+        diag_stage("DIRECTORY_STANDARD_QUERY");
+        let standard_ok = unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 1,
+            (&mut standard as *mut FileStandardInfo).cast(), size_of::<FileStandardInfo>() as u32) };
+        if standard_ok == 0 {
+            let code = unsafe { GetLastError() };
+            diag_win32("DIRECTORY_STANDARD_QUERY", code);
+        }
+        diag_stage("DIRECTORY_STANDARD_CHECK");
+        require(standard_ok != 0 && standard.directory != 0 && standard.delete_pending == 0,
             "Native cleanup directory state differs")?;
     } else {
         diag_stage("HANDLE_SINGLE_LINK");
@@ -148,18 +158,23 @@ fn check_empty_dir_handle(file: &File) -> Result<()> {
     for attempt in 0..4 {
         let mut storage = [0u64; 1024];
         let class = if attempt == 0 { FILE_ID_BOTH_DIRECTORY_RESTART_INFO } else { FILE_ID_BOTH_DIRECTORY_INFO };
+        let stage = if attempt == 0 { "DIRECTORY_ENUM_RESTART" } else { "DIRECTORY_ENUM_NEXT" };
+        diag_stage(stage);
         let ok = unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), class,
             storage.as_mut_ptr().cast(), std::mem::size_of_val(&storage) as u32) };
         if ok == 0 {
             let error = unsafe { GetLastError() };
+            diag_win32(stage, error);
             return require(error == 18, "Native cleanup directory enumeration failed");
         }
+        diag_stage("DIRECTORY_ENUM_RECORDS_RETURNED");
         // Every byte was initialized before the call. Validate bounded
         // offsets/name lengths against the complete allocation before use.
         let bytes = unsafe { std::slice::from_raw_parts(storage.as_ptr().cast::<u8>(),
             std::mem::size_of_val(&storage)) };
         let mut pos = 0usize;
         loop {
+            diag_stage("DIRECTORY_ENUM_RECORD_BOUNDS");
             let start = pos.checked_add(NAME_OFFSET).ok_or("Native cleanup directory offset invalid")?;
             require(start <= bytes.len(), "Native cleanup directory record truncated")?;
             let next = dword(bytes, pos)? as usize;
@@ -175,13 +190,14 @@ fn check_empty_dir_handle(file: &File) -> Result<()> {
             };
             require(end <= limit, "Native cleanup directory record truncated")?;
             let slot = match &bytes[start..end] {
-                [46, 0] => 0,
-                [46, 0, 46, 0] => 1,
-                _ => return Err("Native cleanup directory contains entry"),
+                [46, 0] => { diag_stage("DIRECTORY_ENUM_DOT"); 0 },
+                [46, 0, 46, 0] => { diag_stage("DIRECTORY_ENUM_DOTDOT"); 1 },
+                _ => { diag_stage("DIRECTORY_ENUM_NON_DOT"); return Err("Native cleanup directory contains entry"); }
             };
+            diag_stage("DIRECTORY_ENUM_DOT_UNIQUE");
             require(!seen[slot], "Native cleanup directory duplicate dot entry")?;
             seen[slot] = true;
-            if next == 0 { break; }
+            if next == 0 { diag_stage("DIRECTORY_ENUM_LAST_RECORD"); break; }
             pos = limit;
         }
     }
@@ -244,14 +260,18 @@ impl CleanupAnchor {
     }
     fn verify_parent(&self) -> Result<()> {
         diag_stage("PARENT_REPROOF");
+        diag_stage("PARENT_LAST_RELATION");
         require(self.ancestors.last().is_some_and(|dir| self.path.parent() == Some(dir.path.as_path())),
             "Native cleanup parent differs")?;
         for (index, dir) in self.ancestors.iter().enumerate() {
+            diag_stage("PARENT_DIR_VERIFY");
             dir.verify()?;
+            diag_stage("PARENT_ID_CHAIN");
             require(dir.id.volume == self.id.volume && dir.id != self.id &&
                 self.ancestors[..index].iter().all(|prior| prior.id != dir.id),
                 "Native cleanup ancestor identity differs")?;
             if index > 0 {
+                diag_stage("PARENT_PATH_CHAIN");
                 require(dir.path.parent() == Some(self.ancestors[index - 1].path.as_path()),
                     "Native cleanup ancestor path differs")?;
             }
@@ -358,6 +378,10 @@ impl CleanupAnchor {
             require(Instant::now() < deadline, "Native cleanup deadline exceeded")?;
             // FILE_DISPOSITION_INFO.DeleteFile is a one-byte BOOLEAN,
             // not Win32 BOOL. No POSIX/force/readonly/delete-on-close.
+            if ANCHOR_DIAGNOSTIC_FORBID_DISPOSITION.with(|flag| flag.get()) {
+                diag_stage("DIAGNOSTIC_UNEXPECTED_DISPOSITION_BLOCKED");
+                return Err("Native diagnostic unexpected disposition boundary");
+            }
             let mut disposition: u8 = 1;
             diag_stage("DISPOSITION");
             let accepted = unsafe { SetFileInformationByHandle(exclusive.as_raw_handle(),
@@ -679,4 +703,290 @@ mod tests {
         drop(owner);
         fixture.finish();
     }
+    // Distinct boundary diagnostics only. All inputs are disposable
+    // protected fixtures on the hosted test machine. No automatic cleanup
+    // on failure, no untracked deletion, and no repeat of the file-only
+    // success already qualified. Every outward token is a fixed category.
+    fn boundary_fixture() -> Result<Fixture> {
+        let parent = diag_step("FIXTURE_PARENT", || {
+            let value = std::env::temp_dir().canonicalize().map_err(|_| "Diagnostic parent unavailable")?;
+            let dos = value.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+                .ok_or("Diagnostic parent not DOS")?;
+            Ok(PathBuf::from(dos))
+        })?;
+        let ancestors = diag_step("FIXTURE_ANCESTORS", || hold_parent(&parent))?;
+        let acl = diag_step("FIXTURE_ACL", OwnerAcl::new)?;
+        let root = diag_step("FIXTURE_ROOT", || create_private_dir(
+            &parent.join(format!("silentexec-cleanup-boundary-{}", nonce()?)), &acl))?;
+        Ok(Fixture { root, ancestors, acl })
+    }
+
+    fn boundary_file(fixture: &Fixture, directory: &Path) -> Result<(PathBuf, FileIdentity)> {
+        let path = directory.join(FIXTURE_PIN.name);
+        let mut file = diag_step("FIXTURE_FILE_CREATE", || create_private_file(&path, &fixture.acl))?;
+        let id = diag_step("FIXTURE_FILE_ID", || file_identity(&file))?;
+        diag_step("FIXTURE_FILE_ACL", || fixture.acl.verify(&file, false))?;
+        diag_step("FIXTURE_FILE_WRITE_SYNC", || {
+            file.write_all(FIXTURE_BYTES).map_err(|_| "Diagnostic fixture write failed")?;
+            file.sync_all().map_err(|_| "Diagnostic fixture sync failed")
+        })?;
+        drop(file);
+        Ok((path,id))
+    }
+
+    fn boundary_file_owner(path: &Path, id: FileIdentity) -> Result<CleanupAnchor> {
+        let input = diag_step("FIXTURE_FILE_ADMIT", || HeldInput::admit(path, FIXTURE_PIN, deadline()))?;
+        diag_step("FIXTURE_ADMITTED_ID", || require(input.id == id, "Diagnostic admitted identity differs"))?;
+        diag_step("FIXTURE_OWNER", || CleanupAnchor::file(input, OwnerAcl::new()?))
+    }
+
+    fn boundary_install(owner: &mut CleanupAnchor, id: FileIdentity) -> Result<()> {
+        diag_step("INSTALL_ANCHOR", || owner.install_anchor(deadline()))?;
+        diag_step("LIVE_ID_PAIR", || {
+            let hold = owner.hold.as_ref().ok_or("Diagnostic hold unavailable")?;
+            let anchor = owner.anchor.as_ref().ok_or("Diagnostic anchor unavailable")?;
+            require(file_identity(hold)? == id && file_identity(anchor)? == id,
+                "Diagnostic live identity differs")
+        })
+    }
+
+    fn boundary_release(owner: &mut CleanupAnchor, id: FileIdentity) -> Result<()> {
+        diag_step("RELEASE_DATA_HOLD", || owner.release_data_hold())?;
+        diag_step("ANCHOR_RETAINED", || {
+            let anchor = owner.anchor.as_ref().ok_or("Diagnostic anchor unavailable")?;
+            require(owner.hold.is_none() && file_identity(anchor)? == id,
+                "Diagnostic retained identity differs")
+        })
+    }
+
+    fn boundary_complete(owner: &mut CleanupAnchor, path: &Path) -> Result<()> {
+        diag_step("PENDING_STATE_GUARDS", || {
+            // These exact guards from the failed combined case have no
+            // native dispatch while AcceptedAwaitingAbsence. Also reject
+            // premature absence while marked+anchor handles remain live.
+            require(owner.phase == Phase::AcceptedAwaitingAbsence &&
+                owner.marked.is_some() && owner.anchor.is_some() &&
+                owner.observe_absence().is_err() &&
+                owner.mark_anchored(deadline()).is_err() &&
+                owner.retry_mark_with_fresh_proof(deadline()).is_err(),
+                "Diagnostic pending state guard differs")
+        })?;
+        diag_step("CLOSE_MARKED_HANDLES", || owner.close_marked_handles())?;
+        diag_step("OBSERVE_EXACT_ABSENCE", || owner.observe_absence())?;
+        diag_step("REMOVED_STATE", || require(owner.phase == Phase::Removed &&
+            matches!(fs::symlink_metadata(path), Err(ref error) if error.raw_os_error() == Some(2)),
+            "Diagnostic removed state differs"))
+    }
+
+    fn boundary_retained_state(owner: &CleanupAnchor, result: &Result<()>) {
+        if result.is_err() {
+            // Report only known exact phase while the owner remains live.
+            // Hosted process exit closes handles; no durable quarantine.
+            diag_stage(match owner.phase {
+                Phase::Held => "HOLD_STATE_HELD",
+                Phase::Anchored => "HOLD_STATE_ANCHORED",
+                Phase::Quarantined => "HOLD_STATE_QUARANTINED",
+                Phase::AcceptedAwaitingAbsence => "HOLD_STATE_ACCEPTED_AWAITING_ABSENCE",
+                Phase::Removed => "HOLD_STATE_REMOVED",
+            });
+        }
+    }
+
+    fn boundary_refused_mark(owner: &mut CleanupAnchor, expected: &'static str) -> Result<()> {
+        struct ResetForbid(bool);
+        impl Drop for ResetForbid {
+            fn drop(&mut self) { ANCHOR_DIAGNOSTIC_FORBID_DISPOSITION.with(|flag| flag.set(self.0)); }
+        }
+        let _reset = ResetForbid(ANCHOR_DIAGNOSTIC_FORBID_DISPOSITION.with(|flag| flag.replace(true)));
+        require(owner.mark_anchored(deadline()).err() == Some(expected),
+            "Diagnostic refusal boundary differs")
+    }
+
+    fn boundary_exact_file(path: &Path, id: FileIdentity, acl: &OwnerAcl) -> Result<()> {
+        let held = open_held(path, false)?;
+        require(file_identity(&held)? == id, "Diagnostic preserved file identity differs")?;
+        require_single_link(&held)?;
+        acl.verify(&held,false)?;
+        check_file_bytes(&held,deadline())
+    }
+
+    fn boundary_run(entry: &'static str, success: &'static str,
+        body: impl FnOnce() -> Result<()>) -> Result<()> {
+        struct ResetDiagnostic;
+        impl Drop for ResetDiagnostic {
+            fn drop(&mut self) {
+                ANCHOR_DIAGNOSTIC.with(|enabled| enabled.set(false));
+                ANCHOR_DIAGNOSTIC_FORBID_DISPOSITION.with(|flag| flag.set(false));
+            }
+        }
+        ANCHOR_DIAGNOSTIC.with(|enabled| enabled.set(true));
+        ANCHOR_DIAGNOSTIC_FORBID_DISPOSITION.with(|flag| flag.set(false));
+        let _reset = ResetDiagnostic;
+        eprintln!("\nSILENTEXEC_ANCHOR_DIAG_STAGE {entry}");
+        match body() {
+            Ok(()) => { eprintln!("SILENTEXEC_ANCHOR_DIAG_OUTCOME {success}"); Ok(()) },
+            Err(_) => { eprintln!("SILENTEXEC_ANCHOR_DIAG_OUTCOME HOLD"); Err("Native cleanup boundary diagnostic HOLD") },
+        }
+    }
+
+    #[test]
+    fn cleanup_anchor_empty_root_parent_chain_disposition_diagnostic() -> Result<()> {
+        boundary_run("EMPTY_ROOT_DIAGNOSTIC_ENTRY","EMPTY_ROOT_ABSENCE_CONFIRMED",|| {
+            // This exact root is newly created empty; no previously
+            // successful file diagnostic or file disposition is repeated.
+            // It isolates Fixture::finish's directory-only operation.
+            let fixture = boundary_fixture()?;
+            let path = fixture.root.path.clone();
+            let id = fixture.root.id;
+            diag_step("ROOT_EMPTY_INITIAL", || require(directory_names(&path)?.is_empty(),
+                "Diagnostic fresh root not empty"))?;
+            let Fixture { root, ancestors, acl } = fixture;
+            let mut owner = diag_step("DIRECTORY_OWNER", || CleanupAnchor::directory(root,ancestors,acl))?;
+            let result = (|| {
+                diag_step("ROOT_PARENT_BEFORE", || owner.verify_parent())?;
+                boundary_install(&mut owner,id)?;
+                diag_step("DIRECTORY_HOLD_DELETE_REFUSAL", || {
+                    let hold = owner.hold.as_ref().ok_or("Diagnostic hold unavailable")?;
+                    require(reopen(hold, GENERIC_READ | DELETE, 0, TargetKind::Directory).is_err(),
+                        "Diagnostic directory hold did not deny exclusive reopen")
+                })?;
+                boundary_release(&mut owner,id)?;
+                // At most one accepted directory disposition, no retry.
+                diag_step("MARK_EMPTY_ROOT_ONCE", || owner.mark_anchored(deadline()))?;
+                boundary_complete(&mut owner,&path)?;
+                diag_step("ROOT_PARENT_AFTER_ABSENCE", || owner.verify_parent())?;
+                Ok(())
+            })();
+            boundary_retained_state(&owner,&result);
+            result
+        })
+    }
+
+    #[test]
+    fn cleanup_anchor_actual_share_blocker_boundary_diagnostic() -> Result<()> {
+        boundary_run("SHARE_BLOCKER_DIAGNOSTIC_ENTRY","SHARE_BLOCKER_RETRY_ABSENCE_CONFIRMED_ROOT_RETAINED", || {
+            let fixture = boundary_fixture()?;
+            let (path,id) = boundary_file(&fixture,&fixture.root.path)?;
+            let mut owner = boundary_file_owner(&path,id)?;
+            let result = (|| {
+                boundary_install(&mut owner,id)?;
+                let blocker = diag_step("BLOCKER_OPEN_EXACT", || {
+                    let file = open_held(&path,false)?;
+                    require(file_identity(&file)? == id, "Diagnostic blocker identity differs")?;
+                    Ok(file)
+                })?;
+                boundary_release(&mut owner,id)?;
+                // Concrete incompatible sharing failure only; no accepted
+                // disposition from this attempt. Outer gate checks Win32 32.
+                diag_step("BLOCKED_MARK_REFUSAL", || boundary_refused_mark(
+                    &mut owner,"Native cleanup handle reopen failed"))?;
+                diag_step("BLOCKED_ANCHOR_RETAINED", || {
+                    let anchor = owner.anchor.as_ref().ok_or("Diagnostic blocked anchor unavailable")?;
+                    require(owner.phase == Phase::Quarantined && owner.marked.is_none() &&
+                        owner.hold.is_none() && file_identity(anchor)? == id &&
+                        file_identity(&blocker)? == id, "Diagnostic blocked identity differs")?;
+                    boundary_exact_file(&path,id,&fixture.acl)
+                })?;
+                diag_step("BLOCKED_IMPLICIT_RETRY_REFUSAL", || require(
+                    owner.mark_anchored(deadline()).is_err(), "Diagnostic implicit retry accepted"))?;
+                drop(blocker);
+                diag_step("BLOCKER_RELEASED", || {
+                    let anchor = owner.anchor.as_ref().ok_or("Diagnostic released anchor unavailable")?;
+                    require(file_identity(anchor)? == id, "Diagnostic released identity differs")
+                })?;
+                // One explicit fresh proof distinct from the refused
+                // attempt. At most one accepted file disposition.
+                diag_step("BLOCKER_EXPLICIT_FRESH_MARK", || owner.retry_mark_with_fresh_proof(deadline()))?;
+                boundary_complete(&mut owner,&path)?;
+                diag_step("BLOCKER_ROOT_RETAINED", || fixture.root.verify())?;
+                Ok(())
+            })();
+            boundary_retained_state(&owner,&result);
+            // Root intentionally retained to isolate this distinct case.
+            result
+        })
+    }
+
+    #[test]
+    fn cleanup_anchor_actual_rename_replacement_boundary_diagnostic() -> Result<()> {
+        boundary_run("RENAME_REPLACEMENT_DIAGNOSTIC_ENTRY","RENAME_REPLACEMENT_REFUSED_BOTH_PRESERVED",|| {
+            let fixture = boundary_fixture()?;
+            let (path,id) = boundary_file(&fixture,&fixture.root.path)?;
+            let mut owner = boundary_file_owner(&path,id)?;
+            let result = (|| {
+                boundary_install(&mut owner,id)?;
+                boundary_release(&mut owner,id)?;
+                let renamed = fixture.root.path.join("original-renamed.bin");
+                diag_step("RENAME_TARGET_INITIAL_ABSENCE", || require(
+                    matches!(fs::symlink_metadata(&renamed), Err(ref error) if error.raw_os_error() == Some(2)),
+                    "Diagnostic rename target already present"))?;
+                diag_step("RENAME_ORIGINAL_ACTUAL", || {
+                    fs::rename(&path,&renamed).map_err(|error| {
+                        if let Some(code) = error.raw_os_error() { diag_win32("RENAME_ORIGINAL_ACTUAL",code as u32); }
+                        "Diagnostic rename failed"
+                    })
+                })?;
+                let (replacement,replacement_id) = boundary_file(&fixture,&fixture.root.path)?;
+                diag_step("REPLACEMENT_DISTINCT_ID", || {
+                    let anchor = owner.anchor.as_ref().ok_or("Diagnostic renamed anchor unavailable")?;
+                    require(replacement == path && replacement_id != id && file_identity(anchor)? == id,
+                        "Diagnostic replacement identity differs")
+                })?;
+                // Same live original is now at the wrong exact path. The
+                // refused attempt must never reach native disposition.
+                diag_step("RENAMED_MARK_REFUSAL", || boundary_refused_mark(
+                    &mut owner,"Native cleanup final handle path differs"))?;
+                diag_step("RENAMED_BOTH_PRESERVED", || {
+                    let anchor = owner.anchor.as_ref().ok_or("Diagnostic renamed anchor unavailable")?;
+                    require(owner.phase == Phase::Quarantined && owner.marked.is_none() &&
+                        owner.hold.is_none() && file_identity(anchor)? == id,
+                        "Diagnostic renamed anchor state differs")?;
+                    boundary_exact_file(&renamed,id,&fixture.acl)?;
+                    boundary_exact_file(&replacement,replacement_id,&fixture.acl)?;
+                    fixture.root.verify()
+                })?;
+                Ok(())
+            })();
+            boundary_retained_state(&owner,&result);
+            // Both separately owned inert objects intentionally retained,
+            // no path delete, no rename back, no second mark and no root
+            // closure in this diagnostic.
+            result
+        })
+    }
+
+    #[test]
+    fn cleanup_anchor_actual_nonempty_directory_boundary_diagnostic() -> Result<()> {
+        boundary_run("NONEMPTY_DIRECTORY_DIAGNOSTIC_ENTRY","NONEMPTY_DIRECTORY_REFUSED_CHILD_PRESERVED",|| {
+            let fixture = boundary_fixture()?;
+            let directory = diag_step("NONEMPTY_DIRECTORY_CREATE", || create_private_dir(
+                &fixture.root.path.join("nonempty"), &fixture.acl))?;
+            let id = directory.id;
+            let (child,child_id) = boundary_file(&fixture,&directory.path)?;
+            let ancestors = diag_step("NONEMPTY_ANCESTORS", || hold_parent(&fixture.root.path))?;
+            let mut owner = diag_step("DIRECTORY_OWNER", || CleanupAnchor::directory(directory,ancestors,OwnerAcl::new()?))?;
+            let result = (|| {
+                boundary_install(&mut owner,id)?;
+                boundary_release(&mut owner,id)?;
+                // The real same-handle directory enumeration must reject
+                // the actual non-dot child before any disposition is sent.
+                diag_step("NONEMPTY_MARK_REFUSAL", || boundary_refused_mark(
+                    &mut owner,"Native cleanup directory contains entry"))?;
+                diag_step("NONEMPTY_CHILD_PRESERVED", || {
+                    let anchor = owner.anchor.as_ref().ok_or("Diagnostic nonempty anchor unavailable")?;
+                    require(owner.phase == Phase::Quarantined && owner.marked.is_none() &&
+                        owner.hold.is_none() && file_identity(anchor)? == id,
+                        "Diagnostic nonempty retained state differs")?;
+                    owner.verify_parent()?;
+                    boundary_exact_file(&child,child_id,&fixture.acl)?;
+                    fixture.root.verify()
+                })?;
+                Ok(())
+            })();
+            boundary_retained_state(&owner,&result);
+            // No deletion of child or directory, retry, or root closure.
+            result
+        })
+    }
+
 }
