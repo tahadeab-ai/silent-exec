@@ -2,7 +2,7 @@ name: Desktop native UIA SDK compile-only diagnostic
 
 on:
   push:
-    branches: ['qual/desktop-native-uia-compile-diag-958f80c-v1']
+    branches: ['qual/desktop-native-uia-compile-fix-ccc304-v1']
     paths: ['.github/workflows/desktop-native-uia-readonly-ci.yml']
 
 permissions:
@@ -15,11 +15,11 @@ env:
 
 jobs:
   native-uia-compile-diagnostic:
-    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-uia-compile-diag-958f80c-v1' && github.event.sender.login == github.repository_owner
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-uia-compile-fix-ccc304-v1' && github.event.sender.login == github.repository_owner
     runs-on: windows-2022
     timeout-minutes: 10
     concurrency:
-      group: silentexec-native-uia-compile-diag-958f80c-v1
+      group: silentexec-native-uia-compile-fix-ccc304-v1
       cancel-in-progress: false
     steps:
       - name: Checkout exact candidate
@@ -35,7 +35,7 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.sha }}
         run: |
-          $base = '958f80c99c7b9a4af47fe93039f90c6df76d02fd'
+          $base = 'ccc304282b418f53e0e6330a4f7c0ed413ce60aa'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact checkout head required' }
           $parent = (git rev-list --parents -n 1 HEAD).Trim()
@@ -44,15 +44,18 @@ jobs:
           if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
               $event['created'] -isnot [bool] -or !$event['created'] -or
               $event['deleted'] -isnot [bool] -or $event['deleted'] -or
-              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-uia-compile-diag-958f80c-v1' -or
-              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-uia-compile-diag-958f80c-v1' -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-uia-compile-fix-ccc304-v1' -or
+              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-uia-compile-fix-ccc304-v1' -or
               $env:GITHUB_SHA -cne $head -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_WORKFLOW_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-uia-readonly-ci.yml@refs/heads/qual/desktop-native-uia-compile-diag-958f80c-v1') { throw 'Exact first branch creation HOLD' }
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-uia-readonly-ci.yml@refs/heads/qual/desktop-native-uia-compile-fix-ccc304-v1') { throw 'Exact first branch creation HOLD' }
           $workflowPath = '.github/workflows/desktop-native-uia-readonly-ci.yml'
           $preimage = (git rev-parse --verify "${base}:$workflowPath").Trim()
-          if ($LASTEXITCODE -ne 0 -or $preimage -cne '81063ee894f1a48b76d96ba8a74d34a2a0d18f7c') { throw 'Exact prior workflow required' }
-          $allowed = @("M`t.github/workflows/desktop-native-uia-readonly-ci.yml")
+          if ($LASTEXITCODE -ne 0 -or $preimage -cne '3a17d81f91579038f82bf4616cd75f4dced67142') { throw 'Exact prior workflow required' }
+          $probePath = 'desktop-app/ui/tests/native_uia_readonly.cpp'
+          $probePreimage = (git rev-parse --verify "${base}:$probePath").Trim()
+          if ($LASTEXITCODE -ne 0 -or $probePreimage -cne 'db64171fb6237ea2568666d6a39ab2bbc2545ab2') { throw 'Exact prior probe required' }
+          $allowed = @("M`tdesktop-app/ui/tests/native_uia_readonly.cpp","M`t.github/workflows/desktop-native-uia-readonly-ci.yml")
           $observed = @(git diff --name-status --no-renames $base HEAD)
           if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
               @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) {
@@ -75,7 +78,7 @@ jobs:
             "desktop-app/ui/src/components/Sidebar.tsx" = "69d9e90f2714d422ef3016a81f42ea62a9544d54"
             "desktop-app/ui/src/views/AgentView.tsx" = "f3b6698c8247f0d9ee2bce59cf3736b58bc5d315"
             "desktop-app/ui/src/views/ChatView.tsx" = "e16f250b49dc43c19ca99e8c318ca15d0ac718fe"
-            "desktop-app/ui/tests/native_uia_readonly.cpp" = "db64171fb6237ea2568666d6a39ab2bbc2545ab2"
+            "desktop-app/ui/tests/native_uia_readonly.cpp" = "8df9158c7f6ed696150d087620b926a6d776d839"
           }
           if ($expected.Count -ne 17) { throw 'Exact pin count differs' }
           foreach ($entry in $expected.GetEnumerator()) {
@@ -174,7 +177,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --cached --exit-code
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code 958f80c99c7b9a4af47fe93039f90c6df76d02fd HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          git diff --exit-code ccc304282b418f53e0e6330a4f7c0ed413ce60aa HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
           $trackedCache = @(git ls-files -- $cache)
