@@ -1,20 +1,20 @@
-name: Android foreground product V4 epoch repeatability isolated
+name: Android foreground V4 fresh fixture-task qualification
 
 on:
   push:
     branches:
-      - 'dot/foreground-capture-v4-epoch-repeatability-20270101'
+      - 'dot/foreground-capture-v4-fixture-new-task-20270101'
 
 permissions:
   contents: read
 
 concurrency:
-  group: foreground-product-capture-v4-epoch-repeatability-${{ github.ref }}
+  group: foreground-product-capture-v4-fixture-new-task-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   scoped-reader:
-    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/dot/foreground-capture-v4-epoch-repeatability-20270101' && github.event.before == '0000000000000000000000000000000000000000'
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/dot/foreground-capture-v4-fixture-new-task-20270101' && github.event.before == '0000000000000000000000000000000000000000'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -28,25 +28,24 @@ jobs:
           set -euo pipefail
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REPOSITORY" = tahadeab-ai/silent-exec
-          test "$GITHUB_REF" = refs/heads/dot/foreground-capture-v4-epoch-repeatability-20270101
+          test "$GITHUB_REF" = refs/heads/dot/foreground-capture-v4-fixture-new-task-20270101
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          base=fa4e6d51621413b62b9af711d6610afc740ce8c9
+          base=2a4a505925815b01161e1e3737a46b9f02237247
           test "$(git rev-parse HEAD^)" = "$base"
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
           test -z "$(git status --porcelain --untracked-files=no)"
           cat > "$RUNNER_TEMP/foreground-expected-delta.txt" <<'EXACT'
           .github/workflows/android-scoped-reader-regression.yml
-          android-agent/app/src/main/java/com/silentexec/android/exec/StrictForegroundCapture.kt
-          android-agent/app/src/test/java/com/silentexec/android/exec/StrictForegroundCaptureTest.kt
-          android-agent/tools/run_scoped_reader_fixture.sh
+          android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
+          android-agent/tools/test_scoped_reader_cleanup.py
           EXACT
           git diff --name-only "$base" HEAD | LC_ALL=C sort > "$RUNNER_TEMP/foreground-actual-delta.txt"
           cmp "$RUNNER_TEMP/foreground-expected-delta.txt" "$RUNNER_TEMP/foreground-actual-delta.txt"
           cat > "$RUNNER_TEMP/foreground-source-pins.txt" <<'EXACT'
           ae8baaf4661f091a0aa44b96165e75f233597e8c android-agent/app/build.gradle.kts
           ffcb4effddd939cfb4c8a6a1c3f328738a1b11c8 android-agent/app/src/androidTest/java/com/silentexec/android/ScopedStrictReaderFixtureTest.kt
-          7be00fdcd2d2ae2661b119916484e5a303a2233f android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
+          b7dfbadcecf06ff168e3ab16d80b449b1bad933d android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
           c23918038552d7be9b84f1e158e5f24c4ccd66f1 android-agent/app/src/main/AndroidManifest.xml
           684af3e4209de5ff2d08d9812b38708e9687c7e8 android-agent/app/src/main/java/com/silentexec/android/core/CrashDiagnosticStore.kt
           2fcc9c4473bf4a61d628b864d59fec8332e7e6b1 android-agent/app/src/main/java/com/silentexec/android/core/PerformanceMetrics.kt
@@ -79,6 +78,7 @@ jobs:
           d95bf6131dc41079a1665889f84d4cfec92a2bc1 android-agent/gradlew
           664989a80732192340bc0ffb24c53c41659b9356 android-agent/tools/build_scoped_reader_fixture_apks.sh
           f69caad3d035cb9078d1cf71db7599eecb7f165f android-agent/tools/run_scoped_reader_fixture.sh
+          9565155aea248a74620b44fbad7df486f307f88f android-agent/tools/test_scoped_reader_cleanup.py
           EXACT
           count=0
           while read -r digest path; do
@@ -88,11 +88,11 @@ jobs:
             test "$(git hash-object --no-filters "$path")" = "$digest"
             count=$((count + 1))
           done < "$RUNNER_TEMP/foreground-source-pins.txt"
-          test "$count" = 35
+          test "$count" = 36
           path=".github/workflows/android-scoped-reader-regression.yml"
           test -f "$path" && test ! -L "$path"
           test "$(git hash-object --no-filters "$path")" = "$(git rev-parse "HEAD:$path")"
-          echo "FOREGROUND_PRODUCT_EXACT_SOURCE_MATCH pinned=$count delta=4"
+          echo "FOREGROUND_PRODUCT_EXACT_SOURCE_MATCH pinned=$count delta=3"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
@@ -162,43 +162,9 @@ jobs:
           signer="$(keytool -exportcert -keystore "$key" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)"
           [[ "$signer" =~ ^[a-f0-9]{64}$ ]]
           printf 'SCOPED_READER_SIGNER_SHA256=%s\n' "$signer" >> "$GITHUB_ENV"
-          # Execute the changed capture state/fence suite only. The actual three
-          # scope fixture and the existing scoped reader source are unchanged.
-          ./gradlew :app:testDebugUnitTest --tests 'com.silentexec.android.exec.StrictForegroundCaptureTest' --no-daemon
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          from pathlib import Path
-          name = "com.silentexec.android.exec.StrictForegroundCaptureTest"
-          expected = {
-              "checkpointMutationWinsMonitorBeforePublicationAndCannotExposeCount",
-              "acceptedPublicationHoldsCheckpointMonitorUntilBoundedResultSet",
-              "pageReservationBlocksAgentAndChatAfterLookupAndCaptureDrainUntilClose",
-              "exclusionIsExactAndCancelledPageDoesNotReleaseLiveWorker",
-              "changedOriginNeverPublishesAndOldSessionCannotBeReopened",
-              "externalStopAfterRecordedOrReturnedResultRevokesReadAndPublication",
-              "activeOriginPermitsExactlyTheMainThreadCountPublicationBeforeStop",
-              "onePermitTwoActualFramesAndReturnOnlyCount",
-              "returnBeforeSecondRevokesAndNeverPublishes",
-              "stopBeforeCaptureHasNoProbeOrFrame",
-              "timeoutAndReturnDeadlineCloseAuthority",
-              "noTargetOnlyBoundedMetadataProbes",
-              "unstableOrReplayedFramesNeverCount",
-              "deniedFirstFrameIsTerminalNoSecondOrRetry",
-              "initialEpochRaceDiscardedThenStableAdmitsExactlyTwoFrames",
-              "transitionDuringSuccessfulProbeNeverReadsContent",
-              "admittedEpochChangeBeforeFirstFrameIsTerminalWithoutReprobe",
-              "discardedInitialProbeHonorsStopOwnerAndExpiryBeforeRetry",
-              "expiryDuringDiscardedProbeWaitCannotAdmitNextTarget",
-              "epochChangeOrLostOwnerRejectsBeforeSecondFrame",
-          }
-          suite = ET.parse(Path("app/build/test-results/testDebugUnitTest") / ("TEST-" + name + ".xml")).getroot()
-          assert suite.tag == "testsuite" and suite.attrib["tests"] == "20"
-          assert all(suite.attrib.get(key) == "0" for key in ("failures", "errors", "skipped"))
-          actual = suite.findall("testcase")
-          assert len(actual) == len(expected) == 20 and {case.attrib["name"] for case in actual} == expected
-          assert all(case.attrib["classname"] == name and not any(child.tag in ("failure", "error", "skipped") for child in case) for case in actual)
-          print("FOREGROUND_PRODUCT_V4_EXACT_JVM_PASS tests=20")
-          PY
+          # Product source and all 20 capture JVM cases are exact unchanged
+          # from the successful named XML gate of run53092231083. This
+          # dedicated run qualifies the corrected fixture setup only.
           # Preserve the existing exact two-task x86_64 emulator whitelist.
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon
           mapfile -t host_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')

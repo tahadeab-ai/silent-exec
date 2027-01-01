@@ -131,17 +131,46 @@ class StrictForegroundProductFixtureTest {
             activity.applicationInfo.enabled && activity.exported && activity.permission.isNullOrEmpty())
     }
 
-    private fun startOwnedTarget(pkg: String, signer: String) {
+    private enum class SetupStartStatus {
+        OK, REUSED_TASK_WARNING, REUSED_INSTANCE_WARNING, OTHER_WARNING,
+        ERROR, MISSING_OK, MULTIPLE_OK
+    }
+
+    private fun startOwnedTarget(pkg: String, signer: String, repeatedAlpha: Boolean = false) {
+        require(!repeatedAlpha || pkg == alpha)
         verifyOwnedTarget(pkg, signer)
-        // Instrumentation-owned setup only. Fixed component, current user,
-        // one start, no model/Agent/app-launch helper and no arbitrary shell.
+        // Instrumentation-owned setup only. A repeated alpha needs a fresh
+        // task, not a retained root launcher task brought back by Android 12.
+        // NEW_TASK + MULTIPLE_TASK are fixed flags for repeat alpha only.
+        // No force-stop, clear, retry, arbitrary component or product action.
         val response = when (pkg) {
-            alpha -> shell("am start -W --user 0 -n com.silentexec.fixture.scopedreader.alpha/.ScopedFixtureActivity")
+            alpha -> if (repeatedAlpha) {
+                shell("am start -W --user 0 -f 0x18000000 -n com.silentexec.fixture.scopedreader.alpha/.ScopedFixtureActivity")
+            } else {
+                shell("am start -W --user 0 -n com.silentexec.fixture.scopedreader.alpha/.ScopedFixtureActivity")
+            }
             beta -> shell("am start -W --user 0 -n com.silentexec.fixture.scopedreader.beta/.ScopedFixtureActivity")
             else -> error("Not an owned target")
         }
-        assertTrue("Exact setup activity start", response.lines().count { it == "Status: ok" } == 1 &&
-            response.lines().none { it.startsWith("Warning") || it.startsWith("Error") })
+        val lines = response.lines()
+        val ok = lines.count { it == "Status: ok" }
+        val status = when {
+            lines.any { it.startsWith("Error") } -> SetupStartStatus.ERROR
+            lines.any { it.startsWith("Warning: Activity not started, its current task has been brought to the front") } ->
+                SetupStartStatus.REUSED_TASK_WARNING
+            lines.any { it.startsWith("Warning: Activity not started, intent has been delivered to currently running top-most instance") } ->
+                SetupStartStatus.REUSED_INSTANCE_WARNING
+            lines.any { it.startsWith("Warning") } -> SetupStartStatus.OTHER_WARNING
+            ok == 0 -> SetupStartStatus.MISSING_OK
+            ok != 1 -> SetupStartStatus.MULTIPLE_OK
+            else -> SetupStartStatus.OK
+        }
+        if (status != SetupStartStatus.OK) {
+            // Fixed enum only; never log the shell response or raw UI data.
+            inst.sendStatus(2, Bundle().apply { putString("scoped_reader_setup_status", status.name) })
+        }
+        // Same acceptance as before: exactly one OK, no warning or error.
+        assertTrue("Exact setup activity start", status == SetupStartStatus.OK)
         assertTrue("Owned target must become actual active root", await(8_000L) { exactRoot(pkg) != null })
         verifyOwnedTarget(pkg, signer)
     }
@@ -441,7 +470,7 @@ class StrictForegroundProductFixtureTest {
                 val number = iteration + 1
                 val positive = prepare()
                 marker("actual_product_repeat_${number}_visible_review_start_and_admission_denied")
-                startOwnedTarget(alpha, signer)
+                startOwnedTarget(alpha, signer, repeatedAlpha = number > 1)
                 assertTrue("Original host genuinely left foreground", await(5_000L) {
                     main { MainActivity.activeInstance === activity && !activity.hasWindowFocus() &&
                         activity.lifecycle.currentState != Lifecycle.State.RESUMED }

@@ -211,8 +211,22 @@ def _runner_excerpt():
 
 
 BOOTSTRAP = r"""set -euo pipefail
-adb() { "$MOCK_PYTHON" "$MOCK_SCRIPT" --scoped-reader-mock adb "$@"; }
-timeout() { "$MOCK_PYTHON" "$MOCK_SCRIPT" --scoped-reader-mock timeout "$@"; }
+# Only the inert extracted shell is exercised here. This synthetic owner
+# predicate is not the hosted emulator ownership guard, and cannot reach adb,
+# ports, process metadata, or a device. Keep the fake boundary explicit.
+assert_owned_emulator() {
+    [[ "$MOCK_EMULATOR_OWNER" == owned &&
+       "$adb_bin" == /__scoped_reader_mock_no_real_adb__ &&
+       "$serial" == emulator-5554 ]]
+}
+adb() {
+    assert_owned_emulator || return 1
+    "$MOCK_PYTHON" "$MOCK_SCRIPT" --scoped-reader-mock adb "$@"
+}
+timeout() {
+    assert_owned_emulator || return 1
+    "$MOCK_PYTHON" "$MOCK_SCRIPT" --scoped-reader-mock timeout "$@"
+}
 adb_bin=/__scoped_reader_mock_no_real_adb__
 serial=emulator-5554
 pkg=com.silentexec.android.debug
@@ -242,7 +256,7 @@ class ScopedReaderCleanupTests(unittest.TestCase):
             cls.host_tools[command] = location
         cls.shell = BOOTSTRAP + _runner_excerpt()
 
-    def run_case(self, **overrides):
+    def run_case(self, *, mock_owner="owned", **overrides):
         with tempfile.TemporaryDirectory(prefix="scoped-reader-cleanup-") as directory:
             root = Path(directory)
             isolated_bin = root / "bin"
@@ -296,6 +310,7 @@ class ScopedReaderCleanupTests(unittest.TestCase):
                 "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1",
                 "MOCK_PYTHON": sys.executable, "MOCK_SCRIPT": str(Path(__file__).resolve()),
                 "MOCK_STATE": str(state_file), "RUNNER_TEMP": str(runner_temp),
+                "MOCK_EMULATOR_OWNER": mock_owner,
                 "SMOKE_APK": str(paths["app"]), "SMOKE_TEST_APK": str(paths["test"]),
             }
             result = subprocess.run([self.bash, "--noprofile", "--norc", str(script)],
@@ -362,6 +377,11 @@ class ScopedReaderCleanupTests(unittest.TestCase):
         self.assertFalse(final["captures_removed"])
         self.assertNotIn(["offline_read", "cleanup", "airplane_mode_on"],
                          final["events"])
+
+    def test_synthetic_owner_denial_never_reaches_mock_device_commands(self):
+        final = self.run_case(mock_owner="unowned")
+        self.assert_preflight_denial(final)
+        self.assertEqual(final["events"], [])
 
     def test_preflight_requires_successful_well_formed_anchored_listing(self):
         for mode in ("partial_error", "timeout", "empty", "malformed",
