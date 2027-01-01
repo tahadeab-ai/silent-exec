@@ -1,17 +1,17 @@
 name: Desktop read-only workspace stage-zero contract
 on:
   push:
-    branches: ['qual/desktop-readonly-workspace-42678dcf-v1']
+    branches: ['qual/desktop-readonly-workspace-40e38e40-v2']
     paths: ['.github/workflows/desktop-readonly-workspace-qualification.yml']
 permissions:
   contents: read
 jobs:
   qualify:
-    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-readonly-workspace-42678dcf-v1' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-readonly-workspace-40e38e40-v2' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
-      group: silentexec-desktop-readonly-workspace-42678dcf-v1
+      group: silentexec-desktop-readonly-workspace-40e38e40-v2
       cancel-in-progress: false
     env:
       CARGO_BUILD_JOBS: '2'
@@ -32,9 +32,9 @@ jobs:
           from pathlib import Path
           def git(*args):
               return subprocess.check_output(["git",*args],text=True).strip()
-          base="42678dcf8edea9a9c4cb95c952c4c44508a8c431"
+          base="40e38e4077dd55737dedf7e882763c438d078c56"
           workflow=".github/workflows/desktop-readonly-workspace-qualification.yml"
-          ref="refs/heads/qual/desktop-readonly-workspace-42678dcf-v1"
+          ref="refs/heads/qual/desktop-readonly-workspace-40e38e40-v2"
           head=git("rev-parse","HEAD")
           assert head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n1","HEAD")==f"{head} {base}"
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
@@ -44,11 +44,11 @@ jobs:
           assert os.environ["GITHUB_REF"]==ref and os.environ["GITHUB_WORKFLOW_SHA"]==head
           assert os.environ["GITHUB_WORKFLOW_REF"]==f"tahadeab-ai/silent-exec/{workflow}@{ref}"
           assert os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1"
-          files={"desktop-app/src-tauri/src/local_chat_attachment.rs":["M","b0df24a4d59c52c48734c49aadc4f978ae99fc7d","4ee8cd0522b00ffb203db6c6f3b4c33a281fe336"],"desktop-app/src-tauri/src/agent_readonly_workspace.rs":["A",None,"7b9e5643bb803d83d825ac6f25fb6b4914a5e8f3"],"core-rust/crates/silent-exec-core/tests/agent_readonly_workspace_contract.rs":["A",None,"be4f3018865e2532e9fac1d310325cc1ccf29dd2"]}
-          pins={"core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-core/Cargo.toml":"a6ffc455c469823aeba419eb793fa09a7605179d","core-rust/crates/silent-exec-core/src/lib.rs":"7788b1327b9820176129a7b5c95a296c48abd693","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/src/main.rs":"95fd69a96ba910284911b8d130c4b9ee56ff3031","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/local_chat_live.rs":"735887ffed573f74ee7e50e2853752e4ded27a79",".github/workflows/desktop-ci.yml":"010fd42692fa1539f9c97290a6d9d44d22bb8ff4",".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4"}
-          expected=sorted([f"{v[0]}\t{p}" for p,v in files.items()]+[f"A\t{workflow}"])
+          files={}
+          pins={"core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-core/Cargo.toml":"a6ffc455c469823aeba419eb793fa09a7605179d","core-rust/crates/silent-exec-core/src/lib.rs":"7788b1327b9820176129a7b5c95a296c48abd693","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/src/main.rs":"95fd69a96ba910284911b8d130c4b9ee56ff3031","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/local_chat_live.rs":"735887ffed573f74ee7e50e2853752e4ded27a79",".github/workflows/desktop-ci.yml":"010fd42692fa1539f9c97290a6d9d44d22bb8ff4",".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4","desktop-app/src-tauri/src/local_chat_attachment.rs":"4ee8cd0522b00ffb203db6c6f3b4c33a281fe336","desktop-app/src-tauri/src/agent_readonly_workspace.rs":"7b9e5643bb803d83d825ac6f25fb6b4914a5e8f3","core-rust/crates/silent-exec-core/tests/agent_readonly_workspace_contract.rs":"be4f3018865e2532e9fac1d310325cc1ccf29dd2"}
+          expected=sorted([f"{v[0]}\t{p}" for p,v in files.items()]+[f"M\t{workflow}"])
           assert sorted(git("diff","--name-status","--no-renames",base,"HEAD").splitlines())==expected
-          assert not git("ls-tree",base,"--",workflow)
+          assert git("rev-parse",base+":"+workflow)=="57d75ceb47d3a217b0812dff7e1f6bcdb0a05b53"
           for path,(status,before,after) in files.items():
               if status=="A":
                   assert before is None and not git("ls-tree",base,"--",path)
@@ -78,13 +78,15 @@ jobs:
           set -euo pipefail
           umask 077
           export CARGO_TARGET_DIR="$RUNNER_TEMP/silentexec-readonly-target"
+          export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
+          unset __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT
           test ! -e "$CARGO_TARGET_DIR"
           mkdir -m 700 "$CARGO_TARGET_DIR"
           report="$RUNNER_TEMP/silentexec-readonly-build.jsonl"
           test ! -e "$report"
-          cargo +1.101.0-x86_64-unknown-linux-gnu test --locked --manifest-path core-rust/Cargo.toml -p silent-exec-core --test agent_readonly_workspace_contract --no-run --message-format=json > "$report"
+          cargo +1.101.0-x86_64-unknown-linux-gnu test --locked --target x86_64-unknown-linux-gnu --target-dir "$CARGO_TARGET_DIR" --manifest-path core-rust/Cargo.toml -p silent-exec-core --test agent_readonly_workspace_contract --no-run --message-format=json > "$report"
           python3 -B -I - "$report" <<'PY'
-          import hashlib,json,os,stat,sys
+          import hashlib,json,os,re,stat,sys
           from pathlib import Path
           report=Path(sys.argv[1])
           assert report.is_file() and not report.is_symlink() and 0<report.stat().st_size<=2097152
@@ -95,13 +97,36 @@ jobs:
           executable=Path(matches[0]["executable"])
           root=Path(os.environ["CARGO_TARGET_DIR"])
           assert root.is_dir() and not root.is_symlink() and executable.is_absolute()
-          assert executable.parent.resolve()==(root/"debug"/"deps").resolve()
-          assert executable.name.startswith("agent_readonly_workspace_contract-") and len(executable.name)<=100
+          # Cargo 1.100+ defaults to build-unit directories. Pinned Cargo
+          # 6b5fa4792 makes both package unit directory and test extra-filename
+          # the same 16-hex UnitHash; explicit target and build/target dir choose
+          # one exact owned layout, not every executable underneath target.
+          root=root.resolve(strict=True)
+          try:
+              relative=executable.relative_to(root)
+          except ValueError:
+              print("SILENTEXEC_READONLY_WORKSPACE_LAYOUT_HOLD_OUTSIDE_ROOT",flush=True)
+              raise SystemExit(1)
+          parts=relative.parts
+          if len(parts)==7 and parts[:4]==("x86_64-unknown-linux-gnu","debug","build","silent-exec-core") and parts[5]=="out" and re.fullmatch(r"[0-9a-f]{16}",parts[4]) and parts[6]=="agent_readonly_workspace_contract-"+parts[4]:
+              category="EXPLICIT_NEW_LAYOUT"
+          elif len(parts)==3 and parts[:2]==("debug","deps"):
+              category="HOST_LEGACY"
+          elif len(parts)==4 and parts[:3]==("x86_64-unknown-linux-gnu","debug","deps"):
+              category="EXPLICIT_LEGACY"
+          elif len(parts)==6 and parts[:3]==("debug","build","silent-exec-core"):
+              category="HOST_NEW_LAYOUT"
+          else:
+              category="OTHER"
+          print("SILENTEXEC_READONLY_WORKSPACE_LAYOUT_"+category,flush=True)
+          assert category=="EXPLICIT_NEW_LAYOUT"
+          assert executable.resolve(strict=True)==executable
+          assert all(not root.joinpath(*parts[:i]).is_symlink() for i in range(1,len(parts)+1))
           assert not executable.is_symlink() and stat.S_ISREG(executable.stat().st_mode) and os.access(executable,os.X_OK)
           assert 0<executable.stat().st_size<=67108864
           def digest(path):
               with path.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
-          receipt={"path":str(executable),"bytes":executable.stat().st_size,"sha256":digest(executable)}
+          receipt={"path":str(executable),"unit_hash":parts[4],"bytes":executable.stat().st_size,"sha256":digest(executable)}
           with (Path(os.environ["RUNNER_TEMP"])/"silentexec-readonly-binary.json").open("x") as f: json.dump(receipt,f)
           print("SILENTEXEC_READONLY_WORKSPACE_CORE_TEST_IMAGE_PASS")
           PY
@@ -115,6 +140,13 @@ jobs:
           receipt=json.loads((Path(os.environ["RUNNER_TEMP"])/"silentexec-readonly-binary.json").read_text())
           executable=Path(receipt["path"])
           def qualified():
+              unit=receipt.get("unit_hash","")
+              if type(unit) is not str or not re.fullmatch(r"[0-9a-f]{16}",unit): return False
+              base=Path(os.environ["RUNNER_TEMP"])/"silentexec-readonly-target"
+              if not base.is_dir() or base.is_symlink(): return False
+              base=base.resolve(strict=True)
+              expected=base/"x86_64-unknown-linux-gnu"/"debug"/"build"/"silent-exec-core"/unit/"out"/("agent_readonly_workspace_contract-"+unit)
+              if executable!=expected or executable.resolve(strict=True)!=executable: return False
               if executable.is_symlink() or not stat.S_ISREG(executable.stat().st_mode) or executable.stat().st_size!=receipt["bytes"]: return False
               with executable.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()==receipt["sha256"]
           assert qualified()
