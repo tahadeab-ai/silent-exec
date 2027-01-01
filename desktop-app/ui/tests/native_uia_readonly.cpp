@@ -163,7 +163,7 @@ static std::vector<wchar_t> child_env(const fs::path&r){
  std::vector<wchar_t> block;for(auto&[k,v]:sorted){req(v.find(L'\0')==std::wstring::npos);auto line=k+L"="+v;block.insert(block.end(),line.begin(),line.end());block.push_back(0);}block.push_back(0);return block;
 }
 struct Owner{
- Handle job,process,thread;DWORD pid=0,tid=0;bool assigned=false,cleaned=false;
+ Handle job,process,thread;DWORD pid=0,tid=0;bool assigned=false,cleaned=false,cleanup_reported=false;mutable std::atomic<int> drainState{0};
  bool member(HANDLE h)const{BOOL yes=FALSE;return h&&IsProcessInJob(h,job.get(),&yes)&&yes&&WaitForSingleObject(h,0)==WAIT_TIMEOUT;}
  void start(const fs::path&exe,const fs::path&root){
   job=Handle(CreateJobObjectW(nullptr,nullptr));JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -179,17 +179,45 @@ struct Owner{
  }
  void resume(){req(assigned&&member(process.get())&&ResumeThread(thread.get())==1);}
  DWORD active()const{JOBOBJECT_BASIC_ACCOUNTING_INFORMATION v{};req(QueryInformationJobObject(job.get(),JobObjectBasicAccountingInformation,&v,sizeof(v),nullptr));return v.ActiveProcesses;}
- void finish(){
-  req(assigned&&TerminateJobObject(job.get(),1)&&WaitForSingleObject(process.get(),15000)==WAIT_OBJECT_0);
-  auto deadline=steady_clock::now()+seconds(15);while(active()!=0){req(steady_clock::now()<deadline);Sleep(25);}cleaned=true;
+ // Explicit bounded owned-Job drain, also safe when the primary exited
+ // before finding a window. The watchdog may use it without mutating state.
+ bool drain_job()const noexcept{
+  if(!assigned||!job.get()||!process.get())return false;
+  int fresh=0;
+  if(!drainState.compare_exchange_strong(fresh,1)){
+   // No second disposition/termination attempt from main or watchdog.
+   auto limit=steady_clock::now()+seconds(31);
+   while(drainState.load()==1&&steady_clock::now()<limit)Sleep(25);
+   return drainState.load()==2;
+  }
+  bool success=false;
+  if(TerminateJobObject(job.get(),1)&&WaitForSingleObject(process.get(),15000)==WAIT_OBJECT_0){
+   auto deadline=steady_clock::now()+seconds(15);
+   do{JOBOBJECT_BASIC_ACCOUNTING_INFORMATION v{};
+    if(!QueryInformationJobObject(job.get(),JobObjectBasicAccountingInformation,&v,sizeof(v),nullptr))break;
+    if(v.ActiveProcesses==0){success=true;break;}
+    Sleep(25);
+   }while(steady_clock::now()<deadline);
+  }
+  drainState.store(success?2:3);return success;
  }
- ~Owner(){if(!cleaned&&process.get()){if(assigned)TerminateJobObject(job.get(),1);else TerminateProcess(process.get(),1);WaitForSingleObject(process.get(),15000);}}
+ void finish(){req(drain_job());cleaned=true;}
+ void drain_failure()noexcept{
+  if(cleaned||cleanup_reported||!process.get())return;
+  cleanup_reported=true;
+  if(assigned){cleaned=drain_job();mark(cleaned?"OWNED_JOB_FAILURE_DRAIN_PASS":"OWNED_JOB_FAILURE_DRAIN_HOLD");}
+  else{
+   cleaned=TerminateProcess(process.get(),1)&&WaitForSingleObject(process.get(),15000)==WAIT_OBJECT_0;
+   mark(cleaned?"OWNED_SUSPENDED_PRIMARY_EXIT_PASS":"OWNED_SUSPENDED_PRIMARY_EXIT_HOLD");
+  }
+ }
+ ~Owner(){if(!cleaned&&process.get())drain_failure();}
 };
 struct Watchdog{
  Handle stop;std::thread worker;
  explicit Watchdog(Owner&owner):stop(CreateEventW(nullptr,TRUE,FALSE,nullptr)),worker([&owner,this]{
   if(WaitForSingleObject(stop.get(),90000)!=WAIT_OBJECT_0){
-   mark("HOLD_WATCHDOG");TerminateJobObject(owner.job.get(),1);ExitProcess(1);
+   mark("HOLD_WATCHDOG");mark(owner.drain_job()?"OWNED_JOB_WATCHDOG_DRAIN_PASS":"OWNED_JOB_WATCHDOG_DRAIN_HOLD");ExitProcess(1);
   }
  }){}
  ~Watchdog(){SetEvent(stop.get());if(worker.joinable())worker.join();}
@@ -207,16 +235,51 @@ static void prove_window(const Owner&o,HWND w,const fs::path&exe){
 }
 static void prove_unique_window(const Owner&o,HWND w,const fs::path&exe){
  prove_window(o,w,exe);
- WindowSearch s{o.pid,o.tid};EnumThreadWindows(o.tid,win_enum,reinterpret_cast<LPARAM>(&s));
- req(!s.invalid&&s.matches.size()==1&&s.matches[0]==w);
+ WindowSearch s{o.pid,o.tid};BOOL enumerated=EnumThreadWindows(o.tid,win_enum,reinterpret_cast<LPARAM>(&s));
+ req(enumerated&&!s.invalid&&s.matches.size()==1&&s.matches[0]==w);
  prove_window(o,w,exe);
+}
+enum class WindowFailure {PrimaryExited,MemberQuery,InvalidEnumeration,Ambiguous,RootReproof,Deadline};
+[[noreturn]] static void window_hold(WindowFailure failure){
+ switch(failure){
+  case WindowFailure::PrimaryExited:mark("WINDOW_PRIMARY_EXITED");break;
+  case WindowFailure::MemberQuery:mark("WINDOW_MEMBER_QUERY_HOLD");break;
+  case WindowFailure::InvalidEnumeration:mark("WINDOW_ENUM_INVALID");break;
+  case WindowFailure::Ambiguous:mark("WINDOW_ENUM_AMBIGUOUS");break;
+  case WindowFailure::RootReproof:mark("WINDOW_ROOT_REPROOF_HOLD");break;
+  case WindowFailure::Deadline:mark("WINDOW_DEADLINE");break;
+ }
+ throw failure;
+}
+static void window_member(const Owner&o){
+ // The exact retained primary process handle distinguishes a genuine exit
+ // from failed membership/Wait queries; never inspect unrelated processes.
+ DWORD wait=WaitForSingleObject(o.process.get(),0);
+ if(wait==WAIT_OBJECT_0)window_hold(WindowFailure::PrimaryExited);
+ if(wait!=WAIT_TIMEOUT)window_hold(WindowFailure::MemberQuery);
+ if(!o.member(o.process.get())){
+  if(WaitForSingleObject(o.process.get(),0)==WAIT_OBJECT_0)window_hold(WindowFailure::PrimaryExited);
+  window_hold(WindowFailure::MemberQuery);
+ }
 }
 static HWND find_window(const Owner&o,const fs::path&exe){
  auto deadline=steady_clock::now()+seconds(30);
- while(steady_clock::now()<deadline){req(o.member(o.process.get()));WindowSearch s{o.pid,o.tid};
-  EnumThreadWindows(o.tid,win_enum,reinterpret_cast<LPARAM>(&s));req(!s.invalid&&s.matches.size()<=1);
-  if(s.matches.size()==1){prove_window(o,s.matches[0],exe);return s.matches[0];}Sleep(50);}
- throw std::runtime_error("Owned window unavailable");
+ while(steady_clock::now()<deadline){
+  window_member(o);WindowSearch s{o.pid,o.tid};
+  BOOL enumerated=EnumThreadWindows(o.tid,win_enum,reinterpret_cast<LPARAM>(&s));
+  if(s.invalid)window_hold(WindowFailure::InvalidEnumeration);
+  if(s.matches.size()>1)window_hold(WindowFailure::Ambiguous);
+  if(s.matches.size()==1){
+   if(!enumerated)window_hold(WindowFailure::InvalidEnumeration);
+   window_member(o);
+   try{prove_window(o,s.matches[0],exe);}catch(...){window_member(o);window_hold(WindowFailure::RootReproof);}
+   return s.matches[0];
+  }
+  // FALSE with zero results is pending only while the retained owner is
+  // proven live. No partial successful enumeration is accepted.
+  window_member(o);Sleep(50);
+ }
+ window_hold(WindowFailure::Deadline);
 }
 struct ComScope {ComScope(){hr(CoInitializeEx(nullptr,COINIT_MULTITHREADED));}~ComScope(){CoUninitialize();}};
 struct NodeHits{unsigned chatHeading=0,message=0,send=0,disabledSend=0,answer=0,other=0;std::array<unsigned,5> nav{};};
@@ -306,6 +369,39 @@ static int stage_fixture(const fs::path&root){
  mark("FIXTURE_STAGE_SINGLE_LINK_SOURCE_ALIAS_UNCHANGED_PASS");
  mark("PASS_SYNTHETIC_STAGE_NO_APP");return 0;
 }
+static int window_fixture(const fs::path&source,const fs::path&root,const std::wstring&expected){
+ req(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted");
+ req(source.is_absolute()&&source.lexically_normal()==source&&source.filename()==L"native_uia_window_child.exe"&&
+     same_path(source.parent_path().wstring(),(fs::path(env(L"RUNNER_TEMP"))/L"silentexec-uia-compiler-0729cf9").wstring()));
+ req(root.is_absolute()&&root.lexically_normal()==root&&same_path(root.parent_path().wstring(),env(L"RUNNER_TEMP"))&&root.filename()==L"silentexec-native-uia-window-fixture");
+ req(expected.size()==64&&std::all_of(expected.begin(),expected.end(),[](wchar_t c){return(c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f');}));
+ ancestors(source.parent_path());ancestors(root.parent_path());interactive();mark("FIXTURE_INTERACTIVE_PASS");
+ auto input=open_file(source);auto original=file_proof(input.get(),source,false);req(hex(original.sha)==expected);mark("FIXTURE_HELD_CHILD_SOURCE_PASS");
+ new_dir(root);
+ for(bool early:{false,true}){
+  auto caseRoot=root/(early?L"exit":L"window");new_dir(caseRoot);
+  for(auto n:{L"home",L"local",L"roaming",L"temp",L"work",L"wv",L"stage"})new_dir(caseRoot/n);
+  auto destination=caseRoot/L"stage"/(early?L"fixture-exit.exe":L"fixture-window.exe");
+  auto created=copy_staged(input.get(),source,original,destination);auto held=open_file(destination);
+  req(same_proof(created,file_proof(held.get(),destination))&&same_proof(original,file_proof(input.get(),source,false)));
+  mark(early?"FIXTURE_EXIT_STAGE_SINGLE_LINK_PASS":"FIXTURE_WINDOW_STAGE_SINGLE_LINK_PASS");
+  Owner owner;owner.start(destination,caseRoot);
+  {Watchdog watchdog(owner);owner.resume();mark(early?"FIXTURE_EXIT_OWNED_RESUME_PASS":"FIXTURE_WINDOW_OWNED_RESUME_PASS");
+   if(early){
+    bool refused=false;try{(void)find_window(owner,destination);}catch(WindowFailure why){req(why==WindowFailure::PrimaryExited);refused=true;}
+    req(refused);DWORD code=0;req(WaitForSingleObject(owner.process.get(),0)==WAIT_OBJECT_0&&GetExitCodeProcess(owner.process.get(),&code)&&code==23);
+    mark("FIXTURE_EARLY_EXIT_EXPECTED_CODE_PASS");
+    owner.drain_failure();req(owner.cleaned);mark("FIXTURE_EXIT_OWNED_JOB_DRAIN_CONFIRMED");
+   }else{
+    auto hwnd=find_window(owner,destination);prove_unique_window(owner,hwnd,destination);mark("FIXTURE_UNIQUE_PRIMARY_WINDOW_PASS");
+    owner.finish();mark("FIXTURE_WINDOW_OWNED_JOB_DRAIN_CONFIRMED");
+   }
+  }
+  auto reopened=open_file(destination);req(same_proof(created,file_proof(held.get(),destination))&&same_proof(created,file_proof(reopened.get(),destination))&&same_proof(original,file_proof(input.get(),source,false)));
+  mark(early?"FIXTURE_EXIT_IMAGE_REPROOF_PASS":"FIXTURE_WINDOW_IMAGE_REPROOF_PASS");
+ }
+ mark("PASS_SYNTHETIC_WINDOW_NO_APP_NO_INPUT");return 0;
+}
 static int run(int argc,wchar_t**argv){
  req(argc==4&&env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted");
  fs::path exe=argv[1],root=argv[2];std::wstring expected=argv[3];req(expected.size()==64&&std::all_of(expected.begin(),expected.end(),[](wchar_t c){return(c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f');}));
@@ -346,5 +442,6 @@ int wmain(int argc,wchar_t**argv){try{
   mark("PREFLIGHT_INSTALLED_SDK_UIA_RUNTIME_PASS");return 0;
  }
  if(argc==3&&std::wstring(argv[1])==L"--stage-fixture")return stage_fixture(argv[2]);
+ if(argc==5&&std::wstring(argv[1])==L"--window-fixture")return window_fixture(argv[2],argv[3],argv[4]);
  return run(argc,argv);
 }catch(...){mark("HOLD");return 1;}}

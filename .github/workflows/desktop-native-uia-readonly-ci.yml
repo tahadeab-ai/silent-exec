@@ -1,8 +1,8 @@
-name: Desktop native UI Automation read-only qualification
+name: Desktop synthetic native window ownership qualification
 
 on:
   push:
-    branches: ['qual/desktop-native-uia-full-staged-d56e9ef-v1']
+    branches: ['qual/desktop-native-uia-window-fixture-2f1f881-v1']
     paths: ['.github/workflows/desktop-native-uia-readonly-ci.yml']
 
 permissions:
@@ -15,11 +15,11 @@ env:
 
 jobs:
   native-uia-readonly:
-    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-uia-full-staged-d56e9ef-v1' && github.event.sender.login == github.repository_owner
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-uia-window-fixture-2f1f881-v1' && github.event.sender.login == github.repository_owner
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 12
     concurrency:
-      group: silentexec-native-uia-full-staged-d56e9ef-v1
+      group: silentexec-native-uia-window-fixture-2f1f881-v1
       cancel-in-progress: false
     steps:
       - name: Checkout exact candidate
@@ -35,7 +35,7 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.sha }}
         run: |
-          $base = 'd56e9ef7d22bfd695a4a6f6e208f1e097f288daf'
+          $base = '2f1f88148838c004d9e664f33c4a9a1c8fb364b8'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact checkout head required' }
           $parent = (git rev-list --parents -n 1 HEAD).Trim()
@@ -44,18 +44,21 @@ jobs:
           if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
               $event['created'] -isnot [bool] -or !$event['created'] -or
               $event['deleted'] -isnot [bool] -or $event['deleted'] -or
-              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-uia-full-staged-d56e9ef-v1' -or
-              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-uia-full-staged-d56e9ef-v1' -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-uia-window-fixture-2f1f881-v1' -or
+              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-uia-window-fixture-2f1f881-v1' -or
               $env:GITHUB_SHA -cne $head -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_WORKFLOW_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-uia-readonly-ci.yml@refs/heads/qual/desktop-native-uia-full-staged-d56e9ef-v1') { throw 'Exact first branch creation HOLD' }
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-uia-readonly-ci.yml@refs/heads/qual/desktop-native-uia-window-fixture-2f1f881-v1') { throw 'Exact first branch creation HOLD' }
           $workflowPath = '.github/workflows/desktop-native-uia-readonly-ci.yml'
           $preimage = (git rev-parse --verify "${base}:$workflowPath").Trim()
-          if ($LASTEXITCODE -ne 0 -or $preimage -cne '5cc05e8471319c3d50b2592d19ecf1d8e0a28892') { throw 'Exact prior workflow required' }
+          if ($LASTEXITCODE -ne 0 -or $preimage -cne '0064d79fd9f1a01204b22895132d0e9cfbb1fa73') { throw 'Exact prior workflow required' }
           $probePath = 'desktop-app/ui/tests/native_uia_readonly.cpp'
           $probePreimage = (git rev-parse --verify "${base}:$probePath").Trim()
           if ($LASTEXITCODE -ne 0 -or $probePreimage -cne 'fea66f76352e5740ffd47d8d953c0bae6144a97b') { throw 'Exact prior probe required' }
-          $allowed = @("M`t.github/workflows/desktop-native-uia-readonly-ci.yml")
+          $childPath = 'desktop-app/ui/tests/native_uia_window_child.cpp'
+          $priorChild = @(git ls-tree $base -- $childPath)
+          if ($LASTEXITCODE -ne 0 -or $priorChild.Count -ne 0) { throw 'Fresh synthetic child source required' }
+          $allowed = @("M`t.github/workflows/desktop-native-uia-readonly-ci.yml","M`tdesktop-app/ui/tests/native_uia_readonly.cpp","A`tdesktop-app/ui/tests/native_uia_window_child.cpp")
           $observed = @(git diff --name-status --no-renames $base HEAD)
           if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
               @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) {
@@ -78,9 +81,10 @@ jobs:
             "desktop-app/ui/src/components/Sidebar.tsx" = "69d9e90f2714d422ef3016a81f42ea62a9544d54"
             "desktop-app/ui/src/views/AgentView.tsx" = "f3b6698c8247f0d9ee2bce59cf3736b58bc5d315"
             "desktop-app/ui/src/views/ChatView.tsx" = "e16f250b49dc43c19ca99e8c318ca15d0ac718fe"
-            "desktop-app/ui/tests/native_uia_readonly.cpp" = "fea66f76352e5740ffd47d8d953c0bae6144a97b"
+            "desktop-app/ui/tests/native_uia_readonly.cpp" = "5606e15f42f82c63e3f5de4776487183b4b2f9fb"
+            "desktop-app/ui/tests/native_uia_window_child.cpp" = "8a966fdf509cc28342fe05ce1c9669aee0fb64c9"
           }
-          if ($expected.Count -ne 17) { throw 'Exact pin count differs' }
+          if ($expected.Count -ne 18) { throw 'Exact pin count differs' }
           foreach ($entry in $expected.GetEnumerator()) {
             $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
             if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact source pin differs' }
@@ -169,149 +173,149 @@ jobs:
           "digest=$digest" >> $env:GITHUB_OUTPUT
           Write-Output 'SILENTEXEC_NATIVE_UIA_SDK_HARNESS_BUILD_PASS'
 
-      - name: Preflight installed runtime and COM UIA
-        shell: pwsh
-        env:
-          EXACT_PROBE_DIGEST: ${{ steps.probe.outputs.digest }}
-        run: |
-          $probe = Join-Path $env:RUNNER_TEMP 'silentexec-uia-compiler-0729cf9/native_uia_readonly.exe'
-          if ((Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_PROBE_DIGEST) { throw 'Harness image changed' }
-          $rows = @(& $probe --preflight 2>&1)
-          $code = $LASTEXITCODE
-          $lines = @($rows | ForEach-Object { $_.ToString() })
-          if ($code -ne 0 -or $lines.Count -ne 1 -or $lines[0] -cne 'SILENTEXEC_NATIVE_UIA_PREFLIGHT_INSTALLED_SDK_UIA_RUNTIME_PASS') { throw 'Native UIA preflight HOLD' }
-          $lines | Write-Output
-
-      - name: Set up exact Node.js version
-        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
-        with:
-          node-version: '22.24.0'
-          architecture: x64
-          package-manager-cache: false
-
-      - name: Set up exact Rust MSVC toolchain
+      - name: Compile tiny inert GUI child with installed SDK
+        id: child
         shell: pwsh
         run: |
-          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $rust = (rustc +1.101.0-x86_64-pc-windows-msvc --version).Trim()
-          if ($LASTEXITCODE -ne 0 -or !$rust.StartsWith('rustc 1.101.0 (4fe83d837 ')) { throw 'Unexpected Rust' }
-          $cargo = (cargo +1.101.0-x86_64-pc-windows-msvc --version).Trim()
-          if ($LASTEXITCODE -ne 0 -or !$cargo.StartsWith('cargo 1.101.0 (6b5fa4792 ')) { throw 'Unexpected Cargo' }
-
-      - name: Build locked existing frontend
-        shell: pwsh
-        working-directory: desktop-app/ui
-        run: |
-          if ((node --version).Trim() -ne 'v22.24.0' -or (npm --version).Trim() -ne '10.9.9') { throw 'Node package tool version differs' }
-          npm ci --ignore-scripts --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Fetch existing Rust dependencies only
-        shell: pwsh
-        run: |
-          cargo +1.101.0-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc --manifest-path desktop-app/src-tauri/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Build the exact Tauri app binary, not an installer
-        id: build
-        shell: pwsh
-        run: |
-          $repo = (Resolve-Path -LiteralPath '.').Path
-          $target = 'x86_64-pc-windows-msvc'
-          $manifest = Join-Path $repo 'desktop-app/src-tauri/Cargo.toml'
-          $source = Join-Path $repo 'desktop-app/src-tauri/src/main.rs'
-          $binary = Join-Path $repo "desktop-app/src-tauri/target/$target/debug/silent-exec-desktop.exe"
-          if (Test-Path -LiteralPath $binary) { throw 'Fresh native app output required' }
-          $rows = @(& cargo +1.101.0-x86_64-pc-windows-msvc build --offline --locked --target $target --target-dir (Join-Path $repo 'desktop-app/src-tauri/target') --manifest-path $manifest --bin silent-exec-desktop --features tauri/custom-protocol --message-format=json-render-diagnostics)
-          $code = $LASTEXITCODE
-          if ($code -ne 0) { throw 'Locked binary build HOLD' }
-          $artifacts = @()
-          foreach ($line in $rows) {
-            $item = $line | ConvertFrom-Json -AsHashtable -ErrorAction Stop
-            if ($item['reason'] -ceq 'compiler-artifact' -and $item['target']['name'] -ceq 'silent-exec-desktop' -and
-                $item['target']['kind'] -ccontains 'bin' -and !$item['profile']['test'] -and $item['executable']) {
-              if (![string]::Equals([IO.Path]::GetFullPath($item['target']['src_path']),$source,[StringComparison]::OrdinalIgnoreCase) -or
-                  ![string]::Equals([IO.Path]::GetFullPath($item['executable']),$binary,[StringComparison]::OrdinalIgnoreCase)) {
-                throw 'Unexpected native app image path'
+          $temp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction Stop
+          if (!$temp.PSIsContainer -or ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Private fixture temp unavailable' }
+          $folder = Join-Path $temp.FullName 'silentexec-uia-compiler-0729cf9'
+          if (!(Test-Path -LiteralPath $folder -PathType Container)) { throw 'Exact harness build directory required' }
+          $probe = Join-Path $folder 'native_uia_window_child.exe'
+          $object = Join-Path $folder 'native_uia_window_child.obj'
+          if ((Test-Path -LiteralPath $probe) -or (Test-Path -LiteralPath $object)) { throw 'Fresh synthetic child build outputs required' }
+          $source = (Resolve-Path -LiteralPath 'desktop-app/ui/tests/native_uia_window_child.cpp').Path
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Installed Visual Studio discovery unavailable' }
+          $install = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          if ($LASTEXITCODE -ne 0 -or $install.Count -ne 1 -or !(Test-Path -LiteralPath $install[0] -PathType Container)) { throw 'Installed C++ toolchain required' }
+          $vcvars = Join-Path $install[0] 'VC/Auxiliary/Build/vcvars64.bat'
+          if (!(Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'Installed x64 toolchain unavailable' }
+          foreach ($value in @($vcvars,$probe,$object,$source)) { if ($value -match '[\r\n"&|<>^%!]') { throw 'Unexpected compiler path syntax' } }
+          $line = 'call "' + $vcvars + '" >nul && cl.exe /nologo /std:c++17 /EHsc /O2 /DUNICODE /D_UNICODE /Fe:"' + $probe + '" /Fo:"' + $object + '" "' + $source + '" /link /SUBSYSTEM:WINDOWS'
+          Push-Location -LiteralPath $folder
+          try {
+            $rows = @(& (Join-Path $env:SystemRoot 'System32/cmd.exe') /d /s /c $line 2>&1)
+            $code = $LASTEXITCODE
+          } catch { throw 'Native UIA compile HOLD' } finally { Pop-Location }
+          # The prior exact SDK compiler invocation returned nonzero. Report
+          # only bounded numeric error identifiers and exact probe line numbers.
+          # Do not echo compiler paths, diagnostic text, source snippets or environment.
+          if (($code -isnot [int] -and $code -isnot [long] -and $code -isnot [uint32]) -or
+              [long]$code -lt -2147483648L -or [long]$code -gt 4294967295L) {
+            Write-Output 'SILENTEXEC_NATIVE_UIA_COMPILE_DIAG_EXIT_TYPE_HOLD'
+            throw 'SDK compile diagnostic HOLD'
+          }
+          if ($rows.Count -gt 4096) {
+            Write-Output 'SILENTEXEC_NATIVE_UIA_COMPILE_DIAG_ROW_BOUND_HOLD'
+            throw 'SDK compile diagnostic HOLD'
+          }
+          $maxProbeLine = @(Get-Content -LiteralPath $source -ErrorAction Stop).Count
+          $found = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          $matchesCount = 0
+          foreach ($row in $rows) {
+            $text = $row.ToString()
+            if ($text.Length -gt 8192) { continue }
+            $id = $null
+            $location = 'TOOL'
+            $lineNumber = 0
+            if ($text -cmatch '^(?<file>[^\r\n]{1,4096})\((?<line>[0-9]{1,6})(?:,[0-9]{1,6})?\)\s*:\s*(?:fatal\s+)?error\s+(?<id>C[0-9]{4}|D[0-9]{4}|LNK[0-9]{4})\s*:') {
+              $id = $Matches['id']
+              $file = $Matches['file'].Trim().Trim('"')
+              $lineCandidate = [int]$Matches['line']
+              $location = 'OTHER'
+              if (([string]::Equals($file,$source,[StringComparison]::OrdinalIgnoreCase) -or
+                   [string]::Equals($file,'native_uia_window_child.cpp',[StringComparison]::OrdinalIgnoreCase)) -and
+                  $lineCandidate -ge 1 -and $lineCandidate -le $maxProbeLine) {
+                $location = 'PROBE'
+                $lineNumber = $lineCandidate
               }
-              $artifacts += $item
+            } elseif ($text -cmatch '^[^\r\n]{1,4096}\s*:\s*(?:Command line\s+)?(?:fatal\s+)?error\s+(?<id>C[0-9]{4}|D[0-9]{4}|LNK[0-9]{4})\s*:') {
+              $id = $Matches['id']
+            }
+            if ($null -ne $id) {
+              $matchesCount++
+              $record = "SILENTEXEC_NATIVE_UIA_COMPILE_DIAG CODE=$id LOCATION=$location LINE=$lineNumber"
+              if ($found.Count -lt 16 -and $found.Add($record)) { Write-Output $record }
             }
           }
-          if ($artifacts.Count -ne 1) { throw 'Exact single native binary artifact required' }
-          $item = Get-Item -LiteralPath $binary -Force -ErrorAction Stop
-          if ($item.PSIsContainer -or $item.Length -lt 1 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Native binary unavailable' }
-          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -cnotmatch '^[0-9a-f]{64}$') { throw 'Native image hash unavailable' }
-          "digest=$hash" >> $env:GITHUB_OUTPUT
-          Write-Output 'SILENTEXEC_NATIVE_UIA_EXACT_BINARY_BUILD_PASS'
+          Write-Output "SILENTEXEC_NATIVE_UIA_COMPILE_DIAG_RECEIPT EXIT=$([long]$code) ROWS=$($rows.Count) MATCHED_CODES=$matchesCount"
+          if ($code -ne 0 -and $matchesCount -eq 0) { Write-Output 'SILENTEXEC_NATIVE_UIA_COMPILE_DIAG_NO_CODE' }
+          if ($code -ne 0) { throw 'Native UIA compile HOLD' }
+          $item = Get-Item -LiteralPath $probe -Force -ErrorAction Stop
+          if ($item.PSIsContainer -or $item.Length -lt 1 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Harness image unavailable' }
+          $digest = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cnotmatch '^[0-9a-f]{64}$') { throw 'Harness image digest unavailable' }
+          "digest=$digest" >> $env:GITHUB_OUTPUT
+          Write-Output 'SILENTEXEC_NATIVE_UIA_SDK_SYNTHETIC_GUI_CHILD_BUILD_PASS'
 
-      - name: Exercise actual owned read-only native accessibility tree
+      - name: Actual owned synthetic primary window and early exit
         shell: pwsh
         env:
-          EXACT_BINARY_DIGEST: ${{ steps.build.outputs.digest }}
           EXACT_PROBE_DIGEST: ${{ steps.probe.outputs.digest }}
+          EXACT_CHILD_DIGEST: ${{ steps.child.outputs.digest }}
         run: |
-          $repo = (Resolve-Path -LiteralPath '.').Path
-          $binary = Join-Path $repo 'desktop-app/src-tauri/target/x86_64-pc-windows-msvc/debug/silent-exec-desktop.exe'
-          $probe = Join-Path $env:RUNNER_TEMP 'silentexec-uia-compiler-0729cf9/native_uia_readonly.exe'
-          $root = Join-Path $env:RUNNER_TEMP 'silentexec-native-uia-0729cf9'
-          if (Test-Path -LiteralPath $root) { throw 'Fresh private UIA root required' }
-          if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_BINARY_DIGEST -or
+          $folder = Join-Path $env:RUNNER_TEMP 'silentexec-uia-compiler-0729cf9'
+          $probe = Join-Path $folder 'native_uia_readonly.exe'
+          $child = Join-Path $folder 'native_uia_window_child.exe'
+          $root = Join-Path $env:RUNNER_TEMP 'silentexec-native-uia-window-fixture'
+          if (Test-Path -LiteralPath $root) { throw 'Fresh private fixture root required' }
+          if ((Get-FileHash -LiteralPath $child -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_CHILD_DIGEST -or
               (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_PROBE_DIGEST) { throw 'Exact images changed before execution' }
           $expected = @(
-            'SILENTEXEC_NATIVE_UIA_MACHINE_WEBVIEW2_INTERACTIVE_PASS',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_OPEN_BEGIN',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_OPEN_PASS',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_REGULAR_BEGIN',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_REGULAR_PASS',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_LINK_MULTIPLE_READ_ONLY',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_FILE_ID_PASS',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_SIZE_PASS',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_PATH_PASS',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_HASH_BEGIN',
-            'SILENTEXEC_NATIVE_UIA_SOURCE_HASH_PASS',
-            'SILENTEXEC_NATIVE_UIA_HELD_SOURCE_IMAGE_DIGEST_PASS',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_INTERACTIVE_PASS',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_HELD_CHILD_SOURCE_PASS',
             'SILENTEXEC_NATIVE_UIA_STAGE_CREATE_BEGIN',
             'SILENTEXEC_NATIVE_UIA_STAGE_CREATE_SINGLE_LINK_PASS',
             'SILENTEXEC_NATIVE_UIA_STAGE_COPY_BEGIN',
             'SILENTEXEC_NATIVE_UIA_STAGE_COPY_FLUSH_PASS',
             'SILENTEXEC_NATIVE_UIA_STAGE_CREATION_HANDLE_HASH_SOURCE_REPROOF_PASS',
-            'SILENTEXEC_NATIVE_UIA_STAGE_REOPEN_BEGIN',
-            'SILENTEXEC_NATIVE_UIA_HELD_APP_IMAGE_PASS',
-            'SILENTEXEC_NATIVE_UIA_PRIVATE_SYNTHETIC_HISTORY_PASS',
-            'SILENTEXEC_NATIVE_UIA_OWNED_JOB_RESUME_PASS',
-            'SILENTEXEC_NATIVE_UIA_OWNED_THREAD_WINDOW_PASS',
-            'SILENTEXEC_NATIVE_UIA_UIA_MTA_BOUNDED_NO_INPUT',
-            'SILENTEXEC_NATIVE_UIA_OWNED_WEBVIEW2_PROCESS_MEMBERSHIP_PASS',
-            'SILENTEXEC_NATIVE_UIA_OWNED_ACCESSIBLE_CHAT_AND_SEEDED_ANSWER_PASS',
-            'SILENTEXEC_NATIVE_UIA_OWNED_APP_JOB_EXIT_PASS',
-            'SILENTEXEC_NATIVE_UIA_HELD_APP_IMAGE_REPROOF_PASS',
-            'SILENTEXEC_NATIVE_UIA_SYNTHETIC_HISTORY_CONFIG_AGENT_UNCHANGED_PASS',
-            'SILENTEXEC_NATIVE_UIA_PASS_NATIVE_UIA_READ_ONLY_NO_PROVIDER_PROOF'
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_WINDOW_STAGE_SINGLE_LINK_PASS',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_WINDOW_OWNED_RESUME_PASS',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_UNIQUE_PRIMARY_WINDOW_PASS',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_WINDOW_OWNED_JOB_DRAIN_CONFIRMED',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_WINDOW_IMAGE_REPROOF_PASS',
+            'SILENTEXEC_NATIVE_UIA_STAGE_CREATE_BEGIN',
+            'SILENTEXEC_NATIVE_UIA_STAGE_CREATE_SINGLE_LINK_PASS',
+            'SILENTEXEC_NATIVE_UIA_STAGE_COPY_BEGIN',
+            'SILENTEXEC_NATIVE_UIA_STAGE_COPY_FLUSH_PASS',
+            'SILENTEXEC_NATIVE_UIA_STAGE_CREATION_HANDLE_HASH_SOURCE_REPROOF_PASS',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_EXIT_STAGE_SINGLE_LINK_PASS',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_EXIT_OWNED_RESUME_PASS',
+            'SILENTEXEC_NATIVE_UIA_WINDOW_PRIMARY_EXITED',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_EARLY_EXIT_EXPECTED_CODE_PASS',
+            'SILENTEXEC_NATIVE_UIA_OWNED_JOB_FAILURE_DRAIN_PASS',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_EXIT_OWNED_JOB_DRAIN_CONFIRMED',
+            'SILENTEXEC_NATIVE_UIA_FIXTURE_EXIT_IMAGE_REPROOF_PASS',
+            'SILENTEXEC_NATIVE_UIA_PASS_SYNTHETIC_WINDOW_NO_APP_NO_INPUT'
           )
-          if ($expected.Count -ne 29) { throw 'Exact marker count differs' }
-          $rows = @(& $probe $binary $root $env:EXACT_BINARY_DIGEST 2>&1)
+          if ($expected.Count -ne 25) { throw 'Exact marker count differs' }
+          $diagnostics = @(
+            'SILENTEXEC_NATIVE_UIA_HOLD',
+            'SILENTEXEC_NATIVE_UIA_HOLD_WATCHDOG',
+            'SILENTEXEC_NATIVE_UIA_OWNED_JOB_WATCHDOG_DRAIN_PASS',
+            'SILENTEXEC_NATIVE_UIA_OWNED_JOB_WATCHDOG_DRAIN_HOLD',
+            'SILENTEXEC_NATIVE_UIA_OWNED_JOB_FAILURE_DRAIN_HOLD',
+            'SILENTEXEC_NATIVE_UIA_OWNED_SUSPENDED_PRIMARY_EXIT_PASS',
+            'SILENTEXEC_NATIVE_UIA_OWNED_SUSPENDED_PRIMARY_EXIT_HOLD',
+            'SILENTEXEC_NATIVE_UIA_WINDOW_MEMBER_QUERY_HOLD',
+            'SILENTEXEC_NATIVE_UIA_WINDOW_ENUM_INVALID',
+            'SILENTEXEC_NATIVE_UIA_WINDOW_ENUM_AMBIGUOUS',
+            'SILENTEXEC_NATIVE_UIA_WINDOW_ROOT_REPROOF_HOLD',
+            'SILENTEXEC_NATIVE_UIA_WINDOW_DEADLINE'
+          )
+          $rows = @(& $probe --window-fixture $child $root $env:EXACT_CHILD_DIGEST 2>&1)
           $code = $LASTEXITCODE
           $lines = @($rows | ForEach-Object { $_.ToString() })
-          $singleLink = 'SILENTEXEC_NATIVE_UIA_SOURCE_LINK_SINGLE'
-          $multipleLinks = 'SILENTEXEC_NATIVE_UIA_SOURCE_LINK_MULTIPLE_READ_ONLY'
-          $linkIndex = 5
-          $allowed = @($expected) + @($singleLink,'SILENTEXEC_NATIVE_UIA_HOLD','SILENTEXEC_NATIVE_UIA_HOLD_WATCHDOG')
+          $allowed = @($expected) + @($diagnostics)
           $unknown = @($lines | Where-Object { $_ -cnotin $allowed }).Count
-          $lines | Where-Object { $_ -cin $allowed } | Select-Object -First 29 | Write-Output
-          Write-Output "SILENTEXEC_NATIVE_UIA_EXECUTION_RECEIPT EXIT=$([long]$code) ROWS=$($lines.Count) UNKNOWN=$unknown"
-          if ($code -ne 0 -or $lines.Count -ne $expected.Count -or $unknown -ne 0) { throw 'Native read-only UIA proof HOLD' }
-          for ($i=0; $i -lt $expected.Count; $i++) {
-            if ($i -eq $linkIndex) {
-              if ($lines[$i] -cne $singleLink -and $lines[$i] -cne $multipleLinks) { throw 'Native source link category differs' }
-            } elseif ($lines[$i] -cne $expected[$i]) { throw 'Native UIA order differs' }
-          }
-          if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_BINARY_DIGEST -or
+          $lines | Where-Object { $_ -cin $allowed } | Select-Object -First 28 | Write-Output
+          Write-Output "SILENTEXEC_NATIVE_UIA_WINDOW_FIXTURE_RECEIPT EXIT=$([long]$code) ROWS=$($lines.Count) UNKNOWN=$unknown"
+          if ($code -ne 0 -or $lines.Count -ne $expected.Count -or $unknown -ne 0) { throw 'Owned synthetic window proof HOLD' }
+          for ($i=0; $i -lt $expected.Count; $i++) { if ($lines[$i] -cne $expected[$i]) { throw 'Native window marker order differs' } }
+          if ((Get-FileHash -LiteralPath $child -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_CHILD_DIGEST -or
               (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_PROBE_DIGEST) { throw 'Exact images changed after execution' }
-          Write-Output 'SILENTEXEC_NATIVE_UIA_EXACT_EXECUTION_PASS'
+          Write-Output 'SILENTEXEC_NATIVE_UIA_WINDOW_FIXTURE_EXACT_PASS'
 
       - name: Verify tracked sources and locks unchanged
         if: always() && steps.checkout.outcome == 'success'
@@ -321,7 +325,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --cached --exit-code
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code d56e9ef7d22bfd695a4a6f6e208f1e097f288daf HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          git diff --exit-code 2f1f88148838c004d9e664f33c4a9a1c8fb364b8 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
           $trackedCache = @(git ls-files -- $cache)
