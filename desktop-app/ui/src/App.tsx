@@ -65,6 +65,18 @@ export function App() {
   // submitted value. A newer edit stays local even when the old save returns.
   const [endpointDraft, setEndpointDraft] = useState(DEFAULT_CONFIG.ollama_url);
   const endpointEdited = React.useRef(false);
+  const [agentModelDraft, setAgentModelDraft] = useState(DEFAULT_CONFIG.ollama_model);
+  const agentModelEdited = React.useRef(false);
+  const agentModelSaveRef = React.useRef<EndpointSaveStatus>(null);
+  const [agentModelSave, setAgentModelSave] = useState<EndpointSaveStatus>(null);
+  const changeAgentModelDraft = (value: string) => {
+    agentModelEdited.current = true;
+    setAgentModelDraft(value);
+  };
+  const updateAgentModelSave = (status: EndpointSaveStatus) => {
+    agentModelSaveRef.current = status;
+    setAgentModelSave(status);
+  };
   const changeEndpointDraft = (value: string) => {
     endpointEdited.current = true;
     setEndpointDraft(value);
@@ -90,7 +102,13 @@ export function App() {
   const historyRequest = React.useRef(0);
 
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
-  const [modelDiscovery, setModelDiscovery] = useState<"loading" | "ready" | "error">("loading");
+  const [chatModel, setChatModel] = useState("");
+  const [modelDiscovery, setModelDiscovery] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [modelSelectError, setModelSelectError] = useState(false);
+  const [modelSelecting, setModelSelecting] = useState(false);
+  const modelOperation = React.useRef(false);
+  const chatSelectionEpoch = React.useRef(0);
+  const modelTestRequest = React.useRef(0);
   const [testResult, setTestResult] = useState<BackendTestResult | null>(null);
   const [isTesting, setIsTesting] = useState(false);
 
@@ -118,20 +136,71 @@ export function App() {
   }, [appearance]);
 
   const refreshModels = async () => {
+    if (modelOperation.current) return;
+    modelOperation.current = true;
     setModelDiscovery("loading");
+    setTestResult(null);
+    setModelSelectError(false);
     try {
-      setOllamaModels(await tauriInvoke<string[]>("list_ollama_models"));
+      setOllamaModels(await tauriInvoke<string[]>("local_chat_model_discover"));
       setModelDiscovery("ready");
     } catch {
+      setOllamaModels([]);
       setModelDiscovery("error");
+    } finally {
+      modelOperation.current = false;
+    }
+  };
+  const selectChatModel = async (model: string) => {
+    if (modelOperation.current || modelDiscovery !== "ready") return;
+    modelOperation.current = true;
+    chatSelectionEpoch.current++;
+    setModelSelecting(true);
+    setModelSelectError(false);
+    setTestResult(null);
+    try {
+      const acknowledged = await tauriInvoke<string>("local_chat_model_select", { model });
+      if (acknowledged !== model) throw new Error("Selection not confirmed.");
+      chatSelectionEpoch.current++;
+      setChatModel(acknowledged);
+    } catch {
+      setModelSelectError(true);
+    } finally {
+      setModelSelecting(false);
+      modelOperation.current = false;
+    }
+  };
+  const testChatModel = async () => {
+    if (modelOperation.current || !chatModel.trim()) return;
+    modelOperation.current = true;
+    setIsTesting(true);
+    setTestResult(null);
+    const requestId = ++modelTestRequest.current;
+    const expectedModel = chatModel;
+    const selectionEpoch = chatSelectionEpoch.current;
+    const stillCurrent = () => modelTestRequest.current === requestId && chatSelectionEpoch.current === selectionEpoch;
+    try {
+      const result = await tauriInvoke<BackendTestResult>("local_chat_model_test", { expectedModel, requestId });
+      if (stillCurrent() && result.model === expectedModel && result.request_id === requestId) setTestResult(result);
+      else if (stillCurrent()) throw new Error("Local Chat test response mismatch.");
+    } catch {
+      if (stillCurrent()) setTestResult({ model: expectedModel, request_id: requestId, success: false, latency_ms: 0, message: isArabic
+        ? "تعذر تأكيد اختبار الدردشة المحلية. لم يُحفظ تبادل في سجلك."
+        : "Local Chat test was not confirmed. No user history exchange was saved." });
+    } finally {
+      setIsTesting(false);
+      modelOperation.current = false;
     }
   };
 
   const refreshSystemState = async () => {
+    // Capture before any startup IPC can be delayed by an acknowledged selection.
+    const selectionEpoch = chatSelectionEpoch.current;
     try {
       const cfg = await tauriInvoke<AppConfigDto>("get_app_config");
       setConfig(cfg);
       if (!endpointEdited.current && !endpointSaveRef.current) setEndpointDraft(cfg.ollama_url);
+      if (!agentModelEdited.current && !agentModelSaveRef.current) setAgentModelDraft(cfg.ollama_model);
       setSettingsError(false);
       setBridgeStatus({
         is_running: cfg.bridge_running,
@@ -146,7 +215,15 @@ export function App() {
       setSafeMode(health.safe_mode);
       setMcpServers(health.mcp_servers);
     } catch {}
-    await refreshModels();
+    // Read the process-local Chat selection only. No startup discovery,
+    // connection test, or network request to the stored Agent endpoint.
+    try {
+      const selected = await tauriInvoke<string | null>("local_chat_model_selected");
+      if (chatSelectionEpoch.current === selectionEpoch) {
+        chatSelectionEpoch.current++;
+        setChatModel(selected ?? "");
+      }
+    } catch { /* no selected Chat model is asserted */ }
   };
 
   useEffect(() => {
@@ -251,10 +328,13 @@ export function App() {
   const handleUpdateConfig = (patch: Partial<AppConfigDto>) => {
     const requestedMode = patch.mode;
     const submittedEndpoint = patch.ollama_url;
+    const submittedAgentModel = patch.ollama_model;
     if ((requestedMode !== undefined && modeSaveRef.current?.phase === "pending") ||
-        (submittedEndpoint !== undefined && endpointSaveRef.current?.phase === "pending")) return;
+        (submittedEndpoint !== undefined && endpointSaveRef.current?.phase === "pending") ||
+        (submittedAgentModel !== undefined && agentModelSaveRef.current?.phase === "pending")) return;
     if (requestedMode !== undefined) updateModeSave({ phase: "pending", requested: requestedMode });
     if (submittedEndpoint !== undefined) updateEndpointSave({ phase: "pending", submitted: submittedEndpoint });
+    if (submittedAgentModel !== undefined) updateAgentModelSave({ phase: "pending", submitted: submittedAgentModel });
     configWriteQueue.current = configWriteQueue.current.then(async () => {
       try {
         await tauriInvoke("save_app_config", {
@@ -269,11 +349,15 @@ export function App() {
           setEndpointDraft((draft) => draft.trim() === submittedEndpoint ? submittedEndpoint : draft);
           updateEndpointSave(null);
         }
+        if (submittedAgentModel !== undefined) {
+          setAgentModelDraft((draft) => draft.trim() === submittedAgentModel ? submittedAgentModel : draft);
+          updateAgentModelSave(null);
+        }
         setSettingsError(false);
-        setTestResult(null);
       } catch {
         if (requestedMode !== undefined) updateModeSave({ phase: "failed", requested: requestedMode });
         if (submittedEndpoint !== undefined) updateEndpointSave({ phase: "failed", submitted: submittedEndpoint });
+        if (submittedAgentModel !== undefined) updateAgentModelSave({ phase: "failed", submitted: submittedAgentModel });
         setSettingsError(true);
       }
     });
@@ -286,14 +370,14 @@ export function App() {
         onSelectTab={setActiveTab}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
-        activeModel={config.ollama_model}
+        activeModel={chatModel}
         isArabic={isArabic}
       />
       <main className="flex-1 min-w-0 h-full overflow-hidden flex flex-col">
         {settingsError && <p role="alert" className="shrink-0 text-sm text-rose-400 px-4 py-2 border-b border-borderSubtle">{isArabic ? "تعذر تحميل أو حفظ الإعدادات. لم يتم تأكيد التغيير." : "Settings could not be loaded or saved. The change was not confirmed."}</p>}
         <div className="flex-1 min-h-0 overflow-hidden">
         <div className={activeTab === "chat" ? "h-full" : "hidden"}>
-          <ChatView model={config.ollama_model} isArabic={isArabic} />
+          <ChatView model={chatModel} isArabic={isArabic} />
         </div>
         {activeTab === "agent" && (
           <AgentView
@@ -331,20 +415,13 @@ export function App() {
         {activeTab === "models" && (
           <ModelsView
             ollamaModels={ollamaModels}
-            activeModel={config.ollama_model}
+            activeModel={chatModel}
             discovery={modelDiscovery}
-            backend={config.backend}
-            onSelectModel={(m) => handleUpdateConfig({ ollama_model: m, backend: "ollama" })}
+            selectError={modelSelectError}
+            isSelecting={modelSelecting}
+            onSelectModel={(m) => void selectChatModel(m)}
             onRefreshModels={() => void refreshModels()}
-            onTestBackend={() => {
-              setIsTesting(true);
-              void tauriInvoke<BackendTestResult>("test_ai_backend")
-                .then(setTestResult)
-                .catch((e) =>
-                  setTestResult({ success: false, latency_ms: 0, message: String(e) })
-                )
-                .finally(() => setIsTesting(false));
-            }}
+            onTestBackend={() => void testChatModel()}
             testResult={testResult}
             isTesting={isTesting}
             isArabic={isArabic}
@@ -382,6 +459,9 @@ export function App() {
             endpointSave={endpointSave}
             endpoint={endpointDraft}
             onEndpointChange={changeEndpointDraft}
+            agentModel={agentModelDraft}
+            agentModelSave={agentModelSave}
+            onAgentModelChange={changeAgentModelDraft}
             updateInfo={updateInfo}
             onUpdateConfig={(patch) => void handleUpdateConfig(patch)}
             onCheckUpdates={() =>

@@ -12,7 +12,7 @@ use silent_exec_pc::executor::{
     MAX_AGENT_TASK_RECORDS,
 };
 use silent_exec_pc::{
-    action_type_to_str, hidden_command, AiBackend, AppConfig, ExecutionResult, FastRuleRouter,
+    action_type_to_str, AppConfig, ExecutionResult, FastRuleRouter,
     FileIndexer, GooseAcpRunner, GooseStatus, McpHub, McpHubServerEntry, McpHubTool,
     McpServerConfig, McpTool, MemoryItem, ModelDownloadInfo, ModelManager, ModelReleaseInfo,
     PcAgentLoop, PcExecutor, RuntimeManager, SelfUpdater, SetupResult,
@@ -76,6 +76,8 @@ pub struct AppConfigDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackendTestResult {
+    pub model: String,
+    pub request_id: u64,
     pub success: bool,
     pub latency_ms: u64,
     pub message: String,
@@ -119,6 +121,8 @@ struct AppState {
 #[derive(Default)]
 struct AgentTaskState {
     busy: bool,
+    auxiliary_probe_active: bool,
+    auxiliary_probe_blocked: bool,
     cancelled: bool,
     pending: Option<(usize, usize, ActionCommand, ExecutionMode)>,
     next_approval: usize,
@@ -128,14 +132,56 @@ struct AgentTaskState {
     history_owner: Option<agent_history::HistoryOwner>,
 }
 
+// Models discovery/test owns no Agent task or approval. Reserve only this
+// independent admission fence while the ChatStore lock serializes Chat.
+// Agent admission checks the same state atomically; the mutex is not held
+// across model IO. An uncertain auxiliary cleanup leaves the fence blocked.
+struct AuxiliaryAgentFence(Arc<Mutex<AgentTaskState>>);
+impl AuxiliaryAgentFence {
+    fn begin(state: Arc<Mutex<AgentTaskState>>) -> Result<Self, String> {
+        {
+            let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
+            if task.busy || task.pending.is_some() || task.auxiliary_probe_active {
+                return Err("Finish the existing Agent or model request first.".into());
+            }
+            task.auxiliary_probe_active = true;
+            task.auxiliary_probe_blocked = true;
+        }
+        Ok(Self(state))
+    }
+    fn finish_verified_idle(&self) -> Result<(), String> {
+        let mut task = self.0.lock().map_err(|_| "Agent state unavailable")?;
+        if !task.auxiliary_probe_active || task.busy || task.pending.is_some() {
+            return Err("Auxiliary model admission no longer valid.".into());
+        }
+        task.auxiliary_probe_blocked = false;
+        Ok(())
+    }
+    fn require_clear(state: &Mutex<AgentTaskState>) -> Result<(), String> {
+        let task = state.lock().map_err(|_| "Agent state unavailable")?;
+        if task.auxiliary_probe_active || task.auxiliary_probe_blocked {
+            return Err("Previous model probe cleanup is unverified. Choose Refresh or Test in Models.".into());
+        }
+        Ok(())
+    }
+}
+impl Drop for AuxiliaryAgentFence {
+    fn drop(&mut self) {
+        if let Ok(mut task) = self.0.lock() {
+            task.auxiliary_probe_active = false;
+            // blocked remains until exact auxiliary idle was observed.
+        }
+    }
+}
+
 struct AgentLease(Arc<Mutex<AgentTaskState>>);
 
 impl AgentLease {
     fn begin(state: Arc<Mutex<AgentTaskState>>) -> Result<Self, String> {
         {
             let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
-            if task.busy || task.pending.is_some() {
-                return Err("Finish, cancel or dismiss the existing agent task first.".to_string());
+            if task.busy || task.pending.is_some() || task.auxiliary_probe_active || task.auxiliary_probe_blocked {
+                return Err("Finish, cancel or dismiss the existing Agent or model task first.".to_string());
             }
             task.busy = true;
             task.cancelled = false;
@@ -262,6 +308,7 @@ impl AgentLease {
         let (step, cmd, mode) = {
             let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
             if task.busy
+                || task.auxiliary_probe_active || task.auxiliary_probe_blocked
                 || task.cancelled
                 || !task.pending_published
                 || task.history_owner.is_none()
@@ -418,6 +465,24 @@ fn approved_command_summary(stage: &str, details: &str) -> String {
     format!("{outcome} The Agent stopped at the approved command. Any remaining goal did not run. Goal completion was not independently verified.")
 }
 
+// The current desktop Agent model loop is not qualified (including its
+// local URL and PATH-based transport). The old fast-router default is not
+// an explicit rule-only action selection. Hold all task dispatch before
+// either route, while leaving stored preferences/history intact.
+fn agent_dispatch_admission() -> Result<(), String> {
+    Err("Agent execution is held pending provider and action qualification. No provider request or action was dispatched.".into())
+}
+
+// Seed only an explicitly present field from a successfully parsed existing
+// config, never AppConfig::load() fallback defaults or a missing field.
+fn initial_chat_model_hint(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let config: AppConfig = serde_json::from_str(&text).ok()?;
+    let raw: serde_json::Value = serde_json::from_str(&text).ok()?;
+    (raw.get("ollama_model")?.as_str()? == config.ollama_model.as_str())
+        .then_some(config.ollama_model)
+}
+
 fn load_agent_config(path: &std::path::Path) -> Result<AppConfig, String> {
     AppConfig::load_for_edit(path)
         .map_err(|_| "Agent settings unavailable; no action was dispatched.".to_string())
@@ -455,6 +520,7 @@ async fn execute_query(
         let mut partial_stopped = false;
         let result = (|| {
             lease.check()?;
+            agent_dispatch_admission()?;
             let cfg = load_agent_config(&AppConfig::default_config_path())?;
             let exec_mode = match mode.as_deref().unwrap_or(&cfg.mode) {
                 "interactive" => ExecutionMode::Interactive,
@@ -741,6 +807,7 @@ async fn confirm_step(
                 });
             }
 
+            agent_dispatch_admission()?;
             if step_index.saturating_add(agent_command_record_cost(&cmd)?) > MAX_AGENT_TASK_RECORDS {
                 return Err("Agent task record budget exhausted; no further action dispatched.".to_string());
             }
@@ -872,91 +939,6 @@ async fn cancel_model_download(tag: String, state: State<'_, AppState>) -> Resul
         })?;
     flag.store(true, Ordering::SeqCst);
     Ok(())
-}
-
-#[tauri::command]
-async fn list_ollama_models(ollama_url: Option<String>) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let base_url = ollama_url
-            .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| AppConfig::load().ollama_url);
-        let endpoint = format!("{}/api/tags", base_url.trim().trim_end_matches('/'));
-
-        let output = hidden_command("curl")
-            .args(["-sSf", "--connect-timeout", "3", &endpoint])
-            .output()
-            .map_err(|e| format!("Failed to query Ollama at {}: {}", endpoint, e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "Ollama /api/tags failed ({}): {}",
-                endpoint,
-                stderr.trim()
-            ));
-        }
-
-        let body = String::from_utf8_lossy(&output.stdout);
-        let parsed: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|e| format!("Invalid Ollama /api/tags JSON: {}", e))?;
-
-        let models = parsed
-            .get("models")
-            .and_then(|m| m.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        item.get("name")
-                            .and_then(|n| n.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Ok(models)
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
-}
-
-#[tauri::command]
-async fn test_ai_backend() -> Result<BackendTestResult, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let cfg = AppConfig::load();
-        let start = std::time::Instant::now();
-
-        let backend = match cfg.backend.as_str() {
-            "ollama" => AiBackend::new_ollama(Some(&cfg.ollama_url), Some(&cfg.ollama_model)),
-            "openai_compat" => return Ok(BackendTestResult {
-                success: false,
-                latency_ms: 0,
-                message: "OpenAI-compatible testing is unavailable pending secure credential storage and endpoint qualification.".to_string(),
-            }),
-            _ => return Ok(BackendTestResult {
-                success: false,
-                latency_ms: 0,
-                message: "No qualified local GGUF runtime ownership is established; implicit endpoint testing is disabled.".to_string(),
-            }),
-        };
-
-        match backend.infer("ping") {
-            Ok(_) => Ok(BackendTestResult {
-                success: true,
-                latency_ms: start.elapsed().as_millis() as u64,
-                message: format!("Backend '{}' responded successfully", cfg.backend),
-            }),
-            Err(_) => Ok(BackendTestResult {
-                success: false,
-                latency_ms: start.elapsed().as_millis() as u64,
-                message: "Backend test failed. Review the selected model and endpoint.".to_string(),
-            }),
-        }
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
 }
 
 #[tauri::command]
@@ -1183,7 +1165,8 @@ async fn list_mcp_tools(server_name: String) -> Result<Vec<String>, String> {
 pub struct SystemHealthDto {
     pub windows_mcp_cmd: String,
     pub safe_mode: bool,
-    pub ollama_reachable: bool,
+    // No automatic provider network probe; null means not checked.
+    pub ollama_reachable: Option<bool>,
     pub mcp_servers: Vec<McpHubServerEntry>,
 }
 
@@ -1294,14 +1277,10 @@ async fn check_system_health(state: State<'_, AppState>) -> Result<SystemHealthD
     let cfg = AppConfig::load();
     let (win_cmd, _) = McpHub::detect_windows_mcp_command();
     let entries = state.mcp_hub.list_entries().await;
-    let ollama_ok = silent_exec_pc::check_health_http(
-        &format!("{}/api/tags", cfg.ollama_url.trim_end_matches('/')),
-        std::time::Duration::from_secs(2),
-    );
     Ok(SystemHealthDto {
         windows_mcp_cmd: win_cmd,
         safe_mode: cfg.safe_mode,
-        ollama_reachable: ollama_ok,
+        ollama_reachable: None,
         mcp_servers: entries,
     })
 }
@@ -1312,6 +1291,7 @@ async fn check_system_health(state: State<'_, AppState>) -> Result<SystemHealthD
 
 fn main() {
     let cfg = AppConfig::load();
+    let initial_chat_model = initial_chat_model_hint(&AppConfig::default_config_path());
     let mcp_hub = Arc::new(McpHub::new_default(cfg.safe_mode));
     let app_state = AppState {
         bridge_handle: Mutex::new(None),
@@ -1323,7 +1303,7 @@ fn main() {
 
     tauri::Builder::default()
         .manage(app_state)
-        .manage(local_chat::ChatStore::default())
+        .manage(local_chat::ChatStore::with_initial_model(initial_chat_model))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             // Setup Tray Icon & Context Menu
@@ -1426,8 +1406,10 @@ fn main() {
             check_updates,
             check_app_update,
             install_desktop_update,
-            list_ollama_models,
-            test_ai_backend,
+            local_chat::live::local_chat_model_selected,
+            local_chat::live::local_chat_model_discover,
+            local_chat::live::local_chat_model_select,
+            local_chat::live::local_chat_model_test,
             list_mcp_servers,
             save_mcp_server,
             delete_mcp_server,
@@ -1463,6 +1445,50 @@ fn main() {
 #[cfg(test)]
 mod agent_task_tests {
     use super::*;
+
+    #[test]
+    fn auxiliary_model_fence_serializes_agent_admission_and_retains_uncertain_cleanup() {
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let agent = AgentLease::begin(state.clone()).unwrap();
+        assert!(AuxiliaryAgentFence::begin(state.clone()).is_err());
+        drop(agent);
+        let auxiliary = AuxiliaryAgentFence::begin(state.clone()).unwrap();
+        assert!(AgentLease::begin(state.clone()).is_err());
+        assert!(AuxiliaryAgentFence::require_clear(&state).is_err());
+        assert!(AuxiliaryAgentFence::begin(state.clone()).is_err());
+        // No verified idle acknowledgement: even after worker release, Agent
+        // and ordinary Chat remain blocked. Explicit probe can reconcile.
+        drop(auxiliary);
+        assert!(AgentLease::begin(state.clone()).is_err());
+        assert!(AuxiliaryAgentFence::require_clear(&state).is_err());
+        let reconcile = AuxiliaryAgentFence::begin(state.clone()).unwrap();
+        reconcile.finish_verified_idle().unwrap();
+        assert!(AgentLease::begin(state.clone()).is_err());
+        drop(reconcile);
+        assert!(AuxiliaryAgentFence::require_clear(&state).is_ok());
+        assert!(AgentLease::begin(state).is_ok());
+    }
+
+    #[test]
+    fn unqualified_agent_dispatch_is_held_before_rules_or_provider() {
+        assert!(agent_dispatch_admission().unwrap_err().contains("No provider request or action was dispatched"));
+    }
+
+    #[test]
+    fn chat_hint_requires_existing_config_and_explicit_model_field() {
+        let fixture = HistoryFixture::new();
+        let path = fixture.0.join("config.json");
+        assert_eq!(initial_chat_model_hint(&path), None);
+        for raw in [r#"{}"#, r#"{"ollama_model":null}"#, r#"{"ollama_model":"one","ollama_model":"two"}"#, r#"{"ollama_model":"valid","mode":7}"#, "{"] {
+            std::fs::write(&path, raw).unwrap();
+            assert_eq!(initial_chat_model_hint(&path), None);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        let raw = r#"{"ollama_model":"explicit:tag","ollama_url":"https://example.invalid"}"#;
+        std::fs::write(&path, raw).unwrap();
+        assert_eq!(initial_chat_model_hint(&path).as_deref(), Some("explicit:tag"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
 
     #[test]
     fn cancelled_lease_blocks_overlap_until_worker_returns() {

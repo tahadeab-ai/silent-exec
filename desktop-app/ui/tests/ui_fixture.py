@@ -36,7 +36,10 @@ ALLOWED_CALLS = {
     "get_app_config",
     "save_app_config",
     "check_system_health",
-    "list_ollama_models",
+    "local_chat_model_selected",
+    "local_chat_model_discover",
+    "local_chat_model_select",
+    "local_chat_model_test",
     "local_chat_list",
     "local_chat_temporary_new",
     "local_chat_attachment_add",
@@ -57,8 +60,11 @@ ALLOWED_CALLS = {
 
 MOCK = r"""
 (() => {
- const defaults = {language:"en", mode:"dry_run", fast_router_enabled:true, disable_thinking:true, omniparser_url:"", disabled_tools:[], backend:"ollama", ollama_url:"http://127.0.0.1:11434", ollama_model:"fixture-local:2b", openai_api_key_saved:true, bridge_running:false};
+ const defaults = {language:"en", mode:"dry_run", fast_router_enabled:true, disable_thinking:true, omniparser_url:"", disabled_tools:[], backend:"ollama", ollama_url:"https://legacy-agent.invalid", ollama_model:"fixture-local:2b", openai_api_key_saved:true, bridge_running:false};
  let config = {...defaults};
+ let chatModel = defaults.ollama_model, chatDiscovered = false;
+ let holdInitialSelection = sessionStorage.getItem("fixture-held-initial-chat-selection")!=="1";
+ sessionStorage.setItem("fixture-held-initial-chat-selection","1");
  let failInitialHistory = sessionStorage.getItem("fixture-fail-initial-history")==="1";
  sessionStorage.removeItem("fixture-fail-initial-history");
  const sessions = [
@@ -71,8 +77,10 @@ MOCK = r"""
  const controls={mode:"normal", reserveResume:null, startResume:null, lostResultResume:null, advancePreview:null,
    lostReturned:null, lateDelivered:null, buttonClicks:[], submitCount:0, submits:[],
    holdNextConfig:false, failNextConfig:false, configResume:null, failNextArchive:false,
+   selectionResume:null, selectionReturned:false, mismatchedTestOnce:false,
    archives:[],
    savedMode() {return config.mode;}, savedEndpoint() {return config.ollama_url;},
+   savedAgentModel() {return config.ollama_model;}, savedChatModel() {return chatModel;},
    release(key) {if(controls[key]) controls[key]();},
    late() {if(previousDelivery) controls.lateDelivered=previousDelivery();},
    currentTicket() {return stream ? structuredClone(stream.ticket) : null;},
@@ -120,8 +128,26 @@ MOCK = r"""
       if(args.ollamaUrl!==undefined) config.ollama_url=args.ollamaUrl;
       return null;
     }
-    case "check_system_health": return {safe_mode:true,ollama_reachable:true,mcp_servers:[{name:"windows-mcp",enabled:false,command:"fixture hidden command",args:["synthetic-hidden-arg"],env:{},description:"Configured Windows tools; startup held."}]};
-    case "list_ollama_models": return ["fixture-local:2b","fixture-local:4b"];
+    case "check_system_health": return {safe_mode:true,ollama_reachable:null,mcp_servers:[{name:"windows-mcp",enabled:false,command:"fixture hidden command",args:["synthetic-hidden-arg"],env:{},description:"Configured Windows tools; startup held."}]};
+    case "local_chat_model_selected": {
+      const selected=chatModel;
+      if(holdInitialSelection) {holdInitialSelection=false; await waitFor("selectionResume"); controls.selectionReturned=true;}
+      return selected;
+    }
+    case "local_chat_model_discover": chatDiscovered=true; return ["fixture-local:2b","fixture-local:4b"];
+    case "local_chat_model_select": {
+      if(stream || !chatDiscovered || !["fixture-local:2b","fixture-local:4b"].includes(args.model))
+        throw new Error("Fixture refuses stale model selection");
+      chatModel=args.model;
+      return chatModel;
+    }
+    case "local_chat_model_test": {
+      if(stream || !chatModel || args.expectedModel!==chatModel || !Number.isSafeInteger(args.requestId) || args.requestId<=0)
+        throw new Error("Fixture refuses overlapping or stale model test");
+      const mismatch=controls.mismatchedTestOnce;
+      controls.mismatchedTestOnce=false;
+      return {model:args.expectedModel,request_id:mismatch?args.requestId+1:args.requestId,success:true,latency_ms:1,message:"Synthetic local Chat receipt."};
+    }
     case "local_chat_list":
       if(failInitialHistory) {failInitialHistory=false; throw new Error("Synthetic initial history read failed");}
       return structuredClone(sessions);
@@ -148,7 +174,7 @@ MOCK = r"""
       return structuredClone(target);
     }
     case "local_chat_stream_reserve": {
-      if (stream || !target || !args.trustedOllama || args.selectedModel!==config.ollama_model) throw new Error("Fixture refuses reservation");
+      if (stream || !target || !args.trustedOllama || args.selectedModel!==chatModel) throw new Error("Fixture refuses reservation");
       if (args.attachment && (!target.temporary || args.attachment.session_id!==target.id || !target.attachments.some(a=>a.reference.attachment_id===args.attachment.attachment_id))) throw new Error("Fixture refuses stale/cross-session attachment");
       const ticket={session_id:target.id,request_id:++nextRequest};
       const request={ticket, target, input:args.input, attachment:args.attachment, started:false,cancelled:false,mode:controls.mode};
@@ -348,7 +374,35 @@ def run(output):
                 shot("agent-history-dark-en.png")
 
                 nav("Models")
+                assert page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_model_discover'||c==='local_chat_model_test').length")==0
+                assert page.evaluate("window.__fixtureStream.savedEndpoint()")=="https://legacy-agent.invalid"
+                expect(page.get_by_text("fixture-local:4b", exact=True)).to_have_count(0)
+                page.get_by_role("button", name="Refresh list", exact=True).click()
                 expect(page.get_by_text("fixture-local:4b", exact=True)).to_be_visible()
+                page.wait_for_function("!!window.__fixtureStream.selectionResume")
+                page.get_by_role("heading",name="Discovered models",exact=False).locator("xpath=../..").get_by_text("fixture-local:4b",exact=True).locator("xpath=../../..").get_by_role("button",name="Select",exact=True).click()
+                page.wait_for_function("window.__fixtureStream.savedChatModel()==='fixture-local:4b'")
+                expect(page.get_by_role("button",name="Selected",exact=True)).to_be_visible()
+                page.evaluate("window.__fixtureStream.release('selectionResume')")
+                # An old startup selection response must not replace the
+                # acknowledged tag, even after its IPC finally resolves.
+                page.wait_for_function("window.__fixtureStream.selectionReturned")
+                expect(page.get_by_role("heading",name="Discovered models",exact=False).locator("xpath=../..").get_by_text("fixture-local:4b",exact=True).locator("xpath=../../..").get_by_role("button",name="Selected",exact=True)).to_be_visible()
+                expect(page.locator("main").get_by_text("Selected chat model",exact=True).locator("xpath=..").get_by_text("fixture-local:4b",exact=True)).to_be_visible()
+                expect(page.get_by_role("button",name="Test",exact=True)).to_be_enabled()
+                assert page.evaluate("window.__fixtureStream.savedAgentModel()")=="fixture-local:2b"
+                assert page.evaluate("window.__fixtureStream.savedEndpoint()")=="https://legacy-agent.invalid"
+                page.evaluate("window.__fixtureStream.mismatchedTestOnce=true")
+                page.get_by_role("button",name="Test",exact=True).click()
+                expect(page.get_by_text("Local Chat test was not confirmed.",exact=False)).to_be_visible()
+                expect(page.get_by_text("Synthetic local Chat receipt.",exact=False)).to_have_count(0)
+                page.get_by_role("button",name="Test",exact=True).click()
+                expect(page.get_by_text("Synthetic local Chat receipt.",exact=False)).to_be_visible()
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_model_test').map(c=>c.args.expectedModel)")==["fixture-local:4b","fixture-local:4b"]
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_model_test').map(c=>c.args.requestId)")==[1,2]
+                page.get_by_role("button",name="Select",exact=True).click()
+                page.wait_for_function("window.__fixtureStream.savedChatModel()==='fixture-local:2b'")
+                expect(page.get_by_role("button",name="Refresh list",exact=True)).to_be_enabled()
                 expect(page.get_by_text("Ultra-Fast", exact=True)).to_have_count(0)
                 checks.append("model-discovery-fixture")
                 shot("models-dark-en.png")
@@ -778,7 +832,8 @@ def run(output):
                 task_goal = page.get_by_role("textbox", name="Task goal", exact=True)
                 task_goal.fill("Synthetic mode-change draft")
                 start_task = page.get_by_role("button", name="Start task", exact=True)
-                expect(start_task).to_be_enabled()
+                expect(start_task).to_be_disabled()
+                expect(page.get_by_text("execution is held pending provider and action qualification.",exact=False)).to_be_visible()
                 nav("Settings")
                 page.evaluate("Object.assign(window.__fixtureStream,{holdNextConfig:true,failNextConfig:true})")
                 page.get_by_role("button", name="Confirm", exact=True).click()
@@ -807,10 +862,10 @@ def run(output):
                 expect(page.get_by_role("button", name="Confirm", exact=True)).to_have_attribute("aria-pressed", "true")
                 assert page.evaluate("window.__fixtureStream.savedMode()")=="interactive"
                 nav("Agent")
-                expect(start_task).to_be_enabled()
+                expect(start_task).to_be_disabled()
                 expect(task_goal).to_have_value("Synthetic mode-change draft")
                 assert page.evaluate("window.__fixtureCalls.filter(c=>c==='run_agent_task').length")==0
-                checks.append("agent-mode-pending-failed-blocks-until-acknowledged")
+                checks.append("agent-mode-pending-failed-and-acknowledged-dispatch-held")
 
                 # A newer endpoint draft must survive the older acknowledged
                 # save and tab navigation. Both addresses are inert mock values.
@@ -841,7 +896,8 @@ def run(output):
                 # Every allowed mutation above is mock-only; reject any other IPC.
                 assert set(calls) <= ALLOWED_CALLS, "Unexpected synthetic IPC command"
                 assert set(("get_app_config", "local_chat_list", "list_agent_history",
-                            "list_ollama_models", "save_app_config")) <= set(calls), "Fixture not exercised"
+                            "local_chat_model_selected", "local_chat_model_discover", "local_chat_model_select",
+                            "local_chat_model_test", "save_app_config")) <= set(calls), "Fixture not exercised"
                 context.close()
                 assert not denied_requests, "External HTTP/WebSocket request attempted"
                 assert not errors, "Browser page error"

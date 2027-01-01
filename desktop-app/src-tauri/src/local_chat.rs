@@ -3,24 +3,27 @@
 use serde::{Deserialize, Serialize};
 use crate::local_chat_attachment::{AttachmentMetadata, AttachmentPrompt, AttachmentRef, AttachmentSet, validate_history_evidence};
 use serde_json::{json, Value};
+#[cfg(test)] use std::process::Stdio;
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Mutex,
 };
 
-const ENDPOINT: &str = "http://127.0.0.1:11434/api/chat";
+#[cfg(test)]
 const TAGS_ENDPOINT: &str = "http://127.0.0.1:11434/api/tags";
+#[cfg(test)]
 const SHOW_ENDPOINT: &str = "http://127.0.0.1:11434/api/show";
 const MAX_INPUT: usize = 2_048;
+#[cfg(test)]
 const MAX_TEXT: usize = 8_192;
 // Use a conservative UTF-8 byte budget plus bounded message count for 4K context.
 // This is a budget, not an exact model-token count.
 const MAX_CONTEXT: usize = 3_072;
 const MAX_MESSAGES: usize = 24;
 const MAX_FILE: u64 = 8 * 1024 * 1024;
+#[cfg(test)]
 const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_SESSIONS: usize = 100;
 
@@ -59,7 +62,14 @@ const TEMP_ID_BASE: u64 = 1 << 52;
 const MAX_TEMP_SESSIONS: usize = 8;
 const MAX_TEMP_TURNS: usize = 100;
 #[derive(Default)]
-pub struct ChatStore(Mutex<TemporaryChats>, live::StreamControl);
+// Main Chat and auxiliary model probes own separate ticket/receipt state.
+// Both native workers serialize through the same ChatStore history mutex.
+pub struct ChatStore(Mutex<TemporaryChats>, live::StreamControl, live::StreamControl);
+impl ChatStore {
+    pub fn with_initial_model(tag: Option<String>) -> Self {
+        Self(Mutex::new(TemporaryChats::default()), live::StreamControl::with_initial_model(tag), live::StreamControl::default())
+    }
+}
 #[derive(Default)]
 struct TemporaryChats {
     entries: Vec<TemporaryChat>,
@@ -141,6 +151,7 @@ impl TemporaryChats {
         self.entries.remove(index);
         Ok(())
     }
+    #[cfg(test)]
     fn send<F>(&mut self, id: u64, model: &str, input: &str, reference: Option<AttachmentRef>, generate: F)
         -> Result<ChatSessionDto, String>
     where F: FnOnce(&Value) -> Result<String, String> {
@@ -404,6 +415,7 @@ fn unique_json_object(bytes: &[u8]) -> Result<Value, String> {
     Ok(body)
 }
 
+#[cfg(test)]
 fn parse_reply(bytes: &[u8]) -> Result<String, String> {
     let body = unique_json_object(bytes)?;
     if remote_marker(&body) {
@@ -433,14 +445,14 @@ fn remote_marker(body: &Value) -> bool {
 fn validate_installed_model(body: &Value, model: &str) -> Result<(), String> {
     let matches: Vec<_> = body.get("models").and_then(Value::as_array)
         .ok_or("Invalid installed model list.")?.iter()
-        .filter(|item| item.get("name").and_then(Value::as_str) == Some(model)
-            && item.get("model").and_then(Value::as_str).map_or(true, |tag| tag == model))
+        .filter(|item| item.get("name").and_then(Value::as_str) == Some(model))
         .collect();
     if matches.len() != 1 {
         return Err("Select an exact installed Ollama model tag first.".into());
     }
     let item = matches[0];
-    if remote_marker(item)
+    if item.get("model").is_some_and(|tag| tag.as_str() != Some(model))
+        || remote_marker(item)
         || item.get("size").and_then(Value::as_u64).map_or(true, |size| size == 0)
         || !item.get("digest").and_then(Value::as_str)
             .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -466,26 +478,13 @@ fn validate_model_metadata(body: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn complete(payload: &Value) -> Result<String, String> {
-    let model = payload["model"].as_str().ok_or("Missing local model.")?;
-    let lower = model.to_ascii_lowercase();
-    if lower.ends_with(":cloud") || lower.ends_with("-cloud") {
-        return Err("Cloud-backed Ollama models cannot be used in local Chat.".into());
-    }
-    let tags = http_json(None, TAGS_ENDPOINT)?;
-    let installed = unique_json_object(&tags)?;
-    validate_installed_model(&installed, model)?;
-    let metadata = http_json(Some(&json!({"model": model})), SHOW_ENDPOINT)?;
-    let body = unique_json_object(&metadata)?;
-    validate_model_metadata(&body)?;
-    complete_at(payload, ENDPOINT)
-}
-
-// Production always supplies the fixed loopback endpoint; tests supply another loopback port.
+// Historical nonstream transport is confined to its existing synthetic test.
+#[cfg(test)]
 fn complete_at(payload: &Value, endpoint: &str) -> Result<String, String> {
     parse_reply(&http_json(Some(payload), endpoint)?)
 }
 
+#[cfg(test)]
 fn http_json(payload: Option<&Value>, endpoint: &str) -> Result<Vec<u8>, String> {
     // curl is an existing runtime dependency. Disable user curl config and proxies;
     // do not follow redirects, send credentials, or accept renderer-provided endpoints.
@@ -544,6 +543,7 @@ fn http_json(payload: Option<&Value>, endpoint: &str) -> Result<Vec<u8>, String>
     Ok(response)
 }
 
+#[cfg(test)]
 fn exchange<F>(history: &mut History, id: u64, model: &str, input: &str, generate: F) -> Result<ChatSession, String>
 where F: FnOnce(&Value) -> Result<String, String> {
     let session = history.sessions.iter_mut().find(|s| s.id == id).ok_or("Conversation not found.")?;
@@ -675,35 +675,14 @@ pub async fn local_chat_send(
     app: tauri::AppHandle, session_id: u64, input: String, selected_model: String, trusted_ollama: bool,
     attachment: Option<AttachmentRef>,
 ) -> Result<ChatSessionDto, String> {
-    if !trusted_ollama {
-        return Err("Confirm that you trust your local Ollama server and have disabled its cloud features.".into());
-    }
-    use tauri::Manager;
-    tauri::async_runtime::spawn_blocking(move || {
-        let store = app.state::<ChatStore>();
-        let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
-        store.1.ensure_idle()?;
-        let model = silent_exec_pc::AppConfig::load().ollama_model;
-        if model != selected_model {
-            return Err("The selected model changed. Review and confirm the model again.".into());
-        }
-        if session_id >= TEMP_ID_BASE {
-            return guard.send(session_id, &model, &input, attachment, complete);
-        }
-        if attachment.is_some() {
-            return Err("Attachments require a separate temporary conversation.".into());
-        }
-        let path = history_path();
-        let mut history = load(&path)?;
-        let expected = history_snapshot(&history)?;
-        let session = exchange(&mut history, session_id, &model, &input, complete)?;
-        let _write_lock = history_write_lock(&path)?;
-        if history_snapshot(&load(&path)?)? != expected {
-            return Err("History changed; reply was not saved.".into());
-        }
-        save(&path, &history)?;
-        session_dto(&session, None)
-    }).await.map_err(|_| "Local chat request task failed.")?
+    // Legacy nonstream IPC is deliberately held. Its old child lifecycle
+    // cannot be reconciled against the supervised Chat/auxiliary registry.
+    let _ = (app, session_id, input, selected_model, trusted_ollama, attachment);
+    legacy_chat_send_held()
+}
+
+fn legacy_chat_send_held() -> Result<ChatSessionDto, String> {
+    Err("Legacy nonstream Chat is held. Use supervised streaming Chat; no request was dispatched.".into())
 }
 
 #[tauri::command]
@@ -1115,6 +1094,29 @@ mod tests {
         });
         assert_eq!(complete_at(&payload, &endpoint).unwrap(), "hello local");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn legacy_nonstream_command_is_explicitly_held() {
+        assert!(legacy_chat_send_held().err().unwrap().contains("no request was dispatched"));
+    }
+
+    #[test]
+    fn exact_model_name_must_be_unique_before_optional_alias_validation() {
+        let good = json!({"name":"local:latest","model":"local:latest","size":1,"digest":"a".repeat(64)});
+        for alias in [json!("conflict:latest"), json!(null), json!(7), json!("local:latest")] {
+            let mut conflicting = good.clone();
+            conflicting["model"] = alias;
+            assert!(validate_installed_model(&json!({"models":[good.clone(),conflicting]}), "local:latest").is_err());
+        }
+        for alias in [json!("conflict:latest"), json!(null), json!(7)] {
+            let mut malformed = good.clone();
+            malformed["model"] = alias;
+            assert!(validate_installed_model(&json!({"models":[malformed]}), "local:latest").is_err());
+        }
+        let mut absent = good;
+        absent.as_object_mut().unwrap().remove("model");
+        assert!(validate_installed_model(&json!({"models":[absent]}), "local:latest").is_ok());
     }
 
     #[test]

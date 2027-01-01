@@ -69,11 +69,13 @@ export interface McpHubTool {
 export interface SystemHealthDto {
   windows_mcp_cmd: string;
   safe_mode: boolean;
-  ollama_reachable: boolean;
+  ollama_reachable: boolean | null;
   mcp_servers: McpHubServerEntry[];
 }
 
 export interface BackendTestResult {
+  model: string;
+  request_id: number;
   success: boolean;
   latency_ms: number;
   message: string;

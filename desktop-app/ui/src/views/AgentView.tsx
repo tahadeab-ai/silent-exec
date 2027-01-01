@@ -62,6 +62,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
 }) => {
   const selectedRecord = history.find((record) => record.id === selectedHistoryId);
   const viewingHistory = selectedHistoryId !== null;
+  const dispatchHeld = true; // Native Agent dispatch qualification is pending.
   const goalLabels: Record<AgentGoalKind, [string, string]> = {
     open: ["Open / launch", "فتح / تشغيل"], search: ["Search", "بحث"],
     read: ["Read / summarize", "قراءة / تلخيص"], write: ["Write / create", "كتابة / إنشاء"],
@@ -100,7 +101,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
     convertMessage: (m) => m,
     onNew: async (msg) => {
       const firstText = msg.content.find((c) => c.type === "text");
-      if (!viewingHistory && !modeSave && firstText && "text" in firstText) {
+      if (!dispatchHeld && !viewingHistory && !modeSave && firstText && "text" in firstText) {
         onSend(firstText.text);
       }
     },
@@ -198,8 +199,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
                 </h2>
                 <p className="text-sm text-slate-400">
                   {isArabic
-                    ? "اكتب هدفك. قد يتوقف الوكيل أو يطلب تأكيدًا؛ إرسال الإجراء لا يثبت اكتماله."
-                    : "Enter your goal. The agent may stop or request confirmation; dispatch does not prove completion."}
+                    ? "يمكنك إعداد مسودة؛ التنفيذ معلق حتى التحقق من المزود والإجراءات."
+                    : "Prepare a draft; execution is held pending provider and action qualification."}
                 </p>
               </div>
               <p className="text-xs text-slate-400">{isArabic ? "أمثلة لإدراج النص فقط" : "Examples fill the composer only"}</p>
@@ -305,7 +306,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
               onStop={onStop}
               isRunning={isRunning}
               approvalPending={historyLocked && !isRunning}
-              submissionBlocked={modeSave !== null}
+              submissionBlocked={dispatchHeld || modeSave !== null}
               mode={mode}
               isArabic={isArabic}
             />

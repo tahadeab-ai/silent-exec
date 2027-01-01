@@ -1,4 +1,4 @@
-//! Backend-only local stream; existing React composer does not invoke it.
+//! Fixed-loopback local Chat stream and explicit user-managed model discovery.
 use super::*;
 use std::{sync::atomic::{AtomicU64, Ordering}, time::{Duration, Instant as WallInstant}};
 use tauri::{ipc::Channel, Manager};
@@ -7,10 +7,12 @@ use tokio::{sync::watch, time::Instant};
 #[path = "chat_request_ticket.rs"] mod ticket;
 #[path = "chat_owned_transport.rs"] mod transport;
 use parser::StreamAccumulator;
+#[cfg(test)]
 pub(super) fn length_limit() -> &'static str { parser::LENGTH_LIMIT }
 use ticket::{Outcome, Receipt, Snapshot, StopResult, Ticket, TicketRegistry};
 use transport::{Failure, Route, TransferSlot};
 
+#[cfg(test)]
 pub(super) fn trusted_curl() -> Result<(PathBuf, Option<PathBuf>), String> {
     transport::system_curl().map_err(|_| "Could not resolve trusted system curl.".into())
 }
@@ -30,13 +32,63 @@ struct Reservation {
     cancel: watch::Sender<bool>,
 }
 #[derive(Default)]
+struct ChatModels {
+    selected: Option<String>,
+    discovered: Vec<String>,
+}
+#[derive(Default)]
 pub(super) struct StreamControl {
     registry: TicketRegistry,
     reservation: Mutex<Option<Reservation>>,
     slot: Mutex<TransferSlot>,
     epoch: AtomicU64,
+    models: Mutex<ChatModels>,
+    probe_ticket: Mutex<Option<Ticket>>,
 }
 impl StreamControl {
+    pub(super) fn with_initial_model(tag: Option<String>) -> Self {
+        // One-time migration hint, not an installed-model assertion and not
+        // coupled to subsequent Agent configuration. No network or writes.
+        let selected = tag.filter(|tag| validate_chat_tag(tag).is_ok());
+        Self { models: Mutex::new(ChatModels { selected, discovered: Vec::new() }), ..Self::default() }
+    }
+    fn selected(&self) -> Result<Option<String>, String> {
+        Ok(self.models.lock().map_err(|_| "Local Chat model state unavailable.")?.selected.clone())
+    }
+    pub(super) fn ensure_transport_idle(&self) -> Result<(), String> {
+        let slot = self.slot.try_lock().map_err(|_| "Local stream cleanup in progress.")?;
+        if slot.retained() { return Err("A local request still owns an unverified child. Refresh Models to inspect cleanup.".into()); }
+        Ok(())
+    }
+    fn verified_auxiliary_idle(&self) -> bool {
+        matches!(self.registry.current(), Ok(None)) &&
+            self.slot.try_lock().is_ok_and(|slot| !slot.retained())
+    }
+    fn explicit_probe_boundary(&self) -> Result<(), String> {
+        // Only explicit model refresh/test can reconcile its own auxiliary
+        // child. Never mark another user's active Chat ticket as settled.
+        let probe = *self.probe_ticket.lock().map_err(|_| "Local test state unavailable.")?;
+        if let Some(ticket) = probe {
+            if self.registry.current()? == Some(ticket) {
+                let mut slot = self.slot.try_lock().map_err(|_| "Local test cleanup in progress.")?;
+                if slot.retained() && !slot.observe_retained_exit() {
+                    return Err("Previous local test cleanup remains unverified.".into());
+                }
+                drop(slot);
+                self.settle_failed(ticket)?;
+                *self.probe_ticket.lock().map_err(|_| "Local test state unavailable.")? = None;
+                return Err("Previous local test cleanup was confirmed. Choose Refresh or Test again.".into());
+            }
+            *self.probe_ticket.lock().map_err(|_| "Local test state unavailable.")? = None;
+        }
+        self.ensure_idle()?;
+        let mut slot = self.slot.try_lock().map_err(|_| "Local discovery cleanup in progress.")?;
+        if slot.retained() {
+            if !slot.observe_retained_exit() { return Err("Previous local discovery cleanup remains unverified.".into()); }
+            return Err("Previous local discovery cleanup was confirmed. Choose Refresh again.".into());
+        }
+        Ok(())
+    }
     // Caller holds ChatStore.0, so admission and mutation are atomic.
     pub(super) fn ensure_idle(&self) -> Result<(), String> {
         let mut saved = self.reservation.lock().map_err(|_| "Local stream state unavailable.")?;
@@ -109,10 +161,9 @@ fn prepare(temp: &mut TemporaryChats, path: &Path, id: u64, model: &str,
             expected_history: Some(serde_json::to_vec(&history).map_err(|_| "Could not capture durable history.")?) })
     }
 }
-fn admission_model(selected: &str) -> Result<(), String> {
-    let model = silent_exec_pc::AppConfig::load_for_edit(&silent_exec_pc::AppConfig::default_config_path())?.ollama_model;
-    if model != selected || model.trim().is_empty() || model.len() > 256 {
-        return Err("The selected model changed. Review and confirm the model again.".into());
+fn validate_chat_tag(model: &str) -> Result<(), String> {
+    if model.trim().is_empty() || model.trim() != model || model.len() > 256 || model.chars().any(char::is_control) {
+        return Err("Select an exact local Chat model tag.".into());
     }
     let lower = model.to_ascii_lowercase();
     if lower.ends_with(":cloud") || lower.ends_with("-cloud") {
@@ -120,9 +171,91 @@ fn admission_model(selected: &str) -> Result<(), String> {
     }
     Ok(())
 }
+pub(super) fn admission_model(ctl: &StreamControl, selected: &str) -> Result<(), String> {
+    validate_chat_tag(selected)?;
+    if ctl.selected()?.as_deref() != Some(selected) {
+        return Err("The selected Chat model changed. Review and confirm the model again.".into());
+    }
+    Ok(())
+}
+fn discovered_tags(body: &Value) -> Result<Vec<String>, String> {
+    let items = body.get("models").and_then(Value::as_array).ok_or("Invalid installed model list.")?;
+    if items.len() > 512 { return Err("Too many installed models to review safely.".into()); }
+    let mut tags = Vec::new();
+    for item in items {
+        let Some(tag) = item.get("name").and_then(Value::as_str) else { continue; };
+        if validate_chat_tag(tag).is_ok() && validate_installed_model(body, tag).is_ok() {
+            tags.push(tag.to_owned());
+        }
+    }
+    tags.sort();
+    tags.dedup();
+    Ok(tags)
+}
+async fn discover_with_slot(slot: &mut TransferSlot, port: u16) -> Result<Vec<String>, String> {
+    let (_cancel, mut rx) = watch::channel(false);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut body = Vec::new();
+    let report = transport::transfer(slot, Route::Tags, port, None, deadline, &mut rx,
+        |bytes| { body.extend_from_slice(bytes); Ok(()) }).await;
+    if report.result.is_err() || !report.reaped || report.pid.is_none() || slot.retained() {
+        return Err("Local model discovery failed or cleanup is unverified. Check Ollama on this computer.".into());
+    }
+    check_deadline(deadline)?;
+    discovered_tags(&unique_json_object(&body)?)
+}
+#[tauri::command]
+pub async fn local_chat_model_selected(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    app.state::<ChatStore>().1.selected()
+}
+#[tauri::command]
+pub async fn local_chat_model_discover(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<ChatStore>();
+        let _guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+        let ctl = &store.1;
+        ctl.ensure_idle()?;
+        ctl.ensure_transport_idle()?;
+        let auxiliary = &store.2;
+        let fence = crate::AuxiliaryAgentFence::begin(app.state::<crate::AppState>().agent_task.clone())?;
+        let result = (|| {
+            ctl.models.lock().map_err(|_| "Local Chat model state unavailable.")?.discovered.clear();
+            auxiliary.explicit_probe_boundary()?;
+            let mut slot = auxiliary.slot.try_lock().map_err(|_| "Local discovery cleanup in progress.")?;
+            let tags = tauri::async_runtime::block_on(discover_with_slot(&mut slot, PORT))?;
+            drop(slot);
+            ctl.models.lock().map_err(|_| "Local Chat model state unavailable.")?.discovered = tags.clone();
+            Ok(tags)
+        })();
+        if auxiliary.verified_auxiliary_idle() { fence.finish_verified_idle()?; }
+        result
+    }).await.map_err(|_| "Local model discovery task failed.")?
+}
+#[tauri::command]
+pub async fn local_chat_model_select(app: tauri::AppHandle, model: String) -> Result<String, String> {
+    let store = app.state::<ChatStore>();
+    let _guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    let ctl = &store.1;
+    ctl.ensure_idle()?;
+    ctl.ensure_transport_idle()?;
+    store.2.ensure_idle()?;
+    store.2.ensure_transport_idle()?;
+    select_discovered(ctl, model)
+}
+fn select_discovered(ctl: &StreamControl, model: String) -> Result<String, String> {
+    validate_chat_tag(&model)?;
+    let mut state = ctl.models.lock().map_err(|_| "Local Chat model state unavailable.")?;
+    if !state.discovered.iter().any(|tag| tag == &model) {
+        return Err("Refresh the local Chat model list, then select a returned tag.".into());
+    }
+    state.selected = Some(model.clone());
+    Ok(model)
+}
+
 fn reserve(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl, id: u64,
     input: String, model: String, attachment: Option<AttachmentRef>) -> Result<Ticket, String> {
     ctl.ensure_idle()?;
+    ctl.ensure_transport_idle()?;
     let session_bytes = prepare(temp, path, id, &model, &input, attachment)?.session_bytes;
     let epoch = ctl.epoch.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
         .map_err(|_| "Local stream reservation versions exhausted.")? + 1;
@@ -142,8 +275,10 @@ pub async fn local_chat_stream_reserve(app: tauri::AppHandle, session_id: u64,
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<ChatStore>();
         let mut temp = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
-        let _cfg = crate::CONFIG_EDIT_LOCK.try_lock().map_err(|_| "Model settings are busy.")?;
-        admission_model(&selected_model)?;
+        store.2.ensure_idle()?;
+        store.2.ensure_transport_idle()?;
+        crate::AuxiliaryAgentFence::require_clear(&app.state::<crate::AppState>().agent_task)?;
+        admission_model(&store.1, &selected_model)?;
         reserve(&mut temp, &history_path(), &store.1, session_id, input, selected_model, attachment)
     }).await.map_err(|_| "Local stream reservation task failed.")?
 }
@@ -271,13 +406,9 @@ pub async fn local_chat_stream_start(app: tauri::AppHandle, ticket: Ticket, chan
         let mut temp = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
         let ctl = &store.1;
         let reserved = ctl.reservation(ticket)?;
-        // Same lock order as reserve; settings cannot change through commit.
-        let _cfg = match crate::CONFIG_EDIT_LOCK.try_lock() {
-            Ok(guard) => guard,
-            Err(_) => { if ctl.registry.current()? == Some(ticket) { let _ = ctl.settle_failed(ticket); }
-                return Err("Model settings are busy.".into()); }
-        };
-        if let Err(err) = admission_model(&reserved.model) {
+        // Chat selection is independent of Agent configuration; the
+        // ChatStore lock prevents model selection during this ticket.
+        if let Err(err) = admission_model(ctl, &reserved.model) {
             if ctl.registry.current()? == Some(ticket) { let _ = ctl.settle_failed(ticket); }
             return Err(err);
         }
@@ -288,9 +419,75 @@ pub async fn local_chat_stream_start(app: tauri::AppHandle, ticket: Ticket, chan
             // delivery ACK. Explicit Stop and authoritative receipt/reload
             // are the lifecycle contract; a closed renderer may not signal Err.
             channel.send(StreamDelta { ticket, sequence, text }).map_err(|_| Failure::Io)
-        }, || admission_model(&reserved.model))
+        }, || admission_model(ctl, &reserved.model))
     }).await.map_err(|_| "Local stream task failed; inspect request status before retrying.")?
 }
+// Explicit synthetic provider test uses the exact ordinary Chat reservation,
+// transport, parser, commit and receipt. Its private temporary session is
+// never inserted into visible history; only its unique process ID is spent.
+fn run_model_probe(temp: &mut TemporaryChats, path: &Path, chat: &StreamControl,
+    ctl: &StreamControl, model: String, port: u16) -> Result<Receipt, String> {
+    // Isolate auxiliary ticket/receipts from real Chat. A provider test
+    // must never overwrite a user receipt awaiting renderer reconciliation.
+    chat.ensure_idle()?;
+    chat.ensure_transport_idle()?;
+    ctl.explicit_probe_boundary()?;
+    admission_model(chat, &model)?;
+    let mut scratch = TemporaryChats { entries: Vec::new(), next_id: temp.next_id };
+    let session = scratch.create()?;
+    temp.next_id = scratch.next_id;
+    let mut probe = ctl.probe_ticket.lock().map_err(|_| "Local test state unavailable.")?;
+    let ticket = reserve(&mut scratch, path, ctl, session.id,
+        "Reply briefly to this synthetic connectivity test.".into(), model.clone(), None)?;
+    *probe = Some(ticket);
+    drop(probe);
+    let result = run(&mut scratch, path, ctl, ticket, port, |_| Ok(()), || admission_model(chat, &model));
+    if ctl.registry.current()? != Some(ticket) {
+        *ctl.probe_ticket.lock().map_err(|_| "Local test state unavailable.")? = None;
+    }
+    // A retained child keeps the exact test ticket blocked. An explicit
+    // refresh/test can observe its exit and settle; never auto-retry.
+    let response = result.map_err(|_| "Local Chat test failed or cleanup is pending. No user history was changed.")?;
+    if response.receipt.ticket != ticket || response.receipt.outcome != Outcome::Committed ||
+        response.session.id != session.id || response.session.messages.len() != 2 {
+        return Err("Local Chat test receipt did not establish a complete text exchange.".into());
+    }
+    Ok(response.receipt)
+}
+fn validate_probe_request(ctl: &StreamControl, expected_model: &str, request_id: u64) -> Result<(), String> {
+    if request_id == 0 || request_id > (1u64 << 53) - 1 { return Err("Invalid local test request identifier.".into()); }
+    admission_model(ctl, expected_model)
+}
+#[tauri::command]
+pub async fn local_chat_model_test(app: tauri::AppHandle, expected_model: String,
+    request_id: u64) -> Result<crate::BackendTestResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<ChatStore>();
+        let mut temp = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+        let ctl = &store.1;
+        // Bind this request to the explicitly selected renderer tag under
+        // the same store admission lock, before creating a probe or child.
+        validate_probe_request(ctl, &expected_model, request_id)?;
+        let model = expected_model;
+        let started = WallInstant::now();
+        ctl.ensure_idle()?;
+        ctl.ensure_transport_idle()?;
+        let fence = crate::AuxiliaryAgentFence::begin(app.state::<crate::AppState>().agent_task.clone())?;
+        let result = run_model_probe(&mut temp, &history_path(), ctl, &store.2, model.clone(), PORT);
+        if store.2.verified_auxiliary_idle() { fence.finish_verified_idle()?; }
+        Ok(crate::BackendTestResult {
+            model,
+            request_id,
+            success: result.is_ok(),
+            latency_ms: started.elapsed().as_millis() as u64,
+            message: match result {
+                Ok(_) => "Fixed-loopback Chat returned a complete text exchange. No user history was changed. This does not prove offline inference or Agent readiness.".into(),
+                Err(error) => error,
+            },
+        })
+    }).await.map_err(|_| "Local Chat test task failed.")?
+}
+
 fn cancel_request(ctl: &StreamControl, ticket: Ticket) -> Result<StopResult, String> {
     let stopped = ctl.registry.cancel(ticket)?;
     if matches!(stopped, StopResult::Accepted | StopResult::AlreadyRequested) {
@@ -433,6 +630,145 @@ mod tests {
         let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         l.set_nonblocking(true).unwrap();
         let port = l.local_addr().unwrap().port(); (l, port)
+    }
+
+    #[test]
+    fn explicit_chat_model_selection_is_independent_and_filters_unverified_tags() {
+        let ctl = StreamControl::with_initial_model(Some("legacy-agent:2b".into()));
+        assert!(admission_model(&ctl, "legacy-agent:2b").is_ok());
+        let body = json!({"models":[
+            {"name":MODEL,"model":MODEL,"size":1,"digest":"a".repeat(64)},
+            {"name":"bad:cloud","size":1,"digest":"a".repeat(64)},
+            {"name":"remote","size":1,"digest":"a".repeat(64),"remote_host":"https://example.invalid"},
+            {"name":"dup","size":1,"digest":"a".repeat(64)},
+            {"name":"dup","size":1,"digest":"a".repeat(64)},
+            {"name":"duplicate-conflict","size":1,"digest":"a".repeat(64)},
+            {"name":"duplicate-conflict","model":"other","size":1,"digest":"a".repeat(64)},
+            {"name":"malformed-model","model":null,"size":1,"digest":"a".repeat(64)},
+            {"name":"missing-digest","size":1}
+        ]});
+        let tags = discovered_tags(&body).unwrap();
+        assert_eq!(tags, vec![MODEL.to_owned()]);
+        assert!(select_discovered(&ctl, MODEL.into()).is_err());
+        ctl.models.lock().unwrap().discovered = tags;
+        assert_eq!(select_discovered(&ctl, MODEL.into()).unwrap(), MODEL);
+        assert!(admission_model(&ctl, "legacy-agent:2b").is_err());
+        assert!(admission_model(&ctl, MODEL).is_ok());
+        assert!(select_discovered(&ctl, "remote".into()).is_err());
+        assert!(discovered_tags(&json!({"models":vec![json!({});513]})).is_err());
+    }
+
+    #[test]
+    fn explicit_model_test_request_must_match_selection_before_dispatch() {
+        let ctl = StreamControl::with_initial_model(Some(MODEL.into()));
+        assert!(validate_probe_request(&ctl, MODEL, 1).is_ok());
+        assert!(validate_probe_request(&ctl, "stale:tag", 2).is_err());
+        assert!(validate_probe_request(&ctl, MODEL, 0).is_err());
+        assert!(validate_probe_request(&ctl, MODEL, 1u64 << 53).is_err());
+        assert!(validate_probe_request(&StreamControl::default(), MODEL, 1).is_err());
+        assert!(ctl.registry.current().unwrap().is_none());
+        assert!(!ctl.slot.lock().unwrap().retained());
+    }
+
+    #[test]
+    fn explicit_model_discovery_uses_owned_bounded_loopback_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let worker = thread::spawn(move || serve_tags(&listener));
+        let mut slot = TransferSlot::default();
+        let result = tauri::async_runtime::block_on(discover_with_slot(&mut slot, port)).unwrap();
+        assert_eq!(result, vec![MODEL.to_owned()]);
+        assert!(!slot.retained());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn explicit_model_test_uses_chat_stream_receipt_without_user_history() {
+        let fixture = FixtureDir::new();
+        let path = fixture.path();
+        let mut history = History::default();
+        create_session(&mut history).unwrap();
+        save(&path, &history).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut temporary = TemporaryChats::default();
+        let existing = temporary.create().unwrap();
+        let ctl = StreamControl::with_initial_model(Some(MODEL.into()));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let worker = thread::spawn(move || {
+            serve_tags(&listener);
+            serve_show(&listener);
+            let (chat, body) = accept(&listener, "/api/chat");
+            assert_eq!(body["model"], MODEL);
+            assert_eq!(body["stream"], true);
+            assert!(body.to_string().contains("synthetic connectivity test"));
+            let mut frames = frame("Ready", false);
+            frames.extend(frame("", true));
+            raw_reply(chat, "200 OK", &frames);
+        });
+        let probe = StreamControl::default();
+        let prior = ctl.registry.reserve(existing.id, Snapshot {session_version:1,evidence_version:1,model_version:1}).unwrap();
+        let prior_receipt = ctl.registry.settle_failure(prior).unwrap();
+        let receipt = run_model_probe(&mut temporary, &path, &ctl, &probe, MODEL.into(), port).unwrap();
+        assert_eq!(ctl.registry.last_receipt(prior).unwrap(), Some(prior_receipt));
+        assert_eq!(receipt.outcome, Outcome::Committed);
+        assert_ne!(receipt.ticket.session_id, existing.id);
+        assert_eq!(probe.registry.last_receipt(receipt.ticket).unwrap(), Some(receipt));
+        assert!(probe.probe_ticket.lock().unwrap().is_none());
+        assert!(!probe.slot.lock().unwrap().retained());
+        assert_eq!(temporary.entries.len(), 1);
+        assert!(temporary.entries[0].session.messages.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn auxiliary_boundary_reconciles_only_its_explicit_probe_ticket() {
+        let ctl = StreamControl::default();
+        let ticket = ctl.registry.reserve(TEMP_ID_BASE, Snapshot {
+            session_version:1,evidence_version:1,model_version:1 }).unwrap();
+        assert!(ctl.explicit_probe_boundary().is_err());
+        assert_eq!(ctl.registry.current().unwrap(), Some(ticket));
+        assert!(ctl.registry.last_receipt(ticket).unwrap().is_none());
+        *ctl.probe_ticket.lock().unwrap() = Some(ticket);
+        assert!(ctl.explicit_probe_boundary().is_err()); // explicit acknowledgement, not automatic retry
+        assert_eq!(ctl.registry.current().unwrap(), None);
+        assert_eq!(ctl.registry.last_receipt(ticket).unwrap(), Some(Receipt { ticket, outcome: Outcome::Failed }));
+        assert!(ctl.explicit_probe_boundary().is_ok());
+    }
+
+    #[test]
+    fn explicit_model_test_rejects_remote_metadata_with_failed_receipt() {
+        let fixture = FixtureDir::new();
+        let path = fixture.path();
+        let mut history = History::default();
+        create_session(&mut history).unwrap();
+        save(&path, &history).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut temporary = TemporaryChats::default();
+        let existing = temporary.create().unwrap();
+        let ctl = StreamControl::with_initial_model(Some(MODEL.into()));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let worker = thread::spawn(move || {
+            let (tags, body) = accept(&listener, "/api/tags");
+            assert_eq!(body, Value::Null);
+            reply(tags, json!({"models":[{"name":MODEL,"size":1,"digest":"a".repeat(64),
+                "remote_host":"https://example.invalid"}]}));
+        });
+        let ticket = Ticket { session_id: existing.id + 1, request_id: 1 };
+        let probe = StreamControl::default();
+        assert!(run_model_probe(&mut temporary, &path, &ctl, &probe, MODEL.into(), port).is_err());
+        assert_eq!(probe.registry.last_receipt(ticket).unwrap(), Some(Receipt { ticket, outcome: Outcome::Failed }));
+        assert!(probe.probe_ticket.lock().unwrap().is_none());
+        assert!(!probe.slot.lock().unwrap().retained());
+        assert_eq!(temporary.entries.len(), 1);
+        assert!(temporary.entries[0].session.messages.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        worker.join().unwrap();
     }
 
     #[test]
