@@ -1,17 +1,17 @@
-name: Desktop read-only workspace stage-four native review synthetic transport
+name: Desktop read-only workspace stage-four remaining review and loopback
 on:
   push:
-    branches: ['qual/desktop-readonly-workspace-stage4-aff3238d-v1']
+    branches: ['qual/desktop-readonly-workspace-stage4-54e050a0-v2']
     paths: ['.github/workflows/desktop-readonly-workspace-stage4-qualification.yml']
 permissions:
   contents: read
 jobs:
   qualify:
-    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-readonly-workspace-stage4-aff3238d-v1' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-readonly-workspace-stage4-54e050a0-v2' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
     runs-on: windows-2022
     timeout-minutes: 55
     concurrency:
-      group: silentexec-desktop-readonly-stage4-aff3238d-v1
+      group: silentexec-desktop-readonly-stage4-54e050a0-v2
       cancel-in-progress: false
     env:
       CARGO_BUILD_JOBS: '2'
@@ -43,9 +43,9 @@ jobs:
               info=path.lstat()
               return (stat.S_ISREG(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
                       and all(plain_dir(parent) for parent in path.parents) and path.resolve(strict=True)==path)
-          base="aff3238db6c6de64a8d8c3c4955cfe138ed8e0ef"
+          base="54e050a0513ed954def0b9d873faa4fef46cd888"
           workflow=".github/workflows/desktop-readonly-workspace-stage4-qualification.yml"
-          ref="refs/heads/qual/desktop-readonly-workspace-stage4-aff3238d-v1"
+          ref="refs/heads/qual/desktop-readonly-workspace-stage4-54e050a0-v2"
           head=git("rev-parse","HEAD")
           assert head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n1","HEAD")==f"{head} {base}"
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -55,12 +55,12 @@ jobs:
           assert os.environ["GITHUB_REF"]==ref and os.environ["GITHUB_WORKFLOW_SHA"]==head
           assert os.environ["GITHUB_WORKFLOW_REF"]==f"tahadeab-ai/silent-exec/{workflow}@{ref}"
           assert os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1"
-          files=json.loads("{\"desktop-app/src-tauri/src/agent_readonly_workspace_review.rs\":[\"M\",\"24966e2426b976c1d837c921d06caa87e94761d8\",\"138c107a186adf48ed747c0b5beb3653e30585ef\"],\"desktop-app/src-tauri/src/agent_readonly_workspace_native.rs\":[\"M\",\"856764874062f2036b48c4156709c8c9a97ad898\",\"5d9e637a8813a7c1283d4e4455ecc9ce1d6b6656\"],\"desktop-app/src-tauri/src/agent_readonly_workspace_loopback.rs\":[\"M\",\"a6b53cea3dffcd7577d7625e627efaa149216644\",\"14b71f36a9453939082011131849e9a34184cff3\"]}")
-          pins={".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/desktop-ci.yml":"010fd42692fa1539f9c97290a6d9d44d22bb8ff4",".github/workflows/desktop-readonly-workspace-qualification.yml":"c7ea31ca97fcfc0bca9a3e2e57ee470d300c6d12",".github/workflows/desktop-readonly-workspace-stage1-qualification.yml":"e368a1204b6ba868e7570f7e5baf3fb0a1180f6b",".github/workflows/desktop-readonly-workspace-stage2-qualification.yml":"1a41e610d5e83e1258b9da7654d20c5731e1364a","core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-core/Cargo.toml":"a6ffc455c469823aeba419eb793fa09a7605179d","core-rust/crates/silent-exec-core/src/lib.rs":"7788b1327b9820176129a7b5c95a296c48abd693","core-rust/crates/silent-exec-core/tests/agent_readonly_workspace_contract.rs":"be4f3018865e2532e9fac1d310325cc1ccf29dd2","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/build.rs":"261851f6b60e0ae6f244b5469289870facc8c997","desktop-app/src-tauri/src/chat_owned_transport.rs":"a84117c4d3bee91aa7150d6419a54dc6cb46c07d","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/main.rs":"95fd69a96ba910284911b8d130c4b9ee56ff3031","desktop-app/src-tauri/tauri.conf.json":"59473b506418a7a7d62fd710178a99d9e8bbc9db","desktop-app/ui/package-lock.json":"c7c63e347bde1938254570a1752163cd0460c8e2","desktop-app/ui/package.json":"0800ffc4ca7409a7110474703bffc93200aee668","desktop-app/src-tauri/src/local_chat_attachment.rs":"22373a82624dc3ae3271b38a8260149d8f02e3d9","desktop-app/src-tauri/src/agent_readonly_workspace.rs":"a0c4168ea8a3e4f2d73e6ee73da566ef83164efc","desktop-app/src-tauri/src/agent_readonly_workspace_session.rs":"8131094676f28276cbfefe6891df71c2da989ac2","desktop-app/src-tauri/src/local_chat_live.rs":"d5a953a3975c61c112a48aadb5a936944b7dd682",".github/workflows/desktop-readonly-workspace-stage3-qualification.yml":"7dfaf7a15740db831e8076ef6b9742f7815c32bc","desktop-app/src-tauri/src/chat_stream_parser.rs":"1cec3c8caec88dbad420589f47edf6dd9af405d0","desktop-app/src-tauri/src/chat_request_ticket.rs":"d77c29f66352625a37a88c08063a9d81f888014d"}
-          assert len(files)==3 and len(pins)==26
-          expected=sorted([f"{v[0]}\t{p}" for p,v in files.items()]+[f"A\t{workflow}"])
+          files={}
+          pins={".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/desktop-ci.yml":"010fd42692fa1539f9c97290a6d9d44d22bb8ff4",".github/workflows/desktop-readonly-workspace-qualification.yml":"c7ea31ca97fcfc0bca9a3e2e57ee470d300c6d12",".github/workflows/desktop-readonly-workspace-stage1-qualification.yml":"e368a1204b6ba868e7570f7e5baf3fb0a1180f6b",".github/workflows/desktop-readonly-workspace-stage2-qualification.yml":"1a41e610d5e83e1258b9da7654d20c5731e1364a","core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-core/Cargo.toml":"a6ffc455c469823aeba419eb793fa09a7605179d","core-rust/crates/silent-exec-core/src/lib.rs":"7788b1327b9820176129a7b5c95a296c48abd693","core-rust/crates/silent-exec-core/tests/agent_readonly_workspace_contract.rs":"be4f3018865e2532e9fac1d310325cc1ccf29dd2","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/build.rs":"261851f6b60e0ae6f244b5469289870facc8c997","desktop-app/src-tauri/src/chat_owned_transport.rs":"a84117c4d3bee91aa7150d6419a54dc6cb46c07d","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/main.rs":"95fd69a96ba910284911b8d130c4b9ee56ff3031","desktop-app/src-tauri/tauri.conf.json":"59473b506418a7a7d62fd710178a99d9e8bbc9db","desktop-app/ui/package-lock.json":"c7c63e347bde1938254570a1752163cd0460c8e2","desktop-app/ui/package.json":"0800ffc4ca7409a7110474703bffc93200aee668","desktop-app/src-tauri/src/local_chat_attachment.rs":"22373a82624dc3ae3271b38a8260149d8f02e3d9","desktop-app/src-tauri/src/agent_readonly_workspace.rs":"a0c4168ea8a3e4f2d73e6ee73da566ef83164efc","desktop-app/src-tauri/src/agent_readonly_workspace_session.rs":"8131094676f28276cbfefe6891df71c2da989ac2","desktop-app/src-tauri/src/local_chat_live.rs":"d5a953a3975c61c112a48aadb5a936944b7dd682",".github/workflows/desktop-readonly-workspace-stage3-qualification.yml":"7dfaf7a15740db831e8076ef6b9742f7815c32bc","desktop-app/src-tauri/src/chat_stream_parser.rs":"1cec3c8caec88dbad420589f47edf6dd9af405d0","desktop-app/src-tauri/src/chat_request_ticket.rs":"d77c29f66352625a37a88c08063a9d81f888014d","desktop-app/src-tauri/src/agent_readonly_workspace_review.rs":"138c107a186adf48ed747c0b5beb3653e30585ef","desktop-app/src-tauri/src/agent_readonly_workspace_native.rs":"5d9e637a8813a7c1283d4e4455ecc9ce1d6b6656","desktop-app/src-tauri/src/agent_readonly_workspace_loopback.rs":"14b71f36a9453939082011131849e9a34184cff3"}
+          assert not files and len(pins)==29
+          expected=sorted([f"{v[0]}\t{p}" for p,v in files.items()]+[f"M\t{workflow}"])
           assert sorted(git("diff","--name-status","--no-renames",base,"HEAD").splitlines())==expected
-          assert not git("ls-tree",base,"--",workflow)
+          assert git("rev-parse",base+":"+workflow)=="cb7aa5431cc7ee309c44bc5eb58d078ad0bf13f6"
           for path,(status,before,after) in files.items():
               if status=="A":
                   assert before is None and not git("ls-tree",base,"--",path)
@@ -104,7 +104,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'silentexec-stage4-target'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'silentexec-stage4-remaining-target'
           $env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
           Remove-Item Env:__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT -ErrorAction SilentlyContinue
           if (Test-Path -LiteralPath $env:CARGO_TARGET_DIR) { exit 1 }
@@ -114,7 +114,7 @@ jobs:
           from pathlib import Path
           temp=Path(os.environ["RUNNER_TEMP"])
           root=Path(os.environ["CARGO_TARGET_DIR"])
-          assert temp.is_absolute() and root==temp/"silentexec-stage4-target"
+          assert temp.is_absolute() and root==temp/"silentexec-stage4-remaining-target"
           for directory in (root,*root.parents):
               info=directory.lstat()
               assert stat.S_ISDIR(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
@@ -123,7 +123,7 @@ jobs:
           print("SILENTEXEC_WORKSPACE_STAGE4_OWNED_TARGET_ROOT_PASS")
           '@ | python -B -I -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $ordinary = Join-Path $env:RUNNER_TEMP 'silentexec-stage4-ordinary.jsonl'
+          $ordinary = Join-Path $env:RUNNER_TEMP 'silentexec-stage4-remaining-ordinary.jsonl'
           if (Test-Path -LiteralPath $ordinary) { exit 1 }
           cargo +1.101.0-x86_64-pc-windows-msvc check --locked --target x86_64-pc-windows-msvc --target-dir $env:CARGO_TARGET_DIR --manifest-path desktop-app/src-tauri/Cargo.toml --bin silent-exec-desktop --message-format=json | Set-Content -LiteralPath $ordinary -Encoding utf8NoBOM
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -136,9 +136,9 @@ jobs:
           temp=Path(os.environ["RUNNER_TEMP"])
           report=Path(sys.argv[1])
           root=Path(os.environ["CARGO_TARGET_DIR"])
-          assert temp.is_absolute() and root==temp/"silentexec-stage4-target"
+          assert temp.is_absolute() and root==temp/"silentexec-stage4-remaining-target"
           assert all(plain_dir(directory) for directory in (root,*root.parents)) and root.resolve(strict=True)==root
-          assert report==temp/"silentexec-stage4-ordinary.jsonl" and all(plain_dir(parent) for parent in report.parents)
+          assert report==temp/"silentexec-stage4-remaining-ordinary.jsonl" and all(plain_dir(parent) for parent in report.parents)
           info=report.lstat()
           assert stat.S_ISREG(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT) and report.resolve(strict=True)==report
           assert 0<info.st_size<=33554432
@@ -152,7 +152,7 @@ jobs:
           print("SILENTEXEC_WORKSPACE_STAGE4_ORDINARY_CHECK_PASS")
           '@ | python -B -I - $ordinary
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $report = Join-Path $env:RUNNER_TEMP 'silentexec-stage4-build.jsonl'
+          $report = Join-Path $env:RUNNER_TEMP 'silentexec-stage4-remaining-build.jsonl'
           if (Test-Path -LiteralPath $report) { exit 1 }
           cargo +1.101.0-x86_64-pc-windows-msvc test --locked --target x86_64-pc-windows-msvc --target-dir $env:CARGO_TARGET_DIR --manifest-path desktop-app/src-tauri/Cargo.toml --bin silent-exec-desktop --no-run --message-format=json | Set-Content -LiteralPath $report -Encoding utf8NoBOM
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -169,7 +169,7 @@ jobs:
               return info
           temp=Path(os.environ["RUNNER_TEMP"])
           report=Path(sys.argv[1])
-          assert temp.is_absolute() and report==temp/"silentexec-stage4-build.jsonl"
+          assert temp.is_absolute() and report==temp/"silentexec-stage4-remaining-build.jsonl"
           info=plain_file(report)
           assert 0<info.st_size<=33554432
           with report.open("rb") as f: raw=f.read(33554433)
@@ -179,7 +179,7 @@ jobs:
           terminal=[r for r in records if r.get("reason")=="build-finished"]
           assert len(matches)==1 and len(terminal)==1 and records[-1]==terminal[0] and terminal[0].get("success") is True
           root=Path(os.environ["CARGO_TARGET_DIR"])
-          assert root==temp/"silentexec-stage4-target" and root.is_absolute()
+          assert root==temp/"silentexec-stage4-remaining-target" and root.is_absolute()
           assert all(plain_dir(directory) for directory in (root,*root.parents)) and root.resolve(strict=True)==root
           executable=Path(matches[0]["executable"])
           assert executable.is_absolute() and executable.resolve(strict=True)==executable
@@ -197,13 +197,13 @@ jobs:
           receipt={"path":str(executable),"relative":list(parts),"bytes":info.st_size,"sha256":digest}
           raw=json.dumps(receipt,separators=(",",":")).encode("utf-8")
           assert 0<len(raw)<=4096
-          receipt_path=temp/"silentexec-stage4-image.json"
+          receipt_path=temp/"silentexec-stage4-remaining-image.json"
           with receipt_path.open("xb") as f: f.write(raw)
           assert plain_file(receipt_path).st_size==len(raw)
           print("SILENTEXEC_WORKSPACE_STAGE4_TEST_IMAGE_PASS")
           '@ | python -B -I - $report
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run exact 28 prior and six Stage4 native owner and synthetic loopback tests
+      - name: Run only four unexecuted Stage4 review and synthetic loopback tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -211,8 +211,8 @@ jobs:
           import hashlib,json,os,re,stat,subprocess,threading,time
           from pathlib import Path
           temp=Path(os.environ["RUNNER_TEMP"])
-          root=temp/"silentexec-stage4-target"
-          receipt_path=temp/"silentexec-stage4-image.json"
+          root=temp/"silentexec-stage4-remaining-target"
+          receipt_path=temp/"silentexec-stage4-remaining-image.json"
           def plain_dir(path):
               info=path.lstat()
               return stat.S_ISDIR(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
@@ -303,26 +303,50 @@ jobs:
               raw=bytes(out)
               assert raw.endswith(b"\n") and b"\r" not in raw.replace(b"\r\n",b"\n")
               return [line for line in raw.replace(b"\r\n",b"\n").decode("utf-8","strict").split("\n") if line]
-          def exact_suite(prefix,wanted,category,seconds):
+          # Rust 1.101.0 pretty formatter at 4fe83d837 uses singular "test"
+          # only for count 1, both discovery and run-start. The prior actual
+          # 164-byte singleton list matched that exact first boundary.
+          def validate_listing(listing,wanted):
               n=len(wanted)
-              listing=invoke(prefix,["--list","--color","never"],category+"_LIST",30)
-              assert len(listing)==n+1 and listing[-1]==f"{n} tests, 0 benchmarks"
+              noun="test" if n==1 else "tests"
+              assert len(listing)==n+1 and listing[-1]==f"{n} {noun}, 0 benchmarks"
               assert all(row.endswith(": test") for row in listing[:-1])
               assert {row[:-6] for row in listing[:-1]}==wanted
-              rows=invoke(prefix,["--test-threads=1","--format","pretty","--color","never"],category+"_RUN",seconds)
-              assert len(rows)==n+2 and rows[0]==f"running {n} tests"
+          def validate_run(rows,wanted):
+              n=len(wanted)
+              noun="test" if n==1 else "tests"
+              assert len(rows)==n+2 and rows[0]==f"running {n} {noun}"
               assert all(row.startswith("test ") and row.endswith(" ... ok") for row in rows[1:-1])
               assert {row[5:-7] for row in rows[1:-1]}==wanted
               assert re.fullmatch(r"test result: ok\. "+str(n)+r" passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+\.[0-9]+s",rows[-1])
+          def grammar_selfcheck():
+              cases=0
+              for n in (1,3):
+                  names={f"fixture_{i}" for i in range(n)}
+                  noun="test" if n==1 else "tests"
+                  wrong="tests" if n==1 else "test"
+                  listed=[f"{name}: test" for name in sorted(names)]+[f"{n} {noun}, 0 benchmarks"]
+                  ran=[f"running {n} {noun}"]+[f"test {name} ... ok" for name in sorted(names)]+[f"test result: ok. {n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"]
+                  validate_listing(listed,names); cases+=1
+                  validate_run(ran,names); cases+=1
+                  for check,rows in ((validate_listing,listed[:-1]+[f"{n} {wrong}, 0 benchmarks"]),(validate_run,[f"running {n} {wrong}"]+ran[1:])):
+                      try: check(rows,names)
+                      except AssertionError: cases+=1
+                      else: raise AssertionError("Incorrect libtest grammar accepted")
+              assert cases==8
+              print("SILENTEXEC_WORKSPACE_STAGE4_PINNED_LIBTEST_GRAMMAR_PASS cases=8",flush=True)
+          def exact_suite(prefix,wanted,category,seconds):
+              listing=invoke(prefix,["--list","--color","never"],category+"_LIST",30)
+              validate_listing(listing,wanted)
+              rows=invoke(prefix,["--test-threads=1","--format","pretty","--color","never"],category+"_RUN",seconds)
+              validate_run(rows,wanted)
               for name in sorted(wanted): print("SILENTEXEC_WORKSPACE_STAGE4_EXACT_CASE_PASS "+name.rsplit("::",1)[-1],flush=True)
               print("SILENTEXEC_WORKSPACE_STAGE4_"+category+"_PASS",flush=True)
-          exact_suite("local_chat_attachment::agent_readonly_workspace::tests::",set(["local_chat_attachment::agent_readonly_workspace::tests::swapped_inventory_ar_en_selects_actual_file_by_id","local_chat_attachment::agent_readonly_workspace::tests::distinct_conflicting_files_preserve_exact_crlf_and_citations","local_chat_attachment::agent_readonly_workspace::tests::forged_stale_cross_file_or_unread_citations_never_complete","local_chat_attachment::agent_readonly_workspace::tests::injected_selected_bytes_cannot_grant_shell_write_network_or_path_tools","local_chat_attachment::agent_readonly_workspace::tests::strict_typed_json_rejects_duplicates_extra_fields_coercion_and_multiple_decisions","local_chat_attachment::agent_readonly_workspace::tests::snapshot_rejects_sensitive_paths_invalid_utf8_and_duplicate_names_before_consent","local_chat_attachment::agent_readonly_workspace::tests::consent_is_exact_single_use_no_competing_or_stale_run","local_chat_attachment::agent_readonly_workspace::tests::internal_forged_unapproved_consent_never_calls_backend","local_chat_attachment::agent_readonly_workspace::tests::cancel_or_deadline_before_or_after_decision_never_advances","local_chat_attachment::agent_readonly_workspace::tests::range_bounds_and_order_reject_zero_unknown_reversed_and_read_before_list","local_chat_attachment::agent_readonly_workspace::tests::utf8_lines_preserve_exact_bytes_and_oversized_line_is_not_truncated","local_chat_attachment::agent_readonly_workspace::tests::repeated_reads_hit_aggregate_byte_and_tool_limits_without_more_calls","local_chat_attachment::agent_readonly_workspace::tests::no_read_or_missing_citations_is_not_a_completed_analysis"]),"THIRTEEN_STAGE0",30)
-          exact_suite("local_chat_attachment::agent_readonly_workspace::session::tests::",set(["local_chat_attachment::agent_readonly_workspace::session::tests::delayed_nonzero_review_approval_and_run_share_original_absolute_clock","local_chat_attachment::agent_readonly_workspace::session::tests::expiry_and_clock_rollback_refuse_approval_or_dispatch_without_new_deadline","local_chat_attachment::agent_readonly_workspace::session::tests::changed_goal_tag_metadata_cross_owner_and_same_size_replacement_reject_old_review","local_chat_attachment::agent_readonly_workspace::session::tests::replacement_invalidates_approved_selection_even_when_new_draft_is_invalid","local_chat_attachment::agent_readonly_workspace::session::tests::duplicate_consent_decline_cancel_and_old_stop_are_exact_and_terminal","local_chat_attachment::agent_readonly_workspace::session::tests::exact_stop_during_decision_or_at_terminal_cleanup_suppresses_evidence","local_chat_attachment::agent_readonly_workspace::session::tests::absolute_deadline_at_terminal_cleanup_prevents_false_evidence_receipt","local_chat_attachment::agent_readonly_workspace::session::tests::retained_owner_blocks_competing_sessions_until_exact_simulated_exit_observation","local_chat_attachment::agent_readonly_workspace::session::tests::dropping_retained_session_does_not_manufacture_shared_idle","local_chat_attachment::agent_readonly_workspace::session::tests::dropped_approved_owner_retires_stop_without_claiming_another_session"]),"TEN_STAGE2",30)
-          exact_suite("local_chat::live::workspace_native::tests::",set(["local_chat::live::workspace_native::tests::real_monotonic_review_keeps_one_absolute_deadline_and_no_dispatch_receipt","local_chat::live::workspace_native::tests::actual_reserved_chat_and_busy_agent_deny_without_consuming_approval","local_chat::live::workspace_native::tests::exact_workspace_fence_denies_other_owner_agent_and_probe_until_verified_unstarted_retirement","local_chat::live::workspace_native::tests::unavailable_actual_slot_cannot_drop_exact_fence_or_publish_terminal_receipt","local_chat::live::workspace_native::tests::foreign_store_cannot_retire_exact_owner_while_original_mutation_lock_is_held","local_chat::live::workspace_native::tests::stage4_simulated_uncertain_without_exact_child_keeps_fence_and_no_receipt","local_chat::live::workspace_native::tests::stage4_foreign_executed_forged_echo_cannot_clear_original_fence"]),"SEVEN_NATIVE_OWNER",30)
+          grammar_selfcheck()
           exact_suite("local_chat_attachment::agent_readonly_workspace::review::stage4_tests::",set(["local_chat_attachment::agent_readonly_workspace::review::stage4_tests::stage4_dropped_review_cancels_detached_execution_before_dispatch"]),"ONE_REVIEW_DROP",30)
           exact_suite("local_chat::live::tests::readonly_workspace_loopback::stage4_",set(["local_chat::live::tests::readonly_workspace_loopback::stage4_native_review_exact_consent_and_validated_loopback_citation","local_chat::live::tests::readonly_workspace_loopback::stage4_native_review_stop_stalled_metadata_keeps_exact_owner_until_reaped","local_chat::live::tests::readonly_workspace_loopback::stage4_native_review_stop_before_transport_and_forged_citation_fail"]),"THREE_ACTUAL_LOOPBACK",360)
           assert qualified()
-          print("SILENTEXEC_WORKSPACE_STAGE4_TERMINAL_PASS",flush=True)
+          print("SILENTEXEC_WORKSPACE_STAGE4_REMAINING_TERMINAL_PASS",flush=True)
           '@ | python -B -I -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify tracked source and locks unchanged
