@@ -106,6 +106,8 @@ import com.silentexec.android.exec.StrictCaptureOrigin
 import com.silentexec.android.exec.StrictCaptureSession
 import com.silentexec.android.exec.StrictCaptureLifecycleDiagnostic
 import com.silentexec.android.exec.StrictCaptureClearDiagnostic
+import com.silentexec.android.exec.StrictCaptureIntentDiagnostic
+import com.silentexec.android.exec.StrictCaptureLauncherReturn
 import com.silentexec.android.exec.AgentAdmissionDiagnostics
 import com.silentexec.android.exec.WhatsAppSearchPlanner
 import com.silentexec.android.exec.YouTubeSearchHarness
@@ -955,7 +957,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
-        clearStrictCapture()
+        // The singleTask launcher can deliver a plain new intent when the
+        // user returns from the selected app. Preserve only the existing
+        // Away scope for the unchanged onResume return/expiry checks. Any
+        // payload, unknown route or other page still revokes synchronously.
+        val plainReturn = runCatching {
+            StrictCaptureLauncherReturn.preservesAway(
+                away = capturePage == StrictCapturePage.Away &&
+                    captureSession != null && capturePermit != null,
+                action = intent.action,
+                categories = intent.categories,
+                exactHost = intent.component?.let {
+                    it.packageName == packageName && it.className == MainActivity::class.java.name
+                } == true,
+                noPayload = intent.data == null && intent.type == null &&
+                    intent.clipData == null && intent.selector == null &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || intent.identifier == null) &&
+                    intent.extras?.isEmpty != false
+            )
+        }.getOrDefault(false)
+        if (plainReturn) {
+            // onNewIntent precedes onResume on a singleTask launcher return.
+            // Freeze the existing permit now, before any other lifecycle
+            // processing; returnStrictCapture accepts only both already
+            // recorded frames and uses its existing nonforeground checks.
+            val returningSession = captureSession
+            returnStrictCapture()
+            returningSession?.noteIntent(StrictCaptureIntentDiagnostic.PLAIN_LAUNCHER_RETURN)
+        } else {
+            captureSession?.noteIntent(StrictCaptureIntentDiagnostic.OTHER_INTENT_REVOKED)
+            clearStrictCapture()
+        }
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         super.onNewIntent(intent)

@@ -405,4 +405,75 @@ class StrictForegroundCaptureTest {
             assertNull(permit.returned())
         }
     }
+
+    @Test fun plainLauncherReturnOnlyPreservesExactPayloadFreeAwayScope() {
+        val main = "android.intent.action.MAIN"
+        val launcher = setOf("android.intent.category.LAUNCHER")
+        fun preserves(away: Boolean = true, action: String? = main,
+                      categories: Set<String>? = launcher, exact: Boolean = true, empty: Boolean = true) =
+            StrictCaptureLauncherReturn.preservesAway(away, action, categories, exact, empty)
+        assertTrue(preserves())
+        assertFalse(preserves(away = false))
+        assertFalse(preserves(action = null))
+        assertFalse(preserves(action = "android.intent.action.SEND"))
+        assertFalse(preserves(action = "android.intent.action.VIEW"))
+        assertFalse(preserves(categories = null))
+        assertFalse(preserves(categories = emptySet()))
+        assertFalse(preserves(categories = launcher + "android.intent.category.DEFAULT"))
+        assertFalse(preserves(exact = false))
+        assertFalse(preserves(empty = false))
+    }
+
+    @Test fun launcherIntentDiagnosticCannotRenewOrOpenCapturePermit() {
+        var now = 0L
+        val session = StrictCaptureSession(origin)
+        val permit = StrictForegroundCapturePermit(session) { now }
+        assertTrue(permit.leave())
+        session.noteIntent(StrictCaptureIntentDiagnostic.PLAIN_LAUNCHER_RETURN)
+        assertEquals(StrictCaptureIntentDiagnostic.PLAIN_LAUNCHER_RETURN, session.diagnosticSnapshot().intent)
+        now = StrictForegroundCapturePermit.CAPTURE_MS
+        assertFalse(permit.canRead())
+        assertFalse(permit.record(2))
+        assertNull(permit.returned())
+        session.noteIntent(StrictCaptureIntentDiagnostic.OTHER_INTENT_REVOKED)
+        session.revoke()
+        assertEquals(StrictCaptureIntentDiagnostic.OTHER_INTENT_REVOKED, session.diagnosticSnapshot().intent)
+        assertFalse(permit.leave())
+        assertNull(permit.returnedCount())
+    }
+
+    @Test fun earlyPlainLauncherReturnFreezesPermitBeforeLateRecord() {
+        val session = StrictCaptureSession(origin)
+        val permit = StrictForegroundCapturePermit(session) { 0L }
+        assertTrue(permit.leave())
+        val ready = CountDownLatch(1)
+        val allowRecord = CountDownLatch(1)
+        val recorded = AtomicReference<Boolean?>(null)
+        val failure = AtomicReference<Throwable?>(null)
+        val worker = Thread {
+            try {
+                ready.countDown()
+                check(allowRecord.await(5, TimeUnit.SECONDS))
+                recorded.set(permit.record(2))
+            } catch (error: Throwable) { failure.set(error) }
+        }
+        worker.start()
+        try {
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            assertTrue(StrictCaptureLauncherReturn.preservesAway(true, "android.intent.action.MAIN",
+                setOf("android.intent.category.LAUNCHER"), true, true))
+            // Same synchronous return operation used by MainActivity before
+            // onResume. A later worker result cannot become a captured count.
+            assertNull(permit.returned())
+            session.noteIntent(StrictCaptureIntentDiagnostic.PLAIN_LAUNCHER_RETURN)
+        } finally {
+            allowRecord.countDown()
+            worker.join(5_000L)
+        }
+        assertFalse(worker.isAlive)
+        assertNull(failure.get())
+        assertEquals(false, recorded.get())
+        assertFalse(permit.canRead())
+        assertNull(permit.returnedCount())
+    }
 }

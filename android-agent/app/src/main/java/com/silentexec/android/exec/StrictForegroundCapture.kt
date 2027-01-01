@@ -41,11 +41,21 @@ internal enum class StrictCaptureLifecycleDiagnostic {
     PUBLICATION_SCOPE_DENIED, PUBLICATION_FENCE_DENIED, PUBLISHED
 }
 internal enum class StrictCaptureClearDiagnostic { NONE, FOCUS, MUTATION, CHECKPOINT, EXPIRY, GENERIC }
+internal enum class StrictCaptureIntentDiagnostic { NONE, PLAIN_LAUNCHER_RETURN, OTHER_INTENT_REVOKED }
+
+/** Only a payload-free, exact host launcher return may retain an Away scope. */
+internal object StrictCaptureLauncherReturn {
+    fun preservesAway(away: Boolean, action: String?, categories: Set<String>?,
+                      exactHost: Boolean, noPayload: Boolean): Boolean =
+        away && exactHost && noPayload && action == "android.intent.action.MAIN" &&
+            categories == setOf("android.intent.category.LAUNCHER")
+}
 internal data class StrictCaptureDiagnosticSnapshot(
     val worker: StrictCaptureWorkerDiagnostic,
     val platform: StrictCapturePlatformDiagnostic,
     val lifecycle: StrictCaptureLifecycleDiagnostic,
-    val clear: StrictCaptureClearDiagnostic
+    val clear: StrictCaptureClearDiagnostic,
+    val intent: StrictCaptureIntentDiagnostic = StrictCaptureIntentDiagnostic.NONE
 )
 
 /** Revoked synchronously before releasing the whole-page runtime reservation. */
@@ -55,14 +65,16 @@ internal class StrictCaptureSession(val origin: StrictCaptureOrigin) {
     private val platformDiagnostic = AtomicReference(StrictCapturePlatformDiagnostic())
     private val lifecycleDiagnostic = AtomicReference(StrictCaptureLifecycleDiagnostic.SELECT)
     private val clearDiagnostic = AtomicReference(StrictCaptureClearDiagnostic.NONE)
+    private val intentDiagnostic = AtomicReference(StrictCaptureIntentDiagnostic.NONE)
     fun noteWorker(value: StrictCaptureWorkerDiagnostic) { workerDiagnostic.set(value) }
     fun notePlatform(value: StrictCapturePlatformDiagnostic) { platformDiagnostic.set(value) }
     fun noteLifecycle(value: StrictCaptureLifecycleDiagnostic) { lifecycleDiagnostic.set(value) }
     fun noteClear(value: StrictCaptureClearDiagnostic) {
         clearDiagnostic.compareAndSet(StrictCaptureClearDiagnostic.NONE, value)
     }
+    fun noteIntent(value: StrictCaptureIntentDiagnostic) { intentDiagnostic.set(value) }
     fun diagnosticSnapshot() = StrictCaptureDiagnosticSnapshot(workerDiagnostic.get(),
-        platformDiagnostic.get(), lifecycleDiagnostic.get(), clearDiagnostic.get())
+        platformDiagnostic.get(), lifecycleDiagnostic.get(), clearDiagnostic.get(), intentDiagnostic.get())
     fun isOpen(): Boolean = open.get()
     fun matches(current: StrictCaptureOrigin): Boolean = isOpen() && origin == current
     @Synchronized fun revoke() { open.set(false) }

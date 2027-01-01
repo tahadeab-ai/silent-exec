@@ -79,14 +79,14 @@ internal fun StrictCaptureScreen(
                 is StrictCapturePage.Review -> {
                     Text(page.label, style = MaterialTheme.typography.titleLarge)
                     Text(page.pkg, style = MaterialTheme.typography.bodySmall)
-                    Text(local("Allow one local inspection of this app? After starting, switch to this app yourself within 30 seconds, then return here within 60 seconds. Only one attempt. Return early or wait for expiry to stop. Multiple or unknown user profiles are unsupported.",
-                        "هل تسمح بفحص محلي واحد لهذا التطبيق؟ بعد البدء انتقل بنفسك إلى التطبيق خلال 30 ثانية ثم عد هنا خلال 60 ثانية. محاولة واحدة فقط. ارجع مبكرًا أو انتظر انتهاء المهلة للإيقاف. تعدد ملفات المستخدم أو عدم معرفة حالتها غير مدعوم."))
+                    Text(local("Allow one local inspection of this app? After starting, switch to this app yourself. Both matching screen observations must finish within 30 seconds of Start. Return here within 60 seconds of Start to see the count. Returning before both observations or waiting for expiry stops the attempt. Only one attempt. Multiple or unknown user profiles are unsupported.",
+                        "هل تسمح بفحص محلي واحد لهذا التطبيق؟ بعد البدء انتقل بنفسك إلى التطبيق. يجب أن تكتمل قراءتا الشاشة المتطابقتان خلال 30 ثانية من الضغط على بدء الفحص. عد هنا خلال 60 ثانية من بدء الفحص لرؤية العدد. الرجوع قبل اكتمال القراءتين أو انتهاء المهلة يوقف المحاولة. محاولة واحدة فقط. تعدد ملفات المستخدم أو عدم معرفة حالتها غير مدعوم."))
                     Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
                         Text(local("Start read-only inspection", "بدء الفحص للقراءة فقط"))
                     }
                 }
-                StrictCapturePage.Armed -> Text(local("Switch to the selected app yourself now. Return here to stop or see the count.",
-                    "انتقل بنفسك إلى التطبيق المحدد الآن. ارجع هنا للإيقاف أو لرؤية العدد."))
+                StrictCapturePage.Armed -> Text(local("Switch to the selected app yourself now. Both observations must finish within 30 seconds of Start. Return here within 60 seconds of Start. Returning before both observations stops the attempt.",
+                    "انتقل بنفسك إلى التطبيق المحدد الآن. يجب أن تكتمل القراءتان خلال 30 ثانية من بدء الفحص. عد هنا خلال 60 ثانية من بدء الفحص. الرجوع قبل اكتمالهما يوقف المحاولة."))
                 StrictCapturePage.Away, StrictCapturePage.Returning ->
                     Text(local("Returning to inspection…", "العودة إلى الفحص…"))
                 is StrictCapturePage.Result -> {
