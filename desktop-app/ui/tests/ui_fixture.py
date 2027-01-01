@@ -226,7 +226,9 @@ MOCK = r"""
         throw new Error("Local model reached its response limit (512 prediction tokens); reply was not saved.");
       }
       const text=request.attachment ? evidence.get(request.attachment.attachment_id) : null;
-      const answer=text ? (request.mode==="staleAttachmentResult" ? "Synthetic repeated reply: "+text : "Synthetic reply: "+text) : "No directly selected file";
+      const answer=text ? (request.mode==="staleAttachmentResult" ? "Synthetic repeated reply: "+text : "Synthetic reply: "+text) :
+        request.mode==="staleReviewedSend" ? "Synthetic reply to reviewed history" :
+        request.mode==="staleReloadReviewedSend" ? "Synthetic reply after explicit reload" : "No directly selected file";
       // Preview deliberately differs from authoritative reply: never persist
       // UI-assembled stream text when the real final session is returned.
       delta(" continuation");
@@ -657,6 +659,7 @@ def run(output):
                 assert page.evaluate("window.__fixtureStream.currentTicket()") is None
                 # Explicit Send after review is distinct from the already
                 # recorded external identical question, and is dispatched once.
+                mode("staleReviewedSend")
                 send.click()
                 expect(message).to_have_value("")
                 expect(send).to_be_disabled()
@@ -664,6 +667,7 @@ def run(output):
                 assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==stale_starts+1
                 assert page.evaluate("window.__fixtureStream.turns(1)")==initial_turns+4
                 expect(page.get_by_text("Repeated external question",exact=True)).to_have_count(2)
+                expect(page.get_by_text("Synthetic reply to reviewed history",exact=True)).to_be_visible()
                 checks.append("stale-renderer-baseline-reloads-before-explicit-resend")
                 # An authoritative reload can itself fail. Even keyboard
                 # submission must not re-reserve until explicit successful reload.
@@ -687,11 +691,13 @@ def run(output):
                 expect(send).to_be_enabled()
                 assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==failure_reserves+1
                 assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==failure_starts
+                mode("staleReloadReviewedSend")
                 send.click()
                 expect(message).to_have_value("")
                 assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==failure_reserves+2
                 assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==failure_starts+1
                 assert page.evaluate("window.__fixtureStream.turns(1)")==failure_turns+4
+                expect(page.get_by_text("Synthetic reply after explicit reload",exact=True)).to_be_visible()
                 checks.append("stale-reload-failure-blocks-send-until-authoritative-reload")
                 committed_turns = page.evaluate("window.__fixtureStream.turns(1)")
 
