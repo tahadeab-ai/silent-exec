@@ -461,7 +461,7 @@ status_prefix="INSTRUMENTATION_STATUS: "
 code_prefix="INSTRUMENTATION_STATUS_CODE: "
 result_prefix="INSTRUMENTATION_RESULT: "
 terminal_prefix="INSTRUMENTATION_CODE: "
-allowed_status={"class","test","numtests","current","id","stream","stack","voice_permission_fixture"}
+allowed_status={"class","test","numtests","current","id","stream","stack","voice_permission_fixture","voice_permission_stage"}
 grouped=[]
 group={}
 stream=[]
@@ -526,8 +526,33 @@ for i in (0,len(grouped)-1):
 if grouped[0][2]!=["",klass+":"] or grouped[0][3]: reject("START_STREAM")
 expected=["actual_permission_denied_initial_idle","actual_system_mic_dialog_foreground_grant_clicked","actual_grant_reconciled_no_voice_overlay_or_fake_dispatch","fake_dispatch_only_after_fresh_explicit_composer_tap","fixture_completed_no_platform_capture_playback_model_or_requests"]
 marks=[]
-for code,fields,stream,stack in grouped[1:-1]:
-    if code!="2" or stream or stack or set(fields)!={"voice_permission_fixture"}: reject("MARKER_GROUP")
+stage=None
+allowed_stage={
+    "settings_nav_touch","settings_tab_state","privacy_category_scroll_touch",
+    "manage_permissions_scroll_touch","permissions_hub_state","mic_resource_labels",
+    "mic_title_scroll_visible","mic_denied_before_row","initial_mic_row_query",
+    "mic_action_scroll","mic_action_idle","fresh_mic_row_query","fresh_mic_labels_visible",
+    "mic_denied_before_touch","mic_exact_touch","system_label","controller_return_identity",
+    "system_grant_marker","system_label_valid","system_exact_grant_click",
+    "system_controller_wait","system_initial_controller_identity","system_fresh_root",
+    "system_fresh_window_identity","system_fresh_controller_identity"
+}
+allowed_stage|={prefix+"_"+suffix for prefix in ("initial","fresh") for suffix in (
+    "title_unique","subtitle_unique","other_titles_unique","action_candidates","layout_ancestry",
+    "scoped_action_unique","exact_action_matcher")}
+allowed_stage|={prefix+"_"+suffix for prefix in ("system_initial","system_fresh") for suffix in (
+    "root_identity","node_lookup","node_unique","node_refresh","node_identity",
+    "message_predicate","choice_predicate","mic_denied")}
+for index,(code,fields,stream,stack) in enumerate(grouped[1:-1],start=1):
+    if code!="2" or stream or stack or stage is not None: reject("MARKER_GROUP")
+    if set(fields)=={"voice_permission_stage"}:
+        # One failure-only stage exactly after original prefix 1 and before
+        # the terminal JUnit failure; no partial stage proves a grant.
+        if not held or len(marks)!=1 or index!=len(grouped)-2: reject("STAGE_PHASE")
+        stage=fields["voice_permission_stage"]
+        if stage not in allowed_stage: reject("STAGE_VALUE")
+        continue
+    if set(fields)!={"voice_permission_fixture"}: reject("MARKER_GROUP")
     mark=fields["voice_permission_fixture"]
     if len(marks)>=len(expected) or mark!=expected[len(marks)]: reject("MARKER_ORDER")
     marks.append(mark)
@@ -566,6 +591,7 @@ else:
 for mark in marks: print("VOICE_DIALOG_ACTUAL_"+mark)
 if held:
     print("VOICE_DIALOG_ACTUAL_HOLD_PREFIX_"+str(len(marks)))
+    if stage is not None: print("VOICE_DIALOG_ACTUAL_HOLD_STAGE_"+stage)
     raise SystemExit(1)
 print("VOICE_DIALOG_EXACT_TEST_RECEIPT_PASS")
 PY

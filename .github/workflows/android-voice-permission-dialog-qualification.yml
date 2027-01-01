@@ -3,7 +3,7 @@ name: Android voice permission dialog qualification (inert audio and OCR)
 on:
   push:
     branches:
-      - 'qual/voice-permission-dialog-3c0a5830-v1'
+      - 'qual/voice-permission-stage-a29f8cba-v1'
     paths: ['.github/workflows/android-voice-permission-dialog-qualification.yml']
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   scoped-reader:
-    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/voice-permission-dialog-3c0a5830-v1' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/voice-permission-stage-a29f8cba-v1' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -29,10 +29,10 @@ jobs:
           set -euo pipefail
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REPOSITORY" = tahadeab-ai/silent-exec
-          test "$GITHUB_REF" = refs/heads/qual/voice-permission-dialog-3c0a5830-v1
+          test "$GITHUB_REF" = refs/heads/qual/voice-permission-stage-a29f8cba-v1
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          base=3c0a583080499efe0d548518cf04cee9f97356ad
+          base=a29f8cba085ef46426ff7397e9d5a3cbab7e484c
           test "$(git rev-parse HEAD^)" = "$base"
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
           test -z "$(git status --porcelain)"
@@ -41,7 +41,7 @@ jobs:
           from pathlib import Path
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
           head=os.environ["GITHUB_SHA"]
-          branch="refs/heads/qual/voice-permission-dialog-3c0a5830-v1"
+          branch="refs/heads/qual/voice-permission-stage-a29f8cba-v1"
           assert event.get("before")=="0"*40 and event.get("after")==head and event.get("ref")==branch
           assert event.get("created") is True and event.get("deleted") is False
           assert os.environ["GITHUB_WORKFLOW_SHA"]==head
@@ -53,14 +53,14 @@ jobs:
           def need(ok):
               if not ok: raise RuntimeError("VOICE_DIALOG_EXACT_SOURCE_HOLD")
           def git(*args): return subprocess.check_output(["git",*args],text=True).strip()
-          base="3c0a583080499efe0d548518cf04cee9f97356ad"
+          base="a29f8cba085ef46426ff7397e9d5a3cbab7e484c"
           head=git("rev-parse","HEAD")
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
           need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
-          delta={".github/workflows/android-voice-permission-dialog-qualification.yml":"M",".github/qualification/voice-permission-dialog/run_fixture.sh":"M"}
-          pre={"android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"c1a0ccba24f2155ddf06a2e2a794d659a42c1aec","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt":"6427b4b454a5de6d3ec803dee5149c0995e6f7cf","android-agent/app/src/main/java/com/silentexec/android/voice/LocalSpeechRuntime.kt":"314b50fbff25817681e225c8551b79fa379574ee","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt":"38cccee15130bd13181732b04c6f3c83179bfbfd","android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt":"f1701af926f2f456a33b79fc5bce4d2c6503252b","android-agent/app/src/main/java/com/silentexec/android/ui/components/PermissionsHubSheet.kt":"4a70bea5818a3e5c3c6d6a83845b32219d61e1d8","android-agent/app/src/main/java/com/silentexec/android/ui/screens/SettingsScreen.kt":"ee28765927f042c9012ba59c55efcf4ad1cfc09d","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/app/src/androidTest/java/com/silentexec/android/SettingsCompactUiFixtureTest.kt":"60da7fd7a63d3111e17213e65b66ad7a1bf27685","android-agent/app/src/androidTest/java/com/silentexec/android/voice/LocalSpeechCapabilityFixtureTest.kt":"bef4f4260e9078a3b10a3546702800f8d277ed79","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt":"dc1f037ed60602c933bb3396bc0d170fb67b9d4a","android-agent/app/src/main/res/values/strings.xml":"ecd431599550a1d377b15a937a714dfb636bc08f","android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt":"9afb0c8f18220cf9a552a5b3c77b8ba74e593530",".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-scoped-reader-regression.yml":"37b13f55d6bbbb4209914b1b2a027853a38db8ef",".github/workflows/android-voice-permission-source-qualification.yml":"182726f4eaa4723738fa72d34c4543e98527107a",".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/release-android.yml":"b6d13d8e5a31343936ba960550301cff264a7956",".github/workflows/release-pc.yml":"21833001364291f96b58433049a588850c1093d8",".github/workflows/release.yml":"5bef56782940745dece03609b6c8349a855d3151","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207",".github/qualification/voice-permission-dialog/VoiceController.kt.fixture":"5ea99c8caf5673103d62077e75e3fc6c01df5582",".github/qualification/voice-permission-dialog/run_fixture.sh":"167af8bfee7ff0fb8140df611301b3cc776d575f",".github/qualification/voice-permission-dialog/VoicePermissionDialogFixtureTest.kt.fixture":"3752b499fa30ad16ea3b8443d5676967aef7bf56","android-agent/app/src/main/java/com/silentexec/android/core/AttachmentExtractor.kt":"d78dfb0bf921024893d14cead232576058cc3799","android-agent/app/src/main/java/com/silentexec/android/core/PerformanceMetrics.kt":"2fcc9c4473bf4a61d628b864d59fec8332e7e6b1",".github/qualification/voice-permission-dialog/AttachmentExtractor.kt.fixture":"adb0f12af1f5544d3726acf6dbf940ca04e6c74f",".github/qualification/voice-permission-dialog/build.gradle.kts.fixture":"eb6c17d37ba6ecd2c317f71febb5820a6fffc393",".github/workflows/android-voice-permission-dialog-qualification.yml":"f3455ec05465b66c204ba0b31857661439c56807"}
-          post={".github/qualification/voice-permission-dialog/run_fixture.sh":"e138cafd63a72460d8041e3dd101fcd0bb5c2e0f"}
-          need(len(pre)==39 and len(post)==1 and len(delta)==2)
+          delta={".github/workflows/android-voice-permission-dialog-qualification.yml":"M",".github/qualification/voice-permission-dialog/run_fixture.sh":"M",".github/qualification/voice-permission-dialog/VoicePermissionDialogFixtureTest.kt.fixture":"M"}
+          pre={"android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"c1a0ccba24f2155ddf06a2e2a794d659a42c1aec","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt":"6427b4b454a5de6d3ec803dee5149c0995e6f7cf","android-agent/app/src/main/java/com/silentexec/android/voice/LocalSpeechRuntime.kt":"314b50fbff25817681e225c8551b79fa379574ee","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt":"38cccee15130bd13181732b04c6f3c83179bfbfd","android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt":"f1701af926f2f456a33b79fc5bce4d2c6503252b","android-agent/app/src/main/java/com/silentexec/android/ui/components/PermissionsHubSheet.kt":"4a70bea5818a3e5c3c6d6a83845b32219d61e1d8","android-agent/app/src/main/java/com/silentexec/android/ui/screens/SettingsScreen.kt":"ee28765927f042c9012ba59c55efcf4ad1cfc09d","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/app/src/androidTest/java/com/silentexec/android/SettingsCompactUiFixtureTest.kt":"60da7fd7a63d3111e17213e65b66ad7a1bf27685","android-agent/app/src/androidTest/java/com/silentexec/android/voice/LocalSpeechCapabilityFixtureTest.kt":"bef4f4260e9078a3b10a3546702800f8d277ed79","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt":"dc1f037ed60602c933bb3396bc0d170fb67b9d4a","android-agent/app/src/main/res/values/strings.xml":"ecd431599550a1d377b15a937a714dfb636bc08f","android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt":"9afb0c8f18220cf9a552a5b3c77b8ba74e593530",".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-scoped-reader-regression.yml":"37b13f55d6bbbb4209914b1b2a027853a38db8ef",".github/workflows/android-voice-permission-source-qualification.yml":"182726f4eaa4723738fa72d34c4543e98527107a",".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/release-android.yml":"b6d13d8e5a31343936ba960550301cff264a7956",".github/workflows/release-pc.yml":"21833001364291f96b58433049a588850c1093d8",".github/workflows/release.yml":"5bef56782940745dece03609b6c8349a855d3151","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207",".github/qualification/voice-permission-dialog/VoiceController.kt.fixture":"5ea99c8caf5673103d62077e75e3fc6c01df5582",".github/qualification/voice-permission-dialog/run_fixture.sh":"e138cafd63a72460d8041e3dd101fcd0bb5c2e0f",".github/qualification/voice-permission-dialog/VoicePermissionDialogFixtureTest.kt.fixture":"3752b499fa30ad16ea3b8443d5676967aef7bf56","android-agent/app/src/main/java/com/silentexec/android/core/AttachmentExtractor.kt":"d78dfb0bf921024893d14cead232576058cc3799","android-agent/app/src/main/java/com/silentexec/android/core/PerformanceMetrics.kt":"2fcc9c4473bf4a61d628b864d59fec8332e7e6b1",".github/qualification/voice-permission-dialog/AttachmentExtractor.kt.fixture":"adb0f12af1f5544d3726acf6dbf940ca04e6c74f",".github/qualification/voice-permission-dialog/build.gradle.kts.fixture":"eb6c17d37ba6ecd2c317f71febb5820a6fffc393",".github/workflows/android-voice-permission-dialog-qualification.yml":"bb7cd4dd70e8f1e36228866dc618f22504fe4b3d"}
+          post={".github/qualification/voice-permission-dialog/run_fixture.sh":"9cd3b5a250911b9ad1012387a67a038c59f51ad4",".github/qualification/voice-permission-dialog/VoicePermissionDialogFixtureTest.kt.fixture":"21e2f3cf7273267dce1b8dc0e16b61c7077dc43d"}
+          need(len(pre)==39 and len(post)==2 and len(delta)==3)
           need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{v}\t{k}" for k,v in delta.items()))
           for p,status in delta.items():
               if status=="A": need(not git("ls-tree",base,"--",p))
@@ -71,7 +71,7 @@ jobs:
               need(stat.S_ISREG(Path(p).lstat().st_mode) and git("rev-parse",head+":"+p)==d and git("hash-object","--no-filters",p)==d)
           workflow=".github/workflows/android-voice-permission-dialog-qualification.yml"
           need(stat.S_ISREG(Path(workflow).lstat().st_mode) and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
-          print("VOICE_DIALOG_EXACT_SOURCE_PASS pins=38 delta=2")
+          print("VOICE_DIALOG_EXACT_SOURCE_PASS pins=38 delta=3")
           PY
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
@@ -192,12 +192,12 @@ jobs:
           need(expected[controller]=="6427b4b454a5de6d3ec803dee5149c0995e6f7cf" and fixture not in expected)
           fake=scratch/".github/qualification/voice-permission-dialog/VoiceController.kt.fixture"
           test=scratch/".github/qualification/voice-permission-dialog/VoicePermissionDialogFixtureTest.kt.fixture"
-          need(blob(fake)=="5ea99c8caf5673103d62077e75e3fc6c01df5582" and blob(test)=="3752b499fa30ad16ea3b8443d5676967aef7bf56")
+          need(blob(fake)=="5ea99c8caf5673103d62077e75e3fc6c01df5582" and blob(test)=="21e2f3cf7273267dce1b8dc0e16b61c7077dc43d")
           need(blob(scratch/controller)==expected[controller] and not (scratch/fixture).exists() and not (scratch/fixture).is_symlink())
           (scratch/controller).write_bytes(fake.read_bytes())
           with (scratch/fixture).open("xb") as f: f.write(test.read_bytes())
           expected[controller]="5ea99c8caf5673103d62077e75e3fc6c01df5582"
-          expected[fixture]="3752b499fa30ad16ea3b8443d5676967aef7bf56"
+          expected[fixture]="21e2f3cf7273267dce1b8dc0e16b61c7077dc43d"
           ocr_path="android-agent/app/src/main/java/com/silentexec/android/core/AttachmentExtractor.kt"
           gradle_path="android-agent/app/build.gradle.kts"
           ocr_fake=scratch/".github/qualification/voice-permission-dialog/AttachmentExtractor.kt.fixture"
@@ -815,7 +815,7 @@ jobs:
           git diff --exit-code
           git diff --cached --exit-code
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD^)" = 3c0a583080499efe0d548518cf04cee9f97356ad
+          test "$(git rev-parse HEAD^)" = a29f8cba085ef46426ff7397e9d5a3cbab7e484c
           if [[ -v VOICE_FIXTURE_SCRATCH ]]; then
             python3 -B -I - "$VOICE_FIXTURE_SCRATCH" <<'PY'
           import hashlib,stat,subprocess,sys
@@ -827,7 +827,7 @@ jobs:
               meta,p=row.split(b"\t",1)
               expected[p.decode("utf-8")]=meta.decode("ascii").split()[2]
           expected["android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt"]="5ea99c8caf5673103d62077e75e3fc6c01df5582"
-          expected["android-agent/app/src/androidTest/java/com/silentexec/android/VoicePermissionDialogFixtureTest.kt"]="3752b499fa30ad16ea3b8443d5676967aef7bf56"
+          expected["android-agent/app/src/androidTest/java/com/silentexec/android/VoicePermissionDialogFixtureTest.kt"]="21e2f3cf7273267dce1b8dc0e16b61c7077dc43d"
           expected["android-agent/app/src/main/java/com/silentexec/android/core/AttachmentExtractor.kt"]="adb0f12af1f5544d3726acf6dbf940ca04e6c74f"
           expected["android-agent/app/build.gradle.kts"]="eb6c17d37ba6ecd2c317f71febb5820a6fffc393"
           for p,d in expected.items():
