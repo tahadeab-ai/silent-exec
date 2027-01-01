@@ -1,0 +1,279 @@
+// Hosted Windows read-only native UI accessibility qualification. No input,
+// CDP, browser driver, provider request, model, or user data. Fixed markers only.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <uiautomation.h>
+#include <bcrypt.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+#pragma comment(lib,"ole32.lib")
+#pragma comment(lib,"oleaut32.lib")
+#pragma comment(lib,"user32.lib")
+#pragma comment(lib,"bcrypt.lib")
+#pragma comment(lib,"advapi32.lib")
+#pragma comment(lib,"uiautomationcore.lib")
+#pragma comment(lib,"uuid.lib")
+namespace fs=std::filesystem;
+using Microsoft::WRL::ComPtr;
+using namespace std::chrono;
+static void req(bool ok){if(!ok)throw std::runtime_error("Boundary HOLD");}
+static void hr(HRESULT h){req(SUCCEEDED(h));}
+static void mark(const char* s){std::cout<<"SILENTEXEC_NATIVE_UIA_"<<s<<std::endl;}
+struct Handle {
+ HANDLE v=nullptr;
+ Handle()=default; explicit Handle(HANDLE h):v(h){req(h&&h!=INVALID_HANDLE_VALUE);}
+ Handle(const Handle&)=delete; Handle& operator=(const Handle&)=delete;
+ Handle(Handle&& other) noexcept:v(other.v){other.v=nullptr;}
+ Handle& operator=(Handle&& other) noexcept {if(this!=&other){if(v)CloseHandle(v);v=other.v;other.v=nullptr;}return *this;}
+ ~Handle(){if(v)CloseHandle(v);}
+ HANDLE get()const{return v;}
+};
+static bool same_path(const std::wstring&a,const std::wstring&b){
+ return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_EQUAL;
+}
+static std::wstring env(const wchar_t* k){
+ DWORD n=GetEnvironmentVariableW(k,nullptr,0);req(n>1&&n<32768);
+ std::wstring v(n,L'\0');DWORD actual=GetEnvironmentVariableW(k,v.data(),n);
+ req(actual==n-1);v.resize(actual);return v;
+}
+static void no_reparse(const fs::path&p,bool dir){
+ DWORD a=GetFileAttributesW(p.c_str());req(a!=INVALID_FILE_ATTRIBUTES&&!(a&FILE_ATTRIBUTE_REPARSE_POINT));
+ req(bool(a&FILE_ATTRIBUTE_DIRECTORY)==dir);
+}
+static void ancestors(const fs::path&p){
+ req(p.is_absolute()&&p.lexically_normal()==p);
+ for(auto q=p;!q.empty();q=q.parent_path()){
+  no_reparse(q,true);if(q==q.root_path())break;
+ }
+}
+static std::wstring final_path(HANDLE h){
+ std::wstring v(32768,L'\0');DWORD n=GetFinalPathNameByHandleW(h,v.data(),DWORD(v.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+ req(n>4&&n<v.size());v.resize(n);req(v.rfind(L"\\\\?\\",0)==0&&v.rfind(L"\\\\?\\UNC\\",0)!=0);return v.substr(4);
+}
+static std::wstring process_path(HANDLE h){
+ std::wstring v(32768,L'\0');DWORD n=DWORD(v.size());req(QueryFullProcessImageNameW(h,0,v.data(),&n)&&n>0&&n<v.size());v.resize(n);return v;
+}
+struct FileProof { FILE_ID_INFO id{};LARGE_INTEGER size{};std::array<unsigned char,32> sha{}; };
+static bool same_proof(const FileProof&a,const FileProof&b){
+ return a.id.VolumeSerialNumber==b.id.VolumeSerialNumber&&!memcmp(a.id.FileId.Identifier,b.id.FileId.Identifier,16)&&a.size.QuadPart==b.size.QuadPart&&a.sha==b.sha;
+}
+static FileProof file_proof(HANDLE h,const fs::path&p){
+ FILE_ATTRIBUTE_TAG_INFO tag{};BY_HANDLE_FILE_INFORMATION info{};FileProof proof{};
+ req(GetFileInformationByHandleEx(h,FileAttributeTagInfo,&tag,sizeof(tag))&&!(tag.FileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)));
+ req(GetFileInformationByHandle(h,&info)&&info.nNumberOfLinks==1);
+ req(GetFileInformationByHandleEx(h,FileIdInfo,&proof.id,sizeof(proof.id))&&GetFileSizeEx(h,&proof.size)&&proof.size.QuadPart>0&&proof.size.QuadPart<=1024LL*1024*1024);
+ req(same_path(final_path(h),p.wstring()));
+ LARGE_INTEGER zero{};req(SetFilePointerEx(h,zero,nullptr,FILE_BEGIN));
+ BCRYPT_ALG_HANDLE alg=nullptr;BCRYPT_HASH_HANDLE hash=nullptr;DWORD length=0,bytes=0;
+ // Keep the object backing buffer alive even on a failed hash operation.
+ std::vector<unsigned char> obj,buf(65536);
+ req(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0);
+ try {
+  req(BCryptGetProperty(alg,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&length),sizeof(length),&bytes,0)>=0&&bytes==sizeof(length)&&length>0&&length<=65536);
+  obj.resize(length);
+  req(BCryptCreateHash(alg,&hash,obj.data(),length,nullptr,0,0)>=0);
+  LONGLONG total=0;
+  for(;;){DWORD n=0;req(ReadFile(h,buf.data(),DWORD(buf.size()),&n,nullptr));if(!n)break;
+   total+=n;req(total<=proof.size.QuadPart);req(BCryptHashData(hash,buf.data(),n,0)>=0);}
+  req(total==proof.size.QuadPart&&BCryptFinishHash(hash,proof.sha.data(),DWORD(proof.sha.size()),0)>=0);
+  auto destroyed=BCryptDestroyHash(hash);hash=nullptr;req(destroyed>=0);
+ }catch(...){if(hash)BCryptDestroyHash(hash);BCryptCloseAlgorithmProvider(alg,0);throw;}
+ req(BCryptCloseAlgorithmProvider(alg,0)>=0);return proof;
+}
+static std::wstring hex(const std::array<unsigned char,32>&s){
+ const wchar_t* d=L"0123456789abcdef";std::wstring out;for(auto v:s){out+=d[v>>4];out+=d[v&15];}return out;
+}
+static Handle open_file(const fs::path&p){
+ no_reparse(p,false);return Handle(CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+}
+static void new_dir(const fs::path&p){req(CreateDirectoryW(p.c_str(),nullptr));no_reparse(p,true);}
+static void seed(const fs::path&p,const char* data){
+ Handle h(CreateFileW(p.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+ DWORD n=DWORD(strlen(data)),written=0;req(WriteFile(h.get(),data,n,&written,nullptr)&&written==n&&FlushFileBuffers(h.get()));
+}
+static fs::path machine_runtime(){
+ wchar_t v[128]{};DWORD size=sizeof(v);
+ req(RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",L"pv",RRF_RT_REG_SZ,nullptr,v,&size)==ERROR_SUCCESS);
+ std::wstring version(v);req(!version.empty()&&version!=L"0.0.0.0"&&std::count(version.begin(),version.end(),L'.')==3&&std::all_of(version.begin(),version.end(),[](wchar_t c){return c==L'.'||(c>=L'0'&&c<=L'9');}));
+ fs::path p=fs::path(env(L"ProgramFiles(x86)"))/L"Microsoft"/L"EdgeWebView"/L"Application"/version/L"msedgewebview2.exe";
+ ancestors(p.parent_path());no_reparse(p,false);return p;
+}
+static void interactive(){
+ USEROBJECTFLAGS flags{};DWORD size=0;HWINSTA s=GetProcessWindowStation();
+ req(s&&GetUserObjectInformationW(s,UOI_FLAGS,&flags,sizeof(flags),&size)&&(flags.dwFlags&WSF_VISIBLE));
+ HDESK desk=OpenInputDesktop(0,FALSE,DESKTOP_READOBJECTS);req(desk&&CloseDesktop(desk));
+}
+static std::vector<wchar_t> child_env(const fs::path&r){
+ auto system=env(L"SystemRoot");fs::path sys(system);std::wstring sys32=(sys/L"System32").wstring();
+ std::map<std::wstring,std::wstring> e{{L"APPDATA",(r/L"roaming").wstring()},{L"COMSPEC",(sys/L"System32"/L"cmd.exe").wstring()},
+ {L"HOME",(r/L"home").wstring()},{L"LOCALAPPDATA",(r/L"local").wstring()},{L"PATH",sys32+L";"+system},
+ {L"ProgramFiles",env(L"ProgramFiles")},{L"ProgramFiles(x86)",env(L"ProgramFiles(x86)")},{L"SystemDrive",sys.root_name().wstring()},
+ {L"SystemRoot",system},{L"TEMP",(r/L"temp").wstring()},{L"TMP",(r/L"temp").wstring()},{L"USERPROFILE",(r/L"home").wstring()},
+ {L"WEBVIEW2_USER_DATA_FOLDER",(r/L"wv").wstring()},{L"WINDIR",system}};
+ std::vector<std::pair<std::wstring,std::wstring>> sorted(e.begin(),e.end());std::sort(sorted.begin(),sorted.end(),[](auto&a,auto&b){return CompareStringOrdinal(a.first.c_str(),-1,b.first.c_str(),-1,TRUE)==CSTR_LESS_THAN;});
+ std::vector<wchar_t> block;for(auto&[k,v]:sorted){req(v.find(L'\0')==std::wstring::npos);auto line=k+L"="+v;block.insert(block.end(),line.begin(),line.end());block.push_back(0);}block.push_back(0);return block;
+}
+struct Owner{
+ Handle job,process,thread;DWORD pid=0,tid=0;bool assigned=false,cleaned=false;
+ bool member(HANDLE h)const{BOOL yes=FALSE;return h&&IsProcessInJob(h,job.get(),&yes)&&yes&&WaitForSingleObject(h,0)==WAIT_TIMEOUT;}
+ void start(const fs::path&exe,const fs::path&root){
+  job=Handle(CreateJobObjectW(nullptr,nullptr));JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_ACTIVE_PROCESS|JOB_OBJECT_LIMIT_JOB_MEMORY;
+  limits.BasicLimitInformation.ActiveProcessLimit=32;limits.JobMemoryLimit=3ULL*1024*1024*1024;
+  req(SetInformationJobObject(job.get(),JobObjectExtendedLimitInformation,&limits,sizeof(limits)));
+  auto block=child_env(root);auto line=L"\""+exe.wstring()+L"\"";std::vector<wchar_t> cmd(line.begin(),line.end());cmd.push_back(0);
+  STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+  req(CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW,block.data(),(root/L"work").c_str(),&si,&pi));
+  process=Handle(pi.hProcess);thread=Handle(pi.hThread);pid=pi.dwProcessId;tid=pi.dwThreadId;
+  req(pid&&tid&&GetProcessId(process.get())==pid&&same_path(process_path(process.get()),exe.wstring()));
+  req(AssignProcessToJobObject(job.get(),process.get()));assigned=true;req(member(process.get()));
+ }
+ void resume(){req(assigned&&member(process.get())&&ResumeThread(thread.get())==1);}
+ DWORD active()const{JOBOBJECT_BASIC_ACCOUNTING_INFORMATION v{};req(QueryInformationJobObject(job.get(),JobObjectBasicAccountingInformation,&v,sizeof(v),nullptr));return v.ActiveProcesses;}
+ void finish(){
+  req(assigned&&TerminateJobObject(job.get(),1)&&WaitForSingleObject(process.get(),15000)==WAIT_OBJECT_0);
+  auto deadline=steady_clock::now()+seconds(15);while(active()!=0){req(steady_clock::now()<deadline);Sleep(25);}cleaned=true;
+ }
+ ~Owner(){if(!cleaned&&process.get()){if(assigned)TerminateJobObject(job.get(),1);else TerminateProcess(process.get(),1);WaitForSingleObject(process.get(),15000);}}
+};
+struct Watchdog{
+ Handle stop;std::thread worker;
+ explicit Watchdog(Owner&owner):stop(CreateEventW(nullptr,TRUE,FALSE,nullptr)),worker([&owner,this]{
+  if(WaitForSingleObject(stop.get(),90000)!=WAIT_OBJECT_0){
+   mark("HOLD_WATCHDOG");TerminateJobObject(owner.job.get(),1);ExitProcess(1);
+  }
+ }){}
+ ~Watchdog(){SetEvent(stop.get());if(worker.joinable())worker.join();}
+};
+struct WindowSearch{DWORD pid,tid;std::vector<HWND> matches;unsigned count=0;bool invalid=false;};
+static BOOL CALLBACK win_enum(HWND w,LPARAM p){
+ auto& s=*reinterpret_cast<WindowSearch*>(p);if(++s.count>16){s.invalid=true;return FALSE;}
+ DWORD pid=0;DWORD tid=GetWindowThreadProcessId(w,&pid);if(pid!=s.pid||tid!=s.tid){s.invalid=true;return FALSE;}
+ if(IsWindowVisible(w)&&GetAncestor(w,GA_ROOT)==w)s.matches.push_back(w);
+ return TRUE;
+}
+static void prove_window(const Owner&o,HWND w,const fs::path&exe){
+ req(o.member(o.process.get())&&same_path(process_path(o.process.get()),exe.wstring())&&IsWindow(w)&&IsWindowVisible(w)&&GetAncestor(w,GA_ROOT)==w);
+ DWORD pid=0;req(GetWindowThreadProcessId(w,&pid)==o.tid&&pid==o.pid);
+}
+static void prove_unique_window(const Owner&o,HWND w,const fs::path&exe){
+ prove_window(o,w,exe);
+ WindowSearch s{o.pid,o.tid};EnumThreadWindows(o.tid,win_enum,reinterpret_cast<LPARAM>(&s));
+ req(!s.invalid&&s.matches.size()==1&&s.matches[0]==w);
+ prove_window(o,w,exe);
+}
+static HWND find_window(const Owner&o,const fs::path&exe){
+ auto deadline=steady_clock::now()+seconds(30);
+ while(steady_clock::now()<deadline){req(o.member(o.process.get()));WindowSearch s{o.pid,o.tid};
+  EnumThreadWindows(o.tid,win_enum,reinterpret_cast<LPARAM>(&s));req(!s.invalid&&s.matches.size()<=1);
+  if(s.matches.size()==1){prove_window(o,s.matches[0],exe);return s.matches[0];}Sleep(50);}
+ throw std::runtime_error("Owned window unavailable");
+}
+struct ComScope {ComScope(){hr(CoInitializeEx(nullptr,COINIT_MULTITHREADED));}~ComScope(){CoUninitialize();}};
+struct NodeHits{unsigned chatHeading=0,message=0,send=0,disabledSend=0,answer=0,other=0;std::array<unsigned,5> nav{};};
+struct Walker{
+ const Owner&o;HWND root;fs::path exe,runtime;ComPtr<IUIAutomationTreeWalker> walker;
+ std::map<DWORD,Handle> held;unsigned count=0;NodeHits hits;
+ void prove_pid(DWORD pid){
+  req(pid!=0);if(pid==o.pid){req(o.member(o.process.get())&&same_path(process_path(o.process.get()),exe.wstring()));return;}
+  auto it=held.find(pid);if(it==held.end()){req(held.size()<32);Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));req(GetProcessId(h.get())==pid&&o.member(h.get())&&same_path(process_path(h.get()),runtime.wstring()));it=held.emplace(pid,std::move(h)).first;}
+  req(GetProcessId(it->second.get())==pid&&o.member(it->second.get())&&same_path(process_path(it->second.get()),runtime.wstring()));
+ }
+ void prove_element_owner(int pid,UIA_HWND raw){
+  req(pid>0);prove_window(o,root,exe);prove_pid(DWORD(pid));
+  HWND native=reinterpret_cast<HWND>(raw);
+  if(native){DWORD wp=0;req(IsWindow(native)&&(native==root||IsChild(root,native))&&GetWindowThreadProcessId(native,&wp)&&wp==DWORD(pid));}
+ }
+ void inspect(IUIAutomationElement* element,unsigned depth){
+  req(element&&depth<=16&&++count<=512);prove_window(o,root,exe);
+  int pid=0;hr(element->get_CurrentProcessId(&pid));req(pid>0);prove_pid(DWORD(pid));
+  UIA_HWND raw{};hr(element->get_CurrentNativeWindowHandle(&raw));prove_element_owner(pid,raw);
+  CONTROLTYPEID type=0;BOOL hidden=TRUE,enabled=FALSE;
+  hr(element->get_CurrentControlType(&type));hr(element->get_CurrentIsOffscreen(&hidden));hr(element->get_CurrentIsEnabled(&enabled));
+  BSTR name=nullptr;hr(element->get_CurrentName(&name));
+  std::wstring value;try{req(!name||SysStringLen(name)<=256);if(name)value.assign(name,SysStringLen(name));}catch(...){SysFreeString(name);throw;}SysFreeString(name);
+  // UIA element identity is not frozen by reading its other properties.
+  // Re-read both current identifiers and reprove ownership before counting.
+  int freshPid=0;UIA_HWND freshRaw{};
+  hr(element->get_CurrentProcessId(&freshPid));hr(element->get_CurrentNativeWindowHandle(&freshRaw));
+  req(freshPid==pid&&freshRaw==raw);prove_element_owner(freshPid,freshRaw);
+  if(value==L"Fixture unrelated answer 9201")++hits.other;
+  if(!hidden){
+   if(type==UIA_TextControlTypeId&&value==L"Chat")++hits.chatHeading;
+   if(type==UIA_EditControlTypeId&&value==L"Message")++hits.message;
+   if(type==UIA_ButtonControlTypeId&&value==L"Send"){++hits.send;if(!enabled)++hits.disabledSend;}
+   if(type==UIA_TextControlTypeId&&value==L"Fixture selected answer 3817")++hits.answer;
+   if(type==UIA_ButtonControlTypeId){static const wchar_t* keys[]={L"Chat",L"Agent",L"Models",L"Tools",L"Settings"};for(size_t i=0;i<5;++i)if(value==keys[i])++hits.nav[i];}
+  }
+  ComPtr<IUIAutomationElement> child;hr(walker->GetFirstChildElement(element,&child));
+  while(child){inspect(child.Get(),depth+1);ComPtr<IUIAutomationElement> next;hr(walker->GetNextSiblingElement(child.Get(),&next));child=std::move(next);}
+ }
+ std::vector<DWORD> job_pids(){
+  struct List{DWORD assigned,count;ULONG_PTR ids[32];} list{};
+  req(QueryInformationJobObject(o.job.get(),JobObjectBasicProcessIdList,&list,sizeof(list),nullptr));
+  req(list.count>=2&&list.count<=32&&list.assigned==list.count);
+  std::vector<DWORD> pids;for(DWORD i=0;i<list.count;++i){req(list.ids[i]>0&&list.ids[i]<=MAXDWORD);pids.push_back(DWORD(list.ids[i]));}
+  std::sort(pids.begin(),pids.end());req(std::adjacent_find(pids.begin(),pids.end())==pids.end()&&std::binary_search(pids.begin(),pids.end(),o.pid));return pids;
+ }
+ void verify_runtime(){
+  auto pids=job_pids();for(auto pid:pids)prove_pid(pid);
+  req(pids==job_pids());for(auto pid:pids)prove_pid(pid);
+ }
+ bool complete()const{return hits.chatHeading==1&&hits.message==1&&hits.send==1&&hits.disabledSend==1&&hits.answer==1&&hits.other==0&&std::all_of(hits.nav.begin(),hits.nav.end(),[](unsigned n){return n==1;});}
+};
+static void inspect_ui(const Owner&o,HWND root,const fs::path&exe,const fs::path&runtime){
+ ComScope com;ComPtr<IUIAutomation> uia;hr(CoCreateInstance(CLSID_CUIAutomation8,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(uia.GetAddressOf())));
+ ComPtr<IUIAutomation2> uia2;hr(uia.As(&uia2));hr(uia2->put_AutoSetFocus(FALSE));hr(uia2->put_ConnectionTimeout(1000));hr(uia2->put_TransactionTimeout(3000));
+ mark("UIA_MTA_BOUNDED_NO_INPUT");
+ auto deadline=steady_clock::now()+seconds(30);
+ while(steady_clock::now()<deadline){
+  prove_window(o,root,exe);ComPtr<IUIAutomationElement> element;hr(uia->ElementFromHandle(root,&element));int pid=0;hr(element->get_CurrentProcessId(&pid));req(DWORD(pid)==o.pid);
+  Walker w{o,root,exe,runtime};hr(uia->get_ControlViewWalker(&w.walker));w.inspect(element.Get(),0);
+  if(w.complete()){w.verify_runtime();for(auto&[child,h]:w.held)w.prove_pid(child);prove_unique_window(o,root,exe);mark("OWNED_WEBVIEW2_PROCESS_MEMBERSHIP_PASS");mark("OWNED_ACCESSIBLE_CHAT_AND_SEEDED_ANSWER_PASS");return;}
+  req(w.hits.other==0);Sleep(150);
+ }
+ throw std::runtime_error("UIA selected workspace unavailable");
+}
+static int run(int argc,wchar_t**argv){
+ req(argc==4&&env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted");
+ fs::path exe=argv[1],root=argv[2];std::wstring expected=argv[3];req(expected.size()==64&&std::all_of(expected.begin(),expected.end(),[](wchar_t c){return(c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f');}));
+ req(exe.is_absolute()&&exe.filename()==L"silent-exec-desktop.exe"&&exe.lexically_normal()==exe&&root.is_absolute()&&root.lexically_normal()==root);
+ req(same_path(root.parent_path().wstring(),env(L"RUNNER_TEMP"))&&root.filename()==L"silentexec-native-uia-0729cf9");
+ ancestors(exe.parent_path());ancestors(root.parent_path());interactive();auto runtime=machine_runtime();mark("MACHINE_WEBVIEW2_INTERACTIVE_PASS");
+ auto image=open_file(exe);auto orig=file_proof(image.get(),exe);req(hex(orig.sha)==expected);mark("HELD_APP_IMAGE_PASS");
+ new_dir(root);for(auto n:{L"home",L"local",L"roaming",L"temp",L"work",L"wv"})new_dir(root/n);
+ auto config=root/L"local"/L"silent-exec";new_dir(config);
+ seed(config/L"config.json",R"({"language":"en","mode":"dry_run","backend":"ollama","ollama_url":"https://fixture-agent.invalid","ollama_model":"fixture-chat:1b","safe_mode":true,"fast_router_enabled":true})");
+ seed(config/L"local-chat-history.json",R"({"next_id":2,"sessions":[{"id":1,"title":"Fixture unrelated conversation","messages":[{"role":"user","content":"Fixture unrelated question"},{"role":"assistant","content":"Fixture unrelated answer 9201"}]},{"id":2,"title":"Fixture current conversation","messages":[{"role":"user","content":"Fixture selected question"},{"role":"assistant","content":"Fixture selected answer 3817"}]}]})");
+ seed(config/L"agent-task-summaries.json",R"({"next_id":0,"records":[]})");
+ std::map<fs::path,FileProof> seedproof;for(auto n:{L"config.json",L"local-chat-history.json",L"agent-task-summaries.json"}){auto p=config/n;auto h=open_file(p);seedproof.emplace(p,file_proof(h.get(),p));}
+ mark("PRIVATE_SYNTHETIC_HISTORY_PASS");
+ Owner owner;owner.start(exe,root);
+ {Watchdog watchdog(owner);owner.resume();mark("OWNED_JOB_RESUME_PASS");auto hwnd=find_window(owner,exe);mark("OWNED_THREAD_WINDOW_PASS");inspect_ui(owner,hwnd,exe,runtime);owner.finish();mark("OWNED_APP_JOB_EXIT_PASS");}
+ auto reopen=open_file(exe);req(same_proof(orig,file_proof(image.get(),exe))&&same_proof(orig,file_proof(reopen.get(),exe)));mark("HELD_APP_IMAGE_REPROOF_PASS");
+ for(const auto&[p,before]:seedproof){auto h=open_file(p);req(same_proof(before,file_proof(h.get(),p)));}
+ mark("SYNTHETIC_HISTORY_CONFIG_AGENT_UNCHANGED_PASS");mark("PASS_NATIVE_UIA_READ_ONLY_NO_PROVIDER_PROOF");return 0;
+}
+int wmain(int argc,wchar_t**argv){try{
+ if(argc==2&&std::wstring(argv[1])==L"--preflight"){
+  req(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted");
+  interactive();(void)machine_runtime();ComScope com;ComPtr<IUIAutomation> uia;
+  hr(CoCreateInstance(CLSID_CUIAutomation8,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(uia.GetAddressOf())));
+  ComPtr<IUIAutomation2> uia2;hr(uia.As(&uia2));hr(uia2->put_AutoSetFocus(FALSE));
+  hr(uia2->put_ConnectionTimeout(1000));hr(uia2->put_TransactionTimeout(3000));
+  mark("PREFLIGHT_INSTALLED_SDK_UIA_RUNTIME_PASS");return 0;
+ }
+ return run(argc,argv);
+}catch(...){mark("HOLD");return 1;}}
