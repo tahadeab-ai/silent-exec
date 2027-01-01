@@ -43,6 +43,10 @@ import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.exec.StrictCaptureSession
+import com.silentexec.android.exec.StrictCapturePhase
+import com.silentexec.android.exec.StrictCaptureReason
+import com.silentexec.android.exec.StrictCaptureLifecycleDiagnostic
+import com.silentexec.android.exec.StrictCaptureClearDiagnostic
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.SilentExecSessionViewModel
@@ -358,11 +362,24 @@ class StrictForegroundProductFixtureTest {
                     activity.lifecycle.currentState == Lifecycle.State.RESUMED && vm.hasRuntimeAdmission()
             } && exactRoot(ctx.packageName) != null
 
-            fun prepare(): Job {
+            data class ArmedScope(val work: Job, val reservation: Job, val session: StrictCaptureSession)
+            val seenScopes = mutableListOf<ArmedScope>()
+
+            fun currentCaptureSession(): StrictCaptureSession = main {
+                MainActivity::class.java.getDeclaredField("captureSession").let {
+                    it.isAccessible = true
+                    requireNotNull(it.get(activity) as? StrictCaptureSession)
+                }
+            }
+
+            fun prepare(): ArmedScope {
                 assertTrue("Exact original host ready", await(8_000L) { hostFocused() })
                 touch("Inspect an app (read-only)")
                 compose.onNodeWithText("Read-only screen inspection").assertIsDisplayed()
                 val reservation = ownedJob(activity, "captureReservation")
+                val session = currentCaptureSession()
+                assertTrue("Fresh open capture scope", session.isOpen() &&
+                    seenScopes.none { it.session === session || it.reservation === reservation || it.work === reservation })
                 assertTrue("Whole-page owner blocks competing runtime work",
                     vm.agentModelWork.hasOutstandingWork() && reservation.isActive)
                 val probe = MainActivity::class.java.getDeclaredMethod("submitAgentUiGoal",
@@ -395,66 +412,92 @@ class StrictForegroundProductFixtureTest {
                 val work = ownedJob(activity, "captureWork")
                 assertTrue("Capture is armed but not started while host is visible", !work.isActive && !work.isCompleted)
                 assertTrue(hostFocused())
+                assertTrue("Same explicitly armed session and independently fresh worker",
+                    currentCaptureSession() === session && session.isOpen() && work !== reservation &&
+                        seenScopes.none { it.work === work || it.reservation === work })
                 noEffect(requireIdle = false)
-                return work
+                return ArmedScope(work, reservation, session).also { seenScopes.add(it) }
             }
 
             fun awaitHostReturn() {
                 assertTrue("Actual same original host resumed and focused", await(8_000L) { hostFocused() })
             }
 
-            // Positive: actual start consent, one fixed owned-target transition.
-            val positive = prepare()
-            // Keep the exact armed session reference even if Activity revokes it.
-            // Only its fixed-category diagnostic snapshot is read on wait failure.
-            val diagnosticSession = main {
-                MainActivity::class.java.getDeclaredField("captureSession").let {
-                    it.isAccessible = true
-                    requireNotNull(it.get(activity) as? StrictCaptureSession)
-                }
+            fun assertClosed(scope: ArmedScope) {
+                assertTrue("Revoked scope and both actual jobs drained", await(5_000L) {
+                    !scope.session.isOpen() && scope.work.isCompleted && scope.reservation.isCompleted &&
+                        !vm.agentModelWork.hasOutstandingWork()
+                })
+                noEffect()
             }
-            marker("actual_product_visible_review_start_and_admission_denied")
-            startOwnedTarget(alpha, signer)
-            assertTrue("Original host genuinely left foreground", await(5_000L) {
-                main { MainActivity.activeInstance === activity && !activity.hasWindowFocus() &&
-                    activity.lifecycle.currentState != Lifecycle.State.RESUMED }
-            })
-            assertTrue("Owned capture worker actually completed while target active", await(30_000L) { positive.isCompleted })
-            unchangedControls(alpha)
-            assertTrue("Target still foreground before actual Back", exactRoot(alpha) != null)
-            back()
-            awaitHostReturn()
-            try {
-                compose.waitUntil(8_000L) {
-                    compose.onAllNodesWithText("Offered controls observed:", substring = true).fetchSemanticsNodes().size == 1
+
+            // Three distinct successful capture scopes, in one isolated native
+            // invocation, same original host/profile/unchanged conversation.
+            // The fixture-owned target setup is a real activity transition,
+            // not evidence of user launcher/Recents navigation. Do not force
+            // stop, clear, retry or reuse a target if a new start is not proved.
+            var priorCount: Int? = null
+            repeat(3) { iteration ->
+                val number = iteration + 1
+                val positive = prepare()
+                marker("actual_product_repeat_${number}_visible_review_start_and_admission_denied")
+                startOwnedTarget(alpha, signer)
+                assertTrue("Original host genuinely left foreground", await(5_000L) {
+                    main { MainActivity.activeInstance === activity && !activity.hasWindowFocus() &&
+                        activity.lifecycle.currentState != Lifecycle.State.RESUMED }
+                })
+                assertTrue("Owned capture worker actually completed while target active", await(30_000L) { positive.work.isCompleted })
+                unchangedControls(alpha)
+                assertTrue("Target still foreground before actual Back", exactRoot(alpha) != null)
+                back()
+                awaitHostReturn()
+                try {
+                    compose.waitUntil(8_000L) {
+                        compose.onAllNodesWithText("Offered controls observed:", substring = true).fetchSemanticsNodes().size == 1
+                    }
+                    compose.onNodeWithText("The selected app was observed in two matching local frames.", substring = true)
+                        .assertIsDisplayed()
+                    val count = readOfferedCount(ctx.packageName)
+                    assertTrue("At least the two synthetic actionable controls, bounded offered map", count in 2..128)
+                    assertTrue("Repeated synthetic result count agrees", priorCount == null || priorCount == count)
+                    priorCount = count
+                    val completed = positive.session.diagnosticSnapshot()
+                    assertTrue("Exact recorded and published diagnostic categories",
+                        completed.worker.phase == StrictCapturePhase.RECORD &&
+                            completed.worker.reason == StrictCaptureReason.RECORDED &&
+                            completed.lifecycle == StrictCaptureLifecycleDiagnostic.PUBLISHED &&
+                            completed.clear == StrictCaptureClearDiagnostic.NONE)
+                } catch (failure: Throwable) {
+                    runCatching { reportCaptureFailure(positive.session) }.onFailure {
+                        runCatching { inst.sendStatus(2, Bundle().apply { putString("foreground_capture_redacted", "DIAGNOSTIC_UNAVAILABLE") }) }
+                    }
+                    // Never count late or missing UI as success, even if other repetitions passed.
+                    throw failure
                 }
-            } catch (failure: Throwable) {
-                runCatching { reportCaptureFailure(diagnosticSession) }.onFailure {
-                    runCatching { inst.sendStatus(2, Bundle().apply { putString("foreground_capture_redacted", "DIAGNOSTIC_UNAVAILABLE") }) }
-                }
-                // The original visible-result failure remains a failed test.
-                throw failure
+                assertTrue("Whole-page lease retained after actual worker completion",
+                    positive.reservation.isActive && vm.agentModelWork.hasOutstandingWork())
+                noEffect(requireIdle = false)
+                touch("Close")
+                assertClosed(positive)
+                marker("actual_product_repeat_${number}_count_only_return_closed")
             }
-            compose.onNodeWithText("The selected app was observed in two matching local frames.", substring = true)
-                .assertIsDisplayed()
-            val count = readOfferedCount(ctx.packageName)
-            assertTrue("At least the two synthetic actionable controls, bounded offered map", count in 2..128)
-            assertTrue("Whole-page lease retained after actual worker completion", vm.agentModelWork.hasOutstandingWork())
-            noEffect(requireIdle = false)
-            marker("actual_product_two_frames_count_only_return")
-            touch("Close")
-            assertTrue("Page and worker drained after close", await(5_000L) { !vm.agentModelWork.hasOutstandingWork() })
-            noEffect()
 
             // Stop while armed, before any target transition. Never start a model/action.
             val stopped = prepare()
             touch("Stop / close")
             assertTrue("Stopped armed lazy job drained", await(5_000L) {
-                stopped.isCompleted && !vm.agentModelWork.hasOutstandingWork()
+                stopped.work.isCompleted && !vm.agentModelWork.hasOutstandingWork()
             })
-            compose.onAllNodesWithText("Offered controls observed:", substring = true).assertCountEquals(0)
-            assertTrue(hostFocused())
-            noEffect()
+            try {
+                compose.onAllNodesWithText("Offered controls observed:", substring = true).assertCountEquals(0)
+                assertTrue(hostFocused())
+            } catch (failure: Throwable) {
+                runCatching { reportCaptureFailure(stopped.session) }.onFailure {
+                    runCatching { inst.sendStatus(2, Bundle().apply { putString("foreground_capture_redacted", "DIAGNOSTIC_UNAVAILABLE") }) }
+                }
+                throw failure
+            }
+            assertClosed(stopped)
             marker("actual_product_stop_before_switch_no_result")
 
             // Wrong owned target while awaiting alpha, then actual early Back.
@@ -465,19 +508,27 @@ class StrictForegroundProductFixtureTest {
                 main { MainActivity.activeInstance === activity && !activity.hasWindowFocus() &&
                     activity.lifecycle.currentState != Lifecycle.State.RESUMED }
             })
-            assertTrue("Early return occurs while actual worker is outstanding", early.isActive && !early.isCompleted)
+            assertTrue("Early return occurs while actual worker is outstanding", early.work.isActive && !early.work.isCompleted)
             back()
             awaitHostReturn()
-            compose.waitUntil(8_000L) {
-                compose.onAllNodesWithText("Inspection was unavailable or stopped.", substring = true).fetchSemanticsNodes().size == 1
+            try {
+                compose.waitUntil(8_000L) {
+                    compose.onAllNodesWithText("Inspection was unavailable or stopped.", substring = true).fetchSemanticsNodes().size == 1
+                }
+                compose.onNodeWithText("Inspection was unavailable or stopped.", substring = true).assertIsDisplayed()
+                compose.onAllNodesWithText("Offered controls observed:", substring = true).assertCountEquals(0)
+            } catch (failure: Throwable) {
+                runCatching { reportCaptureFailure(early.session) }.onFailure {
+                    runCatching { inst.sendStatus(2, Bundle().apply { putString("foreground_capture_redacted", "DIAGNOSTIC_UNAVAILABLE") }) }
+                }
+                throw failure
             }
-            compose.onNodeWithText("Inspection was unavailable or stopped.", substring = true).assertIsDisplayed()
-            compose.onAllNodesWithText("Offered controls observed:", substring = true).assertCountEquals(0)
             touch("Close")
             assertTrue("Early return capture drained", await(5_000L) {
-                early.isCompleted && !vm.agentModelWork.hasOutstandingWork()
+                early.work.isCompleted && !vm.agentModelWork.hasOutstandingWork()
             })
-            noEffect()
+            assertClosed(early)
+            assertEquals(5, seenScopes.size)
             marker("actual_product_early_wrong_target_return_no_result")
             marker("actual_product_read_only_state_unchanged")
         } finally {

@@ -244,10 +244,10 @@ timeout 150 "$adb_bin" -s "$serial" shell am instrument -w -r \
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
-for phase in actual_service_connected actual_product_visible_review_start_and_admission_denied actual_product_two_frames_count_only_return actual_product_stop_before_switch_no_result actual_product_early_wrong_target_return_no_result actual_product_read_only_state_unchanged; do
+for phase in actual_service_connected actual_product_repeat_1_visible_review_start_and_admission_denied actual_product_repeat_1_count_only_return_closed actual_product_repeat_2_visible_review_start_and_admission_denied actual_product_repeat_2_count_only_return_closed actual_product_repeat_3_visible_review_start_and_admission_denied actual_product_repeat_3_count_only_return_closed actual_product_stop_before_switch_no_result actual_product_early_wrong_target_return_no_result actual_product_read_only_state_unchanged; do
     [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: scoped_reader_fixture=$phase" "$report")" == 1 ]]
 done
-[[ "$(grep -c '^INSTRUMENTATION_STATUS: scoped_reader_fixture=' "$report")" == 6 ]]
+[[ "$(grep -c '^INSTRUMENTATION_STATUS: scoped_reader_fixture=' "$report")" == 10 ]]
 [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" == 1 ]]
 events="$RUNNER_TEMP/scoped-reader-activity-events.txt"
 timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S' > "$events"
@@ -256,8 +256,9 @@ timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activi
 #  MIME Type string, URI string, Flags int). ActivityRecord.logStartActivity
 # emits shortComponentName = intent.getComponent().flattenToShortString().
 # Exact AOSP r1 schema blob 40b80f75c814b8ba76e5f3a82b0b4baac3e96379.
-# Require the exact host, alpha, beta creation sequence (each setup once),
-# no foreign or duplicate component. Unknown/malformed records fail closed.
+# Require exact host, alpha, alpha, alpha, beta creations (one fresh owned
+# setup per actual switch), distinct event tokens, no extra/foreign creation.
+# Unknown/malformed records fail closed. No force-stop/reuse retry.
 # This is a bounded captured creation-event oracle, not proof of all possible
 # foreground/resume events or behavior outside the isolated test window.
 python3 - "$events" <<'PY'
@@ -268,7 +269,7 @@ from pathlib import Path
 host = "com.silentexec.android.debug/com.silentexec.android.ui.MainActivity"
 alpha = "com.silentexec.fixture.scopedreader.alpha/.ScopedFixtureActivity"
 beta = "com.silentexec.fixture.scopedreader.beta/.ScopedFixtureActivity"
-expected = [host, alpha, beta]
+expected = [host, alpha, alpha, alpha, beta]
 header = "--------- beginning of events"
 brief = re.compile(r"I/wm_create_activity\( *([1-9][0-9]{0,9})\): \[([^\[\]\r\n]*)\]")
 integer = re.compile(r"-?(?:0|[1-9][0-9]{0,9})")
@@ -280,6 +281,7 @@ def check(data):
     if any(byte != 10 and not 32 <= byte <= 126 for byte in data):
         raise ValueError("non_ascii_or_control_event_byte")
     count = 0
+    seen_tokens = set()
     seen_header = False
     for line in decoded[:-1].split("\n"):
         if line == header and not seen_header and count == 0:
@@ -299,6 +301,10 @@ def check(data):
                 raise ValueError("malformed_creation_event_integer")
         if fields[0] != "0" or int(fields[2]) < 0:
             raise ValueError("unexpected_guest_user_or_task")
+        token = int(fields[1])
+        if token in seen_tokens:
+            raise ValueError("duplicate_creation_token")
+        seen_tokens.add(token)
         if count >= len(expected) or fields[3] != expected[count]:
             raise ValueError("unexpected_creation_sequence")
         if any(field != field.strip() or '"' in field or "\\" in field for field in fields[4:7]):
@@ -311,14 +317,17 @@ def check(data):
 def line(component=host, user="0", token="123", task="42", flags="268435456"):
     return f"I/wm_create_activity(  701): [{user},{token},{task},{component},NULL,NULL,NULL,{flags}]\n"
 
-suffix = line(alpha) + line(beta)
+suffix = line(alpha, token="124") + line(alpha, token="125") + line(alpha, token="126") + line(beta, token="127")
 valid = line() + suffix
-assert check((header + "\n" + valid).encode("ascii")) == 3
-assert check(valid.encode("ascii")) == 3
-assert check((line(token="-7") + suffix).replace("  701", "2147483647").encode("ascii")) == 3
+assert check((header + "\n" + valid).encode("ascii")) == 5
+assert check(valid.encode("ascii")) == 5
+assert check((line(token="-7") + suffix).replace("  701", "2147483647").encode("ascii")) == 5
 denied = [
     "", header + "\n", valid.rstrip("\n"), line(), line() + line(alpha),
     line(alpha) + line() + line(beta), line() + line(beta) + line(alpha),
+    line() + line(alpha, token="124") + line(alpha, token="125") + line(beta, token="127"),
+    line() + line(alpha, token="124") + line(beta, token="125") + line(alpha, token="126") + line(alpha, token="127"),
+    line() + line(alpha, token="124") + line(alpha, token="124") + line(alpha, token="126") + line(beta, token="127"),
     valid + line(alpha), valid + line(), valid + line("com.example.foreign/.Main"),
     line("com.example.foreign/.Main") + suffix,
     line().replace("wm_create_activity", "am_create_activity") + suffix,
@@ -352,4 +361,4 @@ echo 'SCOPED_READER_EXACT_TEST_SETUP_CREATIONS'
 offline
 [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
 [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]
-echo 'STRICT_FOREGROUND_PRODUCT_CASE_PASS'
+echo 'STRICT_FOREGROUND_PRODUCT_REPEATABILITY_PASS'
