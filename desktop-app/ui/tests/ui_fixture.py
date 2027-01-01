@@ -213,16 +213,33 @@ MOCK = r"""
         throw new Error("Local model reached its response limit (512 prediction tokens); reply was not saved.");
       }
       const text=request.attachment ? evidence.get(request.attachment.attachment_id) : null;
-      const answer=text ? "Synthetic reply: "+text : "No directly selected file";
+      const answer=text ? (request.mode==="staleAttachmentResult" ? "Synthetic repeated reply: "+text : "Synthetic reply: "+text) : "No directly selected file";
       // Preview deliberately differs from authoritative reply: never persist
       // UI-assembled stream text when the real final session is returned.
       delta(" continuation");
       const item=request.target;
+      const oldSession=request.mode==="staleAttachmentResult" ? structuredClone(item) : null;
       item.title=item.title || request.input;
       item.messages.push({role:"user",content:request.input},{role:"assistant",content:answer});
       item.last_attachment=request.attachment ? {reference:request.attachment,included_text_bytes:new TextEncoder().encode(text).length,source_text_bytes:new TextEncoder().encode(text).length} : null;
       const receipt=finish(request,"committed"); end();
       const result={receipt,session:structuredClone(item)};
+      if(request.mode==="mismatchedAttachmentResult") {
+        if(!request.attachment || !result.session.last_attachment) throw new Error("Synthetic mismatch requires attached turn");
+        // Corrupt only the returned DTO, never native/mock authoritative state.
+        result.session.last_attachment.reference.attachment_id++;
+      }
+      if(request.mode==="staleAttachmentResult") {
+        if(!oldSession || !request.attachment || oldSession.messages.at(-2)?.content!==request.input ||
+          oldSession.last_attachment?.reference.session_id!==request.attachment.session_id ||
+          oldSession.last_attachment?.reference.attachment_id!==request.attachment.attachment_id ||
+          oldSession.last_attachment?.source_text_bytes!==item.last_attachment?.source_text_bytes ||
+          oldSession.last_attachment?.included_text_bytes!==item.last_attachment?.included_text_bytes)
+          throw new Error("Synthetic stale DTO requires repeated attached question and identical file receipt");
+        // The current committed ticket and authoritative state are valid,
+        // but the returned DTO is an exact snapshot from the previous turn.
+        result.session=oldSession;
+      }
       if(request.mode==="lostResult") {
         await waitFor("lostResultResume");
         controls.lostReturned=structuredClone(request.ticket);
@@ -491,9 +508,28 @@ def run(output):
                 expect(narrow_message).to_have_value("")
                 first.click()
                 narrow_message.fill("متابعة")
+                prior_lists=page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_list').length")
+                page.evaluate("window.__fixtureStream.mode='mismatchedAttachmentResult'")
                 page.get_by_role("button",name="إرسال",exact=True).click()
                 expect(page.get_by_text("Synthetic reply: synthetic-9021",exact=True)).to_have_count(2)
                 expect(page.get_by_text("نص الملف المرسل في آخر طلب (بايت): 14/14",exact=True)).to_have_count(1)
+                assert page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_list').length")==prior_lists+1
+                expect(first).to_have_attribute("aria-pressed","false")
+                # Same question + same selected attachment + same byte
+                # receipt, but an older DTO accompanies the new committed ticket.
+                first.click()
+                narrow_message.fill("متابعة")
+                prior_lists=page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_list').length")
+                prior_reserves=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")
+                page.evaluate("window.__fixtureStream.mode='staleAttachmentResult'")
+                page.get_by_role("button",name="إرسال",exact=True).click()
+                expect(page.get_by_text("Synthetic repeated reply: synthetic-9021",exact=True)).to_be_visible()
+                expect(page.get_by_text("Synthetic reply: synthetic-9021",exact=True)).to_have_count(2)
+                expect(narrow_message).to_have_value("")
+                expect(first).to_have_attribute("aria-pressed","false")
+                assert page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_list').length")==prior_lists+1
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==prior_reserves+1
+                page.evaluate("window.__fixtureStream.mode='normal'")
                 # Four long filenames, receipt, warning, draft, short screen,
                 # and RTL: composer/send must be fully inside the viewport.
                 narrow_message.fill("مسودة مؤقتة لا تضيع")
@@ -529,7 +565,7 @@ def run(output):
                 expect(page.get_by_text("Synthetic reply: synthetic-9021",exact=True)).to_have_count(2)
                 synthetic=page.evaluate("window.__fixtureChatCalls")
                 sends=[c for c in synthetic if c["cmd"]=="local_chat_stream_reserve"]
-                assert len(sends)==3 and all(c["args"]["attachment"]["session_id"]==int(tmp_value) for c in sends)
+                assert len(sends)==4 and all(c["args"]["attachment"]["session_id"]==int(tmp_value) for c in sends)
                 assert all(c["args"]["attachment"]["attachment_id"]==1 for c in sends)
                 assert not any(c["cmd"]=="local_chat_temporary_close" for c in synthetic)
                 checks += ["temporary-explicit-selection-retry-followup", "temporary-cancel-remove-draft-isolation"]

@@ -69,6 +69,8 @@ interface StreamRun {
   input: string;
   model: string;
   attachment: AttachmentRef | null;
+  attachmentTextBytes: number | null;
+  priorMessages: readonly Readonly<LocalChatMessage>[];
   temporary: boolean;
   ticket: StreamTicket | null;
   channel?: Channel<StreamDelta>;
@@ -100,6 +102,17 @@ function sameTicket(left: StreamTicket | null | undefined, right: StreamTicket |
 function validTicket(value: StreamTicket | null | undefined, sessionId: number): value is StreamTicket {
   return Boolean(value && Number.isSafeInteger(value.session_id) && value.session_id === sessionId &&
     Number.isSafeInteger(value.request_id) && value.request_id > 0);
+}
+function matchesAttachmentReceipt(candidate: LocalChatSession, run: StreamRun): boolean {
+  const receipt = candidate.last_attachment;
+  if (!run.attachment) return receipt == null;
+  return Boolean(receipt && receipt.reference &&
+    receipt.reference.session_id === run.attachment.session_id &&
+    receipt.reference.attachment_id === run.attachment.attachment_id &&
+    Number.isSafeInteger(receipt.included_text_bytes) && receipt.included_text_bytes > 0 &&
+    Number.isSafeInteger(receipt.source_text_bytes) &&
+    receipt.source_text_bytes === run.attachmentTextBytes &&
+    receipt.included_text_bytes <= receipt.source_text_bytes);
 }
 function validOutcome(value: unknown): value is StreamOutcome {
   return value === "committed" || value === "cancelled" || value === "failed" || value === "length_limited";
@@ -355,7 +368,10 @@ export function ChatView({ model, isArabic }: Props) {
       try {
         const matches = (candidate: LocalChatSession | undefined) => Boolean(candidate &&
           candidate.id === run.targetId && Boolean(candidate.temporary) === run.temporary &&
-          Array.isArray(candidate.messages) && candidate.messages.length >= 2 &&
+          matchesAttachmentReceipt(candidate, run) &&
+          Array.isArray(candidate.messages) && candidate.messages.length === run.priorMessages.length + 2 &&
+          run.priorMessages.every((prior, index) => candidate.messages[index]?.role === prior.role &&
+            candidate.messages[index]?.content === prior.content) &&
           candidate.messages[candidate.messages.length - 2]?.role === "user" &&
           candidate.messages[candidate.messages.length - 2]?.content === run.input &&
           candidate.messages[candidate.messages.length - 1]?.role === "assistant" &&
@@ -498,6 +514,10 @@ export function ChatView({ model, isArabic }: Props) {
     const run: StreamRun = {
       targetId: session?.id ?? null, draft, input, model,
       attachment: session?.temporary ? (selectedAttachment?.reference ?? null) : null,
+      attachmentTextBytes: session?.temporary ? (selectedAttachment?.text_bytes ?? null) : null,
+      // Capture an independent append-only prefix before reserving. An old
+      // DTO may have the same question, file and byte receipt as this turn.
+      priorMessages: (session?.messages ?? []).map(({ role, content }) => ({ role, content })),
       temporary: Boolean(session?.temporary),
       ticket: null, sequence: 0, preview: "", previewInvalid: false, phase: "reserving",
       stopWanted: false, stopPending: false, checking: false, settling: false,
@@ -775,7 +795,7 @@ export function ChatView({ model, isArabic }: Props) {
                   </div>
                 )}
                 <p>{selectedAttachment ? t("سيُرسل جزء من نص الملف المحدد إلى خادم Ollama في الطلب التالي فقط، وفق ميزانية السياق.", "Selected raw file text will be sent to your Ollama server for the next request only, within the context budget.")
-                  : t("اختر ملفًا لإرسال نصه إلى Ollama في الطلب التالي؛ قد يُختصر النص.", "Select a file to send its text to Ollama for the next request; text may be truncated.")}</p>
+                  : t("اختر ملفًا لإرسال نصه إلى Ollama في الطلب التالي؛ وللمتابعة اختر الملف نفسه مجددًا. قد يُختصر النص.", "Choose a file for the next request to Ollama; select it again for a follow-up. Text may be truncated.")}</p>
                 <p>{t("إلغاء تحديد الملف أو إزالته يمنع إدراج نصه مباشرةً في الطلبات التالية. قد تبقى الاقتباسات السابقة في سجل المحادثة المؤقتة وتُرسل ضمن سياق الرسائل. أغلق المحادثة للتخلص من هذا السياق في SilentExec.",
                   "Deselecting or removing a file stops direct inclusion of its raw text in later requests. Earlier quotes may remain in chat history and be sent as conversation context. Close the temporary chat to discard that context in SilentExec.")}</p>
                 {session.last_attachment && <p role="status">{t("نص الملف المرسل في آخر طلب (بايت): ", "File text included in the last request (bytes): ")}

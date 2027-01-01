@@ -839,6 +839,97 @@ mod tests {
         assert!(!String::from_utf8(saved).unwrap().contains(MARKER));
     }
     #[test]
+    fn temporary_real_stream_reselects_csv_and_removal_keeps_only_prior_quotes() {
+        let dir = FixtureDir::new(); let path = dir.path();
+        let mut h = History::default(); let durable_id = create_session(&mut h).unwrap().id;
+        save(&path, &h).unwrap();
+        let saved = fs::read(&path).unwrap();
+        let store = ChatStore::default(); let mut temp = store.0.lock().unwrap(); let ctl = &store.1;
+        let id = temp.create().unwrap().id;
+        let other_id = temp.create().unwrap().id;
+        const SOURCE: &str = "sku,notes\nA1,بيانات fixture-raw-not-quoted";
+        const QUESTION: [&str; 3] = ["Read the row", "Repeat the row", "What was quoted earlier?"];
+        const ANSWER: [&str; 3] = ["Row A1", "Row A1 again", "Earlier quote: A1"];
+        let imported = temp.add(id, "fixture.csv", SOURCE.as_bytes()).unwrap();
+        let reference = imported.attachments[0].reference;
+        assert_eq!(imported.attachments[0].text_bytes, SOURCE.len());
+        assert!(!serde_json::to_string(&imported).unwrap().contains("fixture-raw-not-quoted"));
+        assert!(reserve(&mut temp, &path, ctl, other_id, "wrong session".into(), MODEL.into(), Some(reference)).is_err());
+        assert!(reserve(&mut temp, &path, ctl, durable_id, "wrong kind".into(), MODEL.into(), Some(reference)).is_err());
+        assert!(ctl.registry.current().unwrap().is_none());
+        for turn in 0..3 {
+            let selected = if turn == 2 {
+                temp.remove(id, reference).unwrap();
+                assert!(reserve(&mut temp, &path, ctl, id, "stale file".into(), MODEL.into(), Some(reference)).is_err());
+                assert!(ctl.registry.current().unwrap().is_none());
+                None
+            } else { Some(reference) };
+            let ticket = reserve(&mut temp, &path, ctl, id, QUESTION[turn].into(), MODEL.into(), selected).unwrap();
+            let (listener, port) = listener(); let (tx, rx) = mpsc::channel();
+            thread::scope(|scope| {
+                let server = scope.spawn(move || {
+                    serve_tags(&listener); serve_show(&listener);
+                    let (mut chat, body) = accept(&listener, "/api/chat");
+                    assert_eq!(body["model"], MODEL);
+                    assert_eq!(body["stream"], true);
+                    assert!(body.get("tools").is_none());
+                    let messages = body["messages"].as_array().unwrap();
+                    let start = if selected.is_some() { 1 } else { 0 };
+                    assert_eq!(messages.len(), start + 2 * turn + 1);
+                    for previous in 0..turn {
+                        assert_eq!(messages[start + previous * 2], json!({"role":"user","content":QUESTION[previous]}));
+                        assert_eq!(messages[start + previous * 2 + 1], json!({"role":"assistant","content":ANSWER[previous]}));
+                    }
+                    let last = messages.last().unwrap();
+                    assert_eq!(last["role"], "user");
+                    if selected.is_some() {
+                        assert_eq!(messages[0]["role"], "system");
+                        let payload: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+                        assert_eq!(payload["question"], QUESTION[turn]);
+                        assert_eq!(payload["attachment"], json!({"kind":"csv_text","source_text_bytes":SOURCE.len(),
+                            "included_text_bytes":SOURCE.len(),"truncated":false,"text":SOURCE}));
+                    } else {
+                        assert_eq!(last["content"], QUESTION[turn]);
+                        assert!(!body.to_string().contains("fixture-raw-not-quoted"));
+                    }
+                    chat.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
+                    chunk(&mut chat, &frame(ANSWER[turn], false));
+                    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                    chunk(&mut chat, &frame("", true));
+                    chat.write_all(b"0\r\n\r\n").unwrap();
+                });
+                let mut first = true;
+                let result = run(&mut temp, &path, ctl, ticket, port, |delta| {
+                    if first { assert_eq!(delta, ANSWER[turn]); first = false; tx.send(()).unwrap(); }
+                    Ok(())
+                }, || Ok(())).unwrap();
+                assert_eq!(result.receipt.outcome, Outcome::Committed);
+                assert_eq!(result.session.messages.len(), 2 * (turn + 1));
+                assert_eq!(result.session.messages.last().unwrap().content, ANSWER[turn]);
+                if selected.is_some() {
+                    let receipt = result.session.last_attachment.unwrap();
+                    assert_eq!(receipt.reference, reference);
+                    assert_eq!(receipt.source_text_bytes, SOURCE.len());
+                    assert_eq!(receipt.included_text_bytes, SOURCE.len());
+                } else {
+                    assert!(result.session.last_attachment.is_none());
+                    assert!(result.session.attachments.is_empty());
+                }
+                server.join().unwrap();
+            });
+            assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::Committed);
+            assert_eq!(fs::read(&path).unwrap(), saved);
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        }
+        assert!(temp.find_mut(other_id).unwrap().session.messages.is_empty());
+        temp.close(id).unwrap();
+        assert!(temp.find_mut(id).is_err());
+        assert!(TemporaryChats::default().entries.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert!(!String::from_utf8(saved).unwrap().contains("fixture-raw-not-quoted"));
+    }
+
+    #[test]
     fn real_stream_model_revalidation_failure_keeps_durable_history() {
         let dir = FixtureDir::new(); let path = dir.path();
         let mut h = History::default(); let id = create_session(&mut h).unwrap().id; save(&path, &h).unwrap();
