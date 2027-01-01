@@ -7,7 +7,7 @@
 //! Never serialize the evidence model to renderer IPC; use AttachmentMetadata.
 #[cfg(test)]
 #[path = "agent_readonly_workspace.rs"]
-mod agent_readonly_workspace;
+pub(crate) mod agent_readonly_workspace;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

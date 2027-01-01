@@ -1370,4 +1370,7 @@ mod tests {
         assert_eq!(registry.settle_failure(ticket).unwrap().outcome, Outcome::Cancelled);
     }
 
+    mod readonly_workspace_loopback {
+        include!("agent_readonly_workspace_loopback.rs");
+    }
 }
