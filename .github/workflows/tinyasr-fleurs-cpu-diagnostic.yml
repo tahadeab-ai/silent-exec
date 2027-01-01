@@ -1,4 +1,4 @@
-name: TinyASR frozen bilingual host CPU diagnostic
+name: TinyASR no-weight direct-link dependency diagnostic
 on:
   push:
     branches: [test/cloud-tinyasr-fleurs-diagnostic-v1]
@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
           submodules: false
           lfs: false
-      - name: Admit only dedicated first-attempt three-file source
+      - name: Admit only one-file diagnostic on exact failed source
         shell: bash
         run: |
           set -euo pipefail
@@ -28,20 +28,17 @@ jobs:
           test "$GITHUB_REF" = refs/heads/test/cloud-tinyasr-fleurs-diagnostic-v1
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$(git -C project-src rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C project-src show -s --format=%P HEAD)" = 28cd6ed4b8576295e617c49905a3fe900c4cf298
+          test "$(git -C project-src show -s --format=%P HEAD)" = c065d5919533a2b862f74d14a3b0366bb4069f8a
           test "$GITHUB_WORKFLOW_REF" = tahadeab-ai/silent-exec/.github/workflows/tinyasr-fleurs-cpu-diagnostic.yml@refs/heads/test/cloud-tinyasr-fleurs-diagnostic-v1
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           test -z "$(git -C project-src status --porcelain)"
-          test "$(git -C project-src diff --name-status --no-renames HEAD^ HEAD)" = "$(printf 'A\t%s\n' \
-            '.github/workflows/tinyasr-fleurs-cpu-diagnostic.yml' \
-            'scripts/voice-research/tinyasr_fleurs_cpu.py' \
-            'scripts/voice-research/tinyasr_fleurs_driver.c')"
+          test "$(git -C project-src diff --name-status --no-renames HEAD^ HEAD)" = "$(printf 'M\t%s\n' '.github/workflows/tinyasr-fleurs-cpu-diagnostic.yml')"
           for file in .github/workflows/tinyasr-fleurs-cpu-diagnostic.yml scripts/voice-research/tinyasr_fleurs_cpu.py scripts/voice-research/tinyasr_fleurs_driver.c; do
             test -f "project-src/$file" && test ! -L "project-src/$file"
             test "$(git -C project-src ls-tree HEAD "$file" | awk '{print $1}')" = 100644
             test "$(git hash-object "project-src/$file")" = "$(git -C project-src rev-parse "HEAD:$file")"
-            test -z "$(git -C project-src ls-tree HEAD^ "$file")"
           done
+          test "$(git -C project-src rev-parse HEAD^:.github/workflows/tinyasr-fleurs-cpu-diagnostic.yml)" = 0f9656b4319a804f79a8058305ccf6f19bf4c90a
           test "$(git hash-object project-src/scripts/voice-research/tinyasr_fleurs_cpu.py)" = 65695382b84d21add6d23a08cbfc450fa48fdf94
           test "$(git hash-object project-src/scripts/voice-research/tinyasr_fleurs_driver.c)" = 6aa1c0c798c3cef3b3c35b693d000e9e7a3999e6
           printf '%s  %s\n' ead6a68b99bcfd0e2bfaaffd09f4842e1c3656da54f33fe213e4745fd506b906 project-src/scripts/voice-research/tinyasr_fleurs_cpu.py | sha256sum -c -
@@ -81,11 +78,12 @@ jobs:
             /scripts/whisper_bilingual_validation.py
             /scripts/whisper_bilingual_validation_lock.json
             /scripts/whisper_vad_locked_gate.py
-      - name: Verify source closure, offline CPU build, frozen public intake and one isolated diagnostic
+      - name: Verify unchanged source, containment and direct-link dependency receipt only
         shell: bash
         run: |
           set -euo pipefail
           umask 077
+          echo TINYASR_LINK_DIAGNOSTIC_ONLY_BEGIN_NO_MODEL_OR_AUDIO
           test "$(uname -m)" = x86_64
           grep -qw avx2 /proc/cpuinfo
           test "$(git -C asr-source rev-parse HEAD)" = 388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454
@@ -234,7 +232,80 @@ jobs:
             -lgcc_s -lutil -lrt -pthread -lm -ldl -o "$WORK/tinyasr-driver"
           test -x "$WORK/tinyasr-driver"
           # No ONNX Runtime, ggml, external recognizer, or plugin library link.
-          readelf -d "$WORK/tinyasr-driver" | awk '/NEEDED/ {print $5}' > "$WORK/link.private"
+          readelf -d "$WORK/tinyasr-driver" > "$WORK/readelf.private"
+          awk '/NEEDED/ {print $5}' "$WORK/readelf.private" > "$WORK/link.private"
+          # Independently parse direct DT_NEEDED tags as a diagnostic receipt.
+          # Never execute ldd or the linked executable, resolve a library path,
+          # print raw readelf text, or permit a new dependency.
+          python3 -B -I - "$WORK/readelf.private" "$WORK/link.private" "$WORK/target/release/libtinyasr.a" "$WORK/tinyasr-driver" <<'PY'
+          import hashlib,pathlib,re,sys
+          dynamic,legacy,archive,binary=map(pathlib.Path,sys.argv[1:])
+          tag=re.compile(rb"^\s*0x0*1\s+\(NEEDED\)\s+Shared library:\s+\[([A-Za-z0-9][A-Za-z0-9._+-]{0,95})\]\s*$")
+          def direct_tags(raw):
+              if not 0<len(raw)<=65536:
+                  raise ValueError("bounded dynamic table")
+              results=[]
+              for row in raw.splitlines():
+                  if b"(NEEDED)" in row:
+                      m=tag.fullmatch(row)
+                      if m is None:
+                          raise ValueError("unexpected DT_NEEDED layout")
+                      results.append(m[1])
+              if not 1<=len(results)<=32 or len(set(results))!=len(results):
+                  raise ValueError("invalid direct dependency count")
+              return results
+          def legacy_tokens(raw):
+              if not 0<len(raw)<=4096:
+                  raise ValueError("bounded legacy token list")
+              rows=raw.splitlines()
+              if not 1<=len(rows)<=32 or any(not re.fullmatch(rb"\[[A-Za-z0-9][A-Za-z0-9._+-]{0,95}\]",r) for r in rows):
+                  raise ValueError("unexpected legacy token layout")
+              return [r[1:-1] for r in rows]
+          # No model input; parser self-checks use literal synthetic tags only.
+          sample=b" 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\n"
+          assert direct_tags(sample)==legacy_tokens(b"[libc.so.6]\n")==[b"libc.so.6"]
+          assert direct_tags(sample.replace(b"libc.so.6",b"libunknown.so.99"))==[b"libunknown.so.99"]
+          for invalid in (sample.replace(b"libc.so.6",b"../libc.so.6"),sample+sample,sample.replace(b"Shared library:",b"malformed:"),sample.replace(b"libc.so.6",b"A"*97)):
+              try: direct_tags(invalid)
+              except ValueError: pass
+              else: raise AssertionError("parser accepted invalid tag")
+          try: legacy_tokens(b"library:\n")
+          except ValueError: pass
+          else: raise AssertionError("legacy parser accepted invalid token")
+          print("TINYASR_LINK_RECEIPT_PARSER_SELF_TEST_OK")
+          def bounded_read(p,limit):
+              with p.open("rb") as f: data=f.read(limit+1)
+              if not 0<len(data)<=limit: raise ValueError("input bounds")
+              return data
+          def digest(p):
+              h=hashlib.sha256()
+              size=0
+              with p.open("rb") as f:
+                  for chunk in iter(lambda:f.read(1048576),b""):
+                      size+=len(chunk)
+                      if size>536870912: raise ValueError("binary bounds")
+                      h.update(chunk)
+              if size==0: raise ValueError("empty binary")
+              return h.hexdigest(),size
+          try:
+              raw=bounded_read(dynamic,65536)
+              names=direct_tags(raw)
+              ar_sha,ar_size=digest(archive)
+              exe_sha,exe_size=digest(binary)
+              print(f"TINYASR_DIRECT_LINK_RECEIPT archive_sha256={ar_sha} archive_bytes={ar_size} executable_sha256={exe_sha} executable_bytes={exe_size} dynamic_table_sha256={hashlib.sha256(raw).hexdigest()} count={len(names)}")
+              for name in names:
+                  print("TINYASR_DIRECT_DT_NEEDED soname="+name.decode("ascii"))
+              legacy_raw=bounded_read(legacy,4096)
+              try: match=legacy_tokens(legacy_raw)==names
+              except ValueError: match=False
+              print("TINYASR_LEGACY_TOKEN_LAYOUT_MATCH="+str(int(match)))
+              if not match: sys.exit(1)
+          except (OSError,ValueError):
+              print("TINYASR_DIRECT_LINK_RECEIPT_INVALID")
+              sys.exit(1)
+          # Format mismatch fails above. The original policy gate below is unchanged.
+          # Neither matching extraction nor known SONAMEs qualifies a model.
+          PY
           test -s "$WORK/link.private"
           while IFS= read -r lib; do
             case "$lib" in
@@ -244,37 +315,8 @@ jobs:
           done < "$WORK/link.private"
           printf 'TINYASR_CPU_DRIVER_BUILT sha256=%s\n' "$(sha256sum "$WORK/tinyasr-driver" | awk '{print $1}')"
           BUILD
-          # Exactly the previous public, byte-locked validation cohort. Acquire
-          # only after source build admission; no replacement when any byte drifts.
-          env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$work/home" LC_ALL=C.UTF-8 \
-            python3 -B -I "$script" prepare --locked-scripts "$locked" \
-            --fixtures "$work/fixtures" --models "$work/models"
-          # timeout runs inside the isolated unprivileged namespace: TERM
-          # reaches the Python supervisor directly, then the owned group is
-          # killed/reaped. SIGKILL fallback triggers the driver's verified
-          # kernel parent-death signal even if Python cannot run finally.
-          set +e
-          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$work/home" LC_ALL=C.UTF-8 \
-            /usr/bin/timeout --signal=TERM --kill-after=15s 600s \
-            python3 -B -I "$script" evaluate --locked-scripts "$locked" \
-            --fixtures "$work/fixtures" --models "$work/models" \
-            --driver "$work/tinyasr-driver" --host-netns "$host_netns" \
-            --settlement-file "$work/evaluation-settlement"
-          evaluation_status=$?
-          set -e
-          case "$evaluation_status" in
-            0|1|2)
-              # A wrapper exit code alone is not proof that Python reached a
-              # settled result. Require its exclusive bounded matching receipt.
-              test -f "$work/evaluation-settlement" && test ! -L "$work/evaluation-settlement"
-              test "$(stat -c %s "$work/evaluation-settlement")" -le 64
-              printf 'TINYASR_EVALUATION_SETTLED status=%s\n' "$evaluation_status" | cmp - "$work/evaluation-settlement"
-              cleanup_safe=1
-              ;;
-            *) echo TINYASR_EVALUATION_SETTLEMENT_UNCONFIRMED; exit "$evaluation_status" ;;
-          esac
-          test "$evaluation_status" = 0 || exit "$evaluation_status"
-          echo TINYASR_HOST_ONLY_CPU_GATE_PASSED
-          # No artifact, APK, release, model distribution, Android wiring, or
-          # runtime cancellation claim. Cleanup only on settled return statuses.
+          # No acquisition or evaluation branch exists in this workflow.
+          test ! -e "$work/models" && test ! -e "$work/fixtures"
+          test ! -e "$work/evaluation-settlement"
+          cleanup_safe=1
+          echo TINYASR_LINK_DIAGNOSTIC_ONLY_NO_MODEL_AUDIO_OR_EVALUATION
