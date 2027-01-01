@@ -212,8 +212,9 @@ mod tests {
             let runtime_ids = all_runtime_files(&runtime,&acl,None)?;
             let model_id = write_fixture(&model_path,&acl,TINY_BYTES)?;
             let before = directory_names(&root.path)?;
-            let runtime_before = directory_names(&runtime.path)?;
+            let runtime_before = folder_names(&runtime.path,Inventory::Synthetic)?;
             let model_before = directory_names(&model.path)?;
+            eprintln!("SILENTEXEC_RETAINED_INPUTS_FIXTURE_INVENTORY_SNAPSHOT_READ");
 
             // The user-selected approved route cannot accept the inert
             // synthetic runtime even if its ACL and model path are valid.
@@ -226,7 +227,7 @@ mod tests {
                 owner.runtime.files.len() == 4 && owner.server_index == 0 &&
                 owner.runtime.files[owner.server_index].pin.name == "fixture-server.exe" &&
                 directory_names(&root.path)? == before &&
-                directory_names(&runtime.path)? == runtime_before &&
+                folder_names(&runtime.path,Inventory::Synthetic)? == runtime_before &&
                 directory_names(&model.path)? == model_before,
                 "Retained fixture copy-free original namespace differs")?;
             original_holds(&owner,model_id,&runtime_ids)?;
