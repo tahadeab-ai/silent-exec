@@ -72,7 +72,9 @@ impl TargetKind {
 fn reopen(file: &File, access: u32, share: u32, kind: TargetKind) -> Result<File> {
     // Never open a deletion target by path or FileID. The original object
     // stays alive through the anchor creation and exclusive re-open.
-    let stage = if access == FILE_READ_ATTRIBUTES { "REOPEN_METADATA" } else { "REOPEN_EXCLUSIVE" };
+    let stage = if access == FILE_READ_ATTRIBUTES { "REOPEN_METADATA" }
+        else if access == GENERIC_READ && share == 1 { "REOPEN_AUTH_READ" }
+        else { "REOPEN_EXCLUSIVE" };
     diag_stage(stage);
     let raw = unsafe { ReOpenFile(file.as_raw_handle(), access, share, kind.flags()) };
     if raw.is_null() || raw as isize == -1 {
@@ -220,6 +222,9 @@ fn check_file_bytes(file: &File, deadline: Instant) -> Result<()> {
         "Native cleanup file digest differs")
 }
 
+// The credential variant can only be constructed inside the private synthetic auth child.
+enum FileProof { Fixture, Auth(auth_fixture::AuthEvidence) }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase { Held, Anchored, Quarantined, AcceptedAwaitingAbsence, Removed }
 
@@ -237,6 +242,7 @@ struct CleanupAnchor {
     anchor: Option<File>,
     marked: Option<File>,
     phase: Phase,
+    file_proof: Option<FileProof>,
 }
 
 impl CleanupAnchor {
@@ -249,14 +255,22 @@ impl CleanupAnchor {
         acl.verify(&input.file, false)?;
         let HeldInput { path, ancestors, file, id, .. } = input;
         Ok(Self { path, id, kind: TargetKind::File, ancestors, acl,
-            hold: Some(file), anchor: None, marked: None, phase: Phase::Held })
+            hold: Some(file), anchor: None, marked: None, phase: Phase::Held,
+            file_proof: Some(FileProof::Fixture) })
     }
     fn directory(held: HeldDir, ancestors: Vec<HeldDir>, acl: OwnerAcl) -> Result<Self> {
         held.verify()?;
         acl.verify(&held.file, true)?;
         let HeldDir { path, file, id } = held;
         Ok(Self { path, id, kind: TargetKind::Directory, ancestors, acl,
-            hold: Some(file), anchor: None, marked: None, phase: Phase::Held })
+            hold: Some(file), anchor: None, marked: None, phase: Phase::Held,
+            file_proof: None })
+    }
+    fn verify_file_bytes(&self, file: &File, deadline: Instant) -> Result<()> {
+        match self.file_proof.as_ref().ok_or("Native cleanup file proof unavailable")? {
+            FileProof::Fixture => check_file_bytes(file, deadline),
+            FileProof::Auth(evidence) => evidence.verify(&self.path, file, deadline),
+        }
     }
     fn verify_parent(&self) -> Result<()> {
         diag_stage("PARENT_REPROOF");
@@ -294,7 +308,7 @@ impl CleanupAnchor {
             check_identity(hold, self.id, self.kind, &self.path)?;
             diag_stage("INSTALL_HOLD_ACL");
             self.acl.verify(hold, self.kind.directory())?;
-            if !self.kind.directory() { check_file_bytes(hold, deadline)?; }
+            if !self.kind.directory() { self.verify_file_bytes(hold, deadline)?; }
             let anchor = reopen(hold, FILE_READ_ATTRIBUTES, SHARE_ALL, self.kind)?;
             // Compare two simultaneous live handles before transferring.
             diag_stage("INSTALL_LIVE_ID_PAIR");
@@ -368,7 +382,7 @@ impl CleanupAnchor {
             if self.kind.directory() {
                 check_empty_dir_handle(&exclusive)?;
             } else {
-                check_file_bytes(&exclusive, deadline)?;
+                self.verify_file_bytes(&exclusive, deadline)?;
             }
             self.verify_parent()?;
             diag_stage("MARK_FINAL_LIVE_ID_PAIR");
@@ -990,3 +1004,6 @@ mod tests {
     }
 
 }
+
+#[path = "chat_native_auth_fixture.rs"]
+mod auth_fixture;
