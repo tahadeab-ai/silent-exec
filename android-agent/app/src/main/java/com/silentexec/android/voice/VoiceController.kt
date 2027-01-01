@@ -30,16 +30,16 @@ enum class VoicePhase {
 private data class VoiceError(val message: String, val recognitionLanguageSpecific: Boolean)
 
 class VoiceUiState {
-    private var overlayOpen by mutableStateOf(false)
+    private var overlayVisibleState by mutableStateOf(false)
     private var currentPhase by mutableStateOf(VoicePhase.IDLE)
     private var actionGeneration by mutableStateOf(Any())
 
     var isOverlayOpen: Boolean
-        get() = overlayOpen
+        get() = overlayVisibleState
         set(value) {
-            if (overlayOpen == value) return
+            if (overlayVisibleState == value) return
             invalidateRenderedActions()
-            overlayOpen = value
+            overlayVisibleState = value
         }
     var phase: VoicePhase
         get() = currentPhase
