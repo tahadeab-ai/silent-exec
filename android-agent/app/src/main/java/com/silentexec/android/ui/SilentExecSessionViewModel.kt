@@ -736,6 +736,11 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
     // Cancellation is not drain. Keep the reservation until completion runs.
     fun hasOutstandingWork(): Boolean = synchronized(lock) { outstanding.isNotEmpty() }
 
+    /** Admission checks for a single owner may exclude only its own exact jobs. */
+    fun hasOutstandingWorkExcept(vararg owned: Job?): Boolean = synchronized(lock) {
+        outstanding.any { candidate -> owned.none { it === candidate } }
+    }
+
     // Diagnostic admission and Agent admission are called from the main
     // thread. The tracked work also survives UI Stop and Activity recreation.
     fun blocksDiagnostic(agentRunning: Boolean): Boolean =

@@ -133,6 +133,13 @@ internal class AndroidExplicitAppLaunchDriver(
     }
 
     companion object {
+        /** Reuse the existing signer/component attestation, with no launch authorization. */
+        fun captureReadOnlyStamp(context: Context, identity: LocalLauncherIdentity): LocalLauncherReviewStamp? = try {
+            val app = context.applicationContext
+            if (!LocalLauncherLookup.forApplication(app).stillEligibleReadOnly(identity)) null
+            else AndroidExplicitLaunchPlatform.readStamp(app, identity)
+        } catch (_: Exception) { null }
+
         /** Captures a proposal for local human review; never sends or launches. */
         fun captureReviewStamp(
             context: Context,

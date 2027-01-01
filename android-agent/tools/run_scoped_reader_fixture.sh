@@ -237,14 +237,14 @@ offline
 adb logcat -b events -c
 started=true
 report="$RUNNER_TEMP/scoped-reader-instrumentation.txt"
-timeout 120 "$adb_bin" -s "$serial" shell am instrument -w -r \
-  -e scopedReaderFixture true -e scopedReaderSigner "$SCOPED_READER_SIGNER_SHA256" \
-  -e class 'com.silentexec.android.ScopedStrictReaderFixtureTest#actualOwnedScopedFramesAndProtectedWrongRootStayReadOnly' \
+timeout 150 "$adb_bin" -s "$serial" shell am instrument -w -r \
+  -e scopedReaderFixture true -e foregroundProductFixture true -e scopedReaderSigner "$SCOPED_READER_SIGNER_SHA256" \
+  -e class 'com.silentexec.android.StrictForegroundProductFixtureTest#actualConsentCaptureReturnStopAndCompetingAdmission' \
   "$instrumentation" | tr -d '\r' | tee "$report"
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
-for phase in actual_service_connected actual_self_root_denied actual_two_stable_scoped_frames actual_wrong_window_package_denied actual_other_foreground_and_password_denied actual_read_only_state_unchanged; do
+for phase in actual_service_connected actual_product_visible_review_start_and_admission_denied actual_product_two_frames_count_only_return actual_product_stop_before_switch_no_result actual_product_early_wrong_target_return_no_result actual_product_read_only_state_unchanged; do
     [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: scoped_reader_fixture=$phase" "$report")" == 1 ]]
 done
 [[ "$(grep -c '^INSTRUMENTATION_STATUS: scoped_reader_fixture=' "$report")" == 6 ]]
@@ -352,4 +352,4 @@ echo 'SCOPED_READER_EXACT_TEST_SETUP_CREATIONS'
 offline
 [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
 [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]
-echo 'SCOPED_READER_NATIVE_SCOPE_CASE_PASS'
+echo 'STRICT_FOREGROUND_PRODUCT_CASE_PASS'
