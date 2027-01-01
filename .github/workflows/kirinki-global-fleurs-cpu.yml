@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   diagnostic:
-    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/test/cloud-kirinki-global-fleurs-v1' && github.event.before == '0000000000000000000000000000000000000000'
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/test/cloud-kirinki-global-fleurs-v1' && github.event.before == '06e1e277cc5ea3806996c2f85076748aba89fa8a'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
           submodules: false
           lfs: false
-      - name: Admit exact direct-base three-file diagnostic
+      - name: Admit exact direct-parent workflow-only build correction
         shell: bash
         run: |
           set -euo pipefail
@@ -29,20 +29,18 @@ jobs:
           test "$GITHUB_REF" = refs/heads/test/cloud-kirinki-global-fleurs-v1
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$(git -C project-src rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C project-src show -s --format=%P HEAD)" = 28cd6ed4b8576295e617c49905a3fe900c4cf298
+          test "$(git -C project-src show -s --format=%P HEAD)" = 06e1e277cc5ea3806996c2f85076748aba89fa8a
           test "$GITHUB_WORKFLOW_REF" = tahadeab-ai/silent-exec/.github/workflows/kirinki-global-fleurs-cpu.yml@refs/heads/test/cloud-kirinki-global-fleurs-v1
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           test -z "$(git -C project-src status --porcelain)"
-          test "$(git -C project-src diff --name-status --no-renames HEAD^ HEAD)" = "$(printf 'A\t%s\n' \
-            '.github/workflows/kirinki-global-fleurs-cpu.yml' \
-            'scripts/voice-research/kirinki_global_fleurs_cpu.py' \
-            'scripts/voice-research/kirinki_global_fleurs_driver.cpp')"
+          test "$(git -C project-src diff --name-status --no-renames HEAD^ HEAD)" = "$(printf 'M\t%s\n' '.github/workflows/kirinki-global-fleurs-cpu.yml')"
           for file in .github/workflows/kirinki-global-fleurs-cpu.yml scripts/voice-research/kirinki_global_fleurs_cpu.py scripts/voice-research/kirinki_global_fleurs_driver.cpp; do
             test -f "project-src/$file" && test ! -L "project-src/$file"
             test "$(git -C project-src ls-tree HEAD "$file" | awk '{print $1}')" = 100644
+            test "$(git -C project-src ls-tree HEAD^ "$file" | awk '{print $1}')" = 100644
             test "$(git hash-object "project-src/$file")" = "$(git -C project-src rev-parse "HEAD:$file")"
-            test -z "$(git -C project-src ls-tree HEAD^ "$file")"
           done
+          test "$(git -C project-src rev-parse 'HEAD^:.github/workflows/kirinki-global-fleurs-cpu.yml')" = 9318bab1ae171307d9adcdcbea3563be6fc08c8d
           test "$(git hash-object project-src/scripts/voice-research/kirinki_global_fleurs_cpu.py)" = fdac1b43b0ae228e1cd574a0d915a259ba37e30f
           test "$(git hash-object project-src/scripts/voice-research/kirinki_global_fleurs_driver.cpp)" = 750a7b35465929639d2efd768389d1ab2245983e
           printf '%s  %s\n' 2721676c09489743e28948728b13ed8a46371c7d688881c3f6b883955c206ae6 project-src/scripts/voice-research/kirinki_global_fleurs_cpu.py | sha256sum -c -
@@ -209,34 +207,48 @@ jobs:
             --host-netns "$HOST_NETNS" --self-test-dir "$WORK/supervisor-fixture"
           /usr/bin/gcc --version
           /usr/bin/g++ --version
-          /usr/bin/cmake --version
-          /usr/bin/ninja --version
+          /usr/bin/ar --version
+          /usr/bin/ranlib --version
           cd "$WORK/source/cpp"
-          # No install, optional examples, model tools, shared/plugin library,
-          # test download or publishing task. Native C++20 closure only.
-          if ! /usr/bin/cmake -S . -B "$WORK/build" -G Ninja -DCMAKE_MAKE_PROGRAM=/usr/bin/ninja \
-              -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
-              -DCMAKE_BUILD_TYPE=Release -DKIRINKI_BUILD_SHARED=OFF -DKIRINKI_BUILD_CLI=OFF \
-              -DKIRINKI_BUILD_TESTS=OFF -DKIRINKI_ENABLE_ASAN=OFF -DKIRINKI_ENABLE_WERROR=ON \
-              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > "$WORK/configure.private.log" 2>&1; then
-            echo KIRINKI_CPU_CONFIGURE_FAILED
-            exit 1
-          fi
-          if ! /usr/bin/cmake --build "$WORK/build" --target kirinki --parallel 4 > "$WORK/build.private.log" 2>&1; then
-            echo KIRINKI_CPU_SOURCE_BUILD_FAILED
-            exit 1
-          fi
-          test -s "$WORK/build/libkirinki.a"
-          python3 -B -I - "$WORK" <<'PY'
-          import json,pathlib,sys
+          # Source-derived exact Linux x86_64 Release static target: the
+          # pinned CMake object list, both include roots, PIC, hidden
+          # visibility/inlines, strict C++20, Release NDEBUG/O3, all
+          # warning flags including Werror. No platform ARM flags,
+          # sanitizer, shared/CLI/tests or optional definitions.
+          units=(kbin_loader thread_pool lut_gemm nn_ops mel_frontend tokenizer overlap_stitcher offline_itn global_runner en110m_runner edit_runner kirinki_c_api)
+          mkdir "$WORK/build"
+          python3 -B -I - "$WORK" "${units[@]}" <<'PY'
+          import pathlib,re,sys
           work=pathlib.Path(sys.argv[1])
-          rows=json.loads((work/"build/compile_commands.json").read_text())
-          source=work/"source/cpp/src"
-          expected={str(source/name) for name in ("kbin_loader.cpp","thread_pool.cpp","lut_gemm.cpp","nn_ops.cpp","mel_frontend.cpp","tokenizer.cpp","overlap_stitcher.cpp","offline_itn.cpp","global_runner.cpp","en110m_runner.cpp","edit_runner.cpp","kirinki_c_api.cpp")}
-          assert len(rows)==len(expected)==12 and {r["file"] for r in rows}==expected
-          assert all(r["command"].startswith("/usr/bin/g++ ") and "-std=c++20" in r["command"] for r in rows)
-          print("KIRINKI_NATIVE_OBJECT_CLOSURE_VERIFIED units=12")
+          units=sys.argv[2:]
+          source=work/"source/cpp"
+          cmake=(source/"CMakeLists.txt").read_text()
+          match=re.search(r"(?m)^set\(KIRINKI_CORE_SOURCES\n([\s\S]*?)^\)\s*$",cmake)
+          assert match is not None and len(units)==len(set(units))==12
+          assert match[1].split()==["src/"+u+".cpp" for u in units]
+          assert {p.name for p in (source/"src").glob("*.cpp")}=={u+".cpp" for u in units}
+          assert all((source/"src"/(u+".cpp")).is_file() and not (source/"src"/(u+".cpp")).is_symlink() for u in units)
           PY
+          objects=()
+          for unit in "${units[@]}"; do
+            object="$WORK/build/$unit.cpp.o"
+            if ! /usr/bin/g++ -std=c++20 -O3 -DNDEBUG -fPIC -fvisibility=hidden -fvisibility-inlines-hidden \
+                -Wall -Wextra -Wshadow -Werror -I "$WORK/source/cpp/include" -I "$WORK/source/cpp/src" \
+                -c "$WORK/source/cpp/src/$unit.cpp" -o "$object" > "$WORK/build/$unit.private.log" 2>&1; then
+              echo KIRINKI_CPU_SOURCE_BUILD_FAILED
+              exit 1
+            fi
+            test -s "$object"
+            test ! -L "$object"
+            objects+=("$object")
+          done
+          test "${#objects[@]}" = 12
+          /usr/bin/ar qc "$WORK/build/libkirinki.a" "${objects[@]}"
+          /usr/bin/ranlib "$WORK/build/libkirinki.a"
+          test -s "$WORK/build/libkirinki.a"
+          test ! -L "$WORK/build/libkirinki.a"
+          test "$(/usr/bin/ar t "$WORK/build/libkirinki.a")" = "$(printf '%s.cpp.o\n' "${units[@]}")"
+          echo KIRINKI_NATIVE_OBJECT_CLOSURE_VERIFIED units=12
           /usr/bin/g++ -std=c++20 -O2 -Wall -Wextra -Werror -I "$WORK/source/cpp/include" \
             "$DRIVER_SRC" "$WORK/build/libkirinki.a" -pthread -lm -o "$WORK/kirinki-driver"
           test -x "$WORK/kirinki-driver"
