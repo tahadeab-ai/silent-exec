@@ -837,3 +837,6 @@ mod tests {
     }
 
 }
+
+#[path = "chat_native_retained_inputs.rs"]
+mod retained_inputs;

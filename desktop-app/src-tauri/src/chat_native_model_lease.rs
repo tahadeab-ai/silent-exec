@@ -4,7 +4,7 @@
 use super::*;
 
 const MODEL_STAGE_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
-const TINY_BYTES: &[u8] = b"GGUFsmall-test-body";
+pub(super) const TINY_BYTES: &[u8] = b"GGUFsmall-test-body";
 const TINY_PIN: Pin = Pin {
     name: MODEL.name,
     size: TINY_BYTES.len() as u64,
@@ -33,16 +33,16 @@ impl ModelSelection {
 
 // This is a read-only native selection proof, not a runtime path capability.
 // Neither admission route accepts a caller-supplied pin.
-struct AdmittedModel {
+pub(super) struct AdmittedModel {
     selection: ModelSelection,
     input: HeldInput,
 }
 impl AdmittedModel {
-    fn from_selected_path(path: &Path, deadline: Instant,
+    pub(super) fn from_selected_path(path: &Path, deadline: Instant,
         checkpoint: &mut impl FnMut() -> Result<()>) -> Result<Self> {
         Self::admit(path, ModelSelection::Approved, deadline, checkpoint)
     }
-    fn admit_tiny_fixture(path: &Path, deadline: Instant,
+    pub(super) fn admit_tiny_fixture(path: &Path, deadline: Instant,
         checkpoint: &mut impl FnMut() -> Result<()>) -> Result<Self> {
         Self::admit(path, ModelSelection::TinyFixture, deadline, checkpoint)
     }
@@ -55,7 +55,8 @@ impl AdmittedModel {
         require(Instant::now() < deadline, "Native model selection deadline exceeded")?;
         Ok(model)
     }
-    fn verify(&self) -> Result<()> {
+    pub(super) fn held_input(&self) -> &HeldInput { &self.input }
+    pub(super) fn verify(&self) -> Result<()> {
         require(self.selection.matches(self.input.pin), "Native model selection pin differs")?;
         self.input.verify()
     }
