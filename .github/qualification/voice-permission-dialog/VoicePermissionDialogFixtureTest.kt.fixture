@@ -18,6 +18,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.PerformanceMetrics
+import com.silentexec.android.core.VoicePermissionFixtureOcrGuard
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
@@ -47,6 +49,12 @@ class VoicePermissionDialogFixtureTest {
         assertEquals(0, VoicePermissionFixtureDispatch.startRequests.get())
         assertEquals(0, VoicePermissionFixtureDispatch.platformAttempts.get())
         assertEquals(0, VoicePermissionFixtureDispatch.speakAttempts.get())
+
+        assertEquals(0, VoicePermissionFixtureOcrGuard.attempts.get())
+        assertEquals(0L, PerformanceMetrics.modelLoadMs)
+        assertTrue(PerformanceMetrics.lastLoadedModelName.isEmpty())
+        assertEquals(0L, PerformanceMetrics.lastFirstTokenMs)
+        assertNull(PerformanceMetrics.lastAgentStep())
 
         val settings = AppSettings(ctx)
         settings.inferenceSource = InferenceSource.OFFLINE
@@ -90,7 +98,15 @@ class VoicePermissionDialogFixtureTest {
                         assertFalse(vm.chatModelWork.hasOutstandingWork())
                         assertFalse(vm.agentModelWork.hasOutstandingWork())
                         assertNull(vm.activeEngine)
+                        assertTrue(settings.activeModelFile.isEmpty())
+                        assertTrue(vm.uiState.activeModelFile.isEmpty())
+                        assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
                     }
+                    assertEquals(0, VoicePermissionFixtureOcrGuard.attempts.get())
+                    assertEquals(0L, PerformanceMetrics.modelLoadMs)
+                    assertTrue(PerformanceMetrics.lastLoadedModelName.isEmpty())
+                    assertEquals(0L, PerformanceMetrics.lastFirstTokenMs)
+                    assertNull(PerformanceMetrics.lastAgentStep())
                     assertEquals(expectedStarts, VoicePermissionFixtureDispatch.startRequests.get())
                     assertEquals(0, VoicePermissionFixtureDispatch.platformAttempts.get())
                     assertEquals(0, VoicePermissionFixtureDispatch.speakAttempts.get())
