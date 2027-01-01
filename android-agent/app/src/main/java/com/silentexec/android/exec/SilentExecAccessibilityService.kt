@@ -449,12 +449,38 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 resources.displayMetrics.heightPixels, time = budget)
         }
 
+    /**
+     * Dormant opt-in target-scoped reader. Callers must separately prove
+     * explicit selected-app/owner/consent and a real active foreground.
+     */
+    internal fun observeScopedStrictGenericPlanning(
+        scope: StrictGenericExpectedReadScope,
+        goal: String = "", time: StrictGenericObservationBudget = StrictGenericObservationBudget()
+    ): StrictGenericPlanningResult =
+        withStrictGenericRead<StrictGenericPlanningResult>(time, { it }, scope) { read, expected, root, budget ->
+            StrictGenericPlanningCollector.collect(root, expected, read, goal,
+                resources.displayMetrics.heightPixels, time = budget)
+        }
+
+    /** Transient scoped local detailed frame; not model input or dispatch authority. */
+    internal fun observeScopedStrictGenericDetailed(
+        scope: StrictGenericExpectedReadScope,
+        goal: String = "", time: StrictGenericObservationBudget = StrictGenericObservationBudget()
+    ): StrictGenericDetailedResult<AccessibilityNodeInfo> =
+        withStrictGenericRead<StrictGenericDetailedResult<AccessibilityNodeInfo>>(
+            time, { StrictGenericDetailedResult.Unavailable(it) }, scope
+        ) { read, expected, root, budget ->
+            StrictGenericPlanningCollector.collectDetailed(root, expected, read, goal,
+                resources.displayMetrics.heightPixels, time = budget)
+        }
+
     private fun <T> withStrictGenericRead(
         time: StrictGenericObservationBudget,
         unavailable: (StrictGenericPlanningResult.Unavailable) -> T,
+        scope: StrictGenericExpectedReadScope? = null,
         collect: (StrictGenericRead, StrictGenericWindowIdentity, AccessibilityNodeInfo, StrictGenericObservationBudget) -> T
     ): T {
-        val read = StrictGenericRead(time)
+        val read = StrictGenericRead(time, scope)
         val (expected, root) = try {
             read.acquire() ?: return unavailable(StrictGenericPlanningResult.Unavailable(
                 StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE))
@@ -467,17 +493,22 @@ class SilentExecAccessibilityService : AccessibilityService() {
     // Each read session owns the same monotonic deadline and exact root
     // identity. No field is retained on the service instance.
     private inner class StrictGenericRead(
-        private val time: StrictGenericObservationBudget
+        private val time: StrictGenericObservationBudget,
+        private val scope: StrictGenericExpectedReadScope? = null
     ) : StrictGenericTreeSource<AccessibilityNodeInfo> {
         private val selfPackages = setOf(applicationContext.packageName, "com.silentexec.android", "com.silentexec.android.debug")
         private var acquiredRoot: AccessibilityNodeInfo? = null
+        private var acquiredIdentity: StrictGenericWindowIdentity? = null
 
         fun acquire(): Pair<StrictGenericWindowIdentity, AccessibilityNodeInfo>? {
-            val result = current() ?: return null
+            val result = if (scope == null) current() else scopedCurrent(requireNonEmpty = true)
+            result ?: return null
             acquiredRoot = result.second
+            acquiredIdentity = result.first
             return result
         }
 
+        // The preexisting unscoped diagnostic path is unchanged.
         private fun current(): Pair<StrictGenericWindowIdentity, AccessibilityNodeInfo>? {
             try {
                 time.check()
@@ -508,19 +539,111 @@ class SilentExecAccessibilityService : AccessibilityService() {
             }
         }
 
-        override fun currentWindow(): StrictGenericWindowIdentity? =
-            current()?.takeIf { it.second == acquiredRoot }?.first
+        private fun identityOf(node: AccessibilityNodeInfo): StrictGenericWindowIdentity? =
+            time.call {
+                if (get() !== this@SilentExecAccessibilityService || !node.refresh() ||
+                    get() !== this@SilentExecAccessibilityService) null
+                else StrictGenericWindowIdentity(node.packageName?.toString().orEmpty(), node.windowId,
+                    resources.configuration.orientation)
+            }
 
-        override fun header(node: AccessibilityNodeInfo): StrictGenericNodeHeader? {
+        /** Identity-only reproof; no inactive root or node text access. */
+        private fun scopedCurrent(requireNonEmpty: Boolean): Pair<StrictGenericWindowIdentity, AccessibilityNodeInfo>? {
+            val expectedScope = scope ?: return null
+            return try {
+                time.check()
+                if (get() !== this@SilentExecAccessibilityService) return null
+                val result = StrictGenericScopedReadGate.acquire(
+                    scope = expectedScope,
+                    selfPackages = selfPackages,
+                    retained = acquiredIdentity,
+                    root = { time.call { rootInActiveWindow } },
+                    identity = ::identityOf,
+                    activeProof = { root, identity ->
+                        // Expected package/window has already been admitted by
+                        // the ordering gate before this structural inquiry.
+                        val own = time.call {
+                            if (get() !== this@SilentExecAccessibilityService) null else root.window
+                        }
+                        val entries = time.call { windows.orEmpty() }
+                        val active = entries.singleOrNull { it.isActive }
+                        val metadata = if (entries.size <= 64) entries.map {
+                            StrictGenericWindowEntry(it.id, it.type == AccessibilityWindowInfo.TYPE_APPLICATION,
+                                it.isActive)
+                        } else emptyList()
+                        if (own == null || active == null || own.id != identity.windowId || own.id != active.id ||
+                            own.type != AccessibilityWindowInfo.TYPE_APPLICATION || !own.isActive ||
+                            !time.call { root.isVisibleToUser && !root.isPassword } ||
+                            !StrictGenericWindowGate.accepts(identity, identity, metadata, selfPackages)) {
+                            false
+                        } else {
+                            // Only the validated sole active application may
+                            // expose a root. No fallback to another window.
+                            val activeRoot = time.call { active.root }
+                            activeRoot != null && activeRoot == root &&
+                                StrictGenericWindowGate.accepts(identity, identityOf(activeRoot), metadata, selfPackages) &&
+                                get() === this@SilentExecAccessibilityService
+                        }
+                    },
+                    childCount = if (requireNonEmpty) { node: AccessibilityNodeInfo ->
+                        time.call { if (get() === this@SilentExecAccessibilityService) node.childCount else -1 }
+                    } else null
+                )
+                time.check()
+                result.takeIf { get() === this@SilentExecAccessibilityService }
+            } catch (timeout: StrictGenericObservationBudget.Exceeded) {
+                throw timeout
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        override fun currentWindow(): StrictGenericWindowIdentity? =
+            (if (scope == null) current() else scopedCurrent(requireNonEmpty = false))
+                ?.takeIf { it.second == acquiredRoot && (scope == null || it.first == acquiredIdentity) }?.first
+
+        private fun rawHeader(node: AccessibilityNodeInfo): StrictGenericNodeHeader? {
             // Getters can reflect a stale cached snapshot. Refresh at
             // structural boundaries; reject obsolete/unavailable nodes.
             if (!node.refresh()) return null
             return StrictGenericNodeHeader(node.packageName?.toString().orEmpty(), node.windowId,
                 node.isVisibleToUser, node.isEnabled, node.isPassword)
         }
-        override fun childCount(node: AccessibilityNodeInfo): Int = node.childCount
-        override fun child(node: AccessibilityNodeInfo, index: Int): AccessibilityNodeInfo? = node.getChild(index)
-        override fun visibleSnapshot(node: AccessibilityNodeInfo, id: Int, parentId: Int): UiNodeSnapshot? {
+        // A node header contains identity/roles only. Content and structure
+        // in scoped mode are fenced independently before each access.
+        override fun header(node: AccessibilityNodeInfo): StrictGenericNodeHeader? = rawHeader(node)
+
+        private fun <T> scopedNodeRead(
+            node: AccessibilityNodeInfo, requireVisible: Boolean = false, read: () -> T
+        ): T? {
+            val expectedScope = scope ?: return null
+            val expected = acquiredIdentity ?: return null
+            return StrictGenericScopedReadGate.readNode(
+                expectedScope, selfPackages, expected,
+                current = ::currentWindow,
+                header = {
+                    time.call { if (get() === this@SilentExecAccessibilityService) rawHeader(node) else null }
+                },
+                requireVisible = requireVisible,
+                read = { time.call { if (get() === this@SilentExecAccessibilityService) read() else null } }
+            )
+        }
+
+        override fun childCount(node: AccessibilityNodeInfo): Int =
+            if (scope == null) node.childCount else scopedNodeRead(node) { node.childCount } ?: -1
+
+        override fun child(node: AccessibilityNodeInfo, index: Int): AccessibilityNodeInfo? =
+            if (scope == null) node.getChild(index) else scopedNodeRead(node) { node.getChild(index) }
+
+        override fun visibleSnapshot(node: AccessibilityNodeInfo, id: Int, parentId: Int): UiNodeSnapshot? =
+            if (scope == null) rawVisibleSnapshot(node, id, parentId)
+            else scopedNodeRead(node, requireVisible = true) { rawVisibleSnapshot(node, id, parentId) }
+
+        fun supportsAction(node: AccessibilityNodeInfo, actionId: Int): Boolean =
+            if (scope == null) time.call { node.actionList.any { it.id == actionId } }
+            else scopedNodeRead(node, requireVisible = true) { node.actionList.any { it.id == actionId } } == true
+
+        private fun rawVisibleSnapshot(node: AccessibilityNodeInfo, id: Int, parentId: Int): UiNodeSnapshot? {
             // Never truncate a field before sensitive-content screening.
             val text = node.text
             val description = node.contentDescription
@@ -553,6 +676,31 @@ class SilentExecAccessibilityService : AccessibilityService() {
         expected: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
         binding: StrictGenericRawBinding<AccessibilityNodeInfo>,
         actionId: Int, time: StrictGenericObservationBudget, goal: String = ""
+    ): AccessibilityNodeInfo? = revalidateStrictGenericNodeInternal(expected, binding, actionId, time, goal, null)
+
+    /**
+     * Opt-in scoped reproof only. Requires an exact window scope; this does
+     * not authorize or execute an action, and has no existing caller.
+     */
+    internal fun revalidateScopedStrictGenericNode(
+        scope: StrictGenericExpectedReadScope,
+        expected: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+        binding: StrictGenericRawBinding<AccessibilityNodeInfo>,
+        actionId: Int, time: StrictGenericObservationBudget, goal: String = ""
+    ): AccessibilityNodeInfo? {
+        val window = expected.planningWindow
+        val identity = StrictGenericWindowIdentity(window.packageName, window.windowId, window.orientation)
+        if (scope.exactWindow != identity ||
+            !scope.accepts(identity, setOf(applicationContext.packageName, "com.silentexec.android", "com.silentexec.android.debug")))
+            return null
+        return revalidateStrictGenericNodeInternal(expected, binding, actionId, time, goal, scope)
+    }
+
+    private fun revalidateStrictGenericNodeInternal(
+        expected: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+        binding: StrictGenericRawBinding<AccessibilityNodeInfo>,
+        actionId: Int, time: StrictGenericObservationBudget, goal: String,
+        scope: StrictGenericExpectedReadScope?
     ): AccessibilityNodeInfo? = runCatching {
         time.check()
         // The selected raw candidate must actually be one of the offered
@@ -574,7 +722,8 @@ class SilentExecAccessibilityService : AccessibilityService() {
         }
         if (!supported) return@runCatching null
 
-        val fresh = observeStrictGenericDetailed(goal, time) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+        val fresh = (if (scope == null) observeStrictGenericDetailed(goal, time)
+            else observeScopedStrictGenericDetailed(scope, goal, time)) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
             ?: return@runCatching null
         if (fresh.planningWindow != expected.planningWindow ||
             fresh.offeredSourceIds != expected.offeredSourceIds ||
@@ -597,7 +746,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
             ?: return@runCatching null
         val window = expected.planningWindow
         val expectedIdentity = StrictGenericWindowIdentity(window.packageName, window.windowId, window.orientation)
-        val localRead = StrictGenericRead(time)
+        val localRead = StrictGenericRead(time, scope)
         val (activeIdentity, root) = localRead.acquire() ?: return@runCatching null
         if (activeIdentity != expectedIdentity || selected.childPath.size > IndexedTreeLimits.MAX_DEPTH)
             return@runCatching null
@@ -616,7 +765,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
         repeat(2) {
             if (time.call { localRead.header(node) } != binding.header ||
                 time.call { localRead.visibleSnapshot(node, binding.sourceId, binding.rawSnapshot.parentId) } != binding.rawSnapshot ||
-                !time.call { node.actionList.any { it.id == actionId } }) return@runCatching null
+                !localRead.supportsAction(node, actionId)) return@runCatching null
         }
         if (time.call { localRead.currentWindow() } != expectedIdentity || get() !== this)
             return@runCatching null
