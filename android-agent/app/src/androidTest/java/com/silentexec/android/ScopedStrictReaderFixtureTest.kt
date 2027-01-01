@@ -166,7 +166,7 @@ class ScopedStrictReaderFixtureTest {
         assertEquals("com.silentexec.android.debug", ctx.packageName)
         assertEquals(31, android.os.Build.VERSION.SDK_INT)
         assertTrue(android.os.Build.SUPPORTED_ABIS.contains("x86_64"))
-        assertTrue(Process.myUserHandle() == UserHandle.of(0))
+        assertTrue(Process.myUserHandle() == UserHandle.getUserHandleForUid(0))
         ui = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         assertEquals("1", shell("getprop ro.kernel.qemu"))
         assertEquals("1", shell("settings get global airplane_mode_on"))
