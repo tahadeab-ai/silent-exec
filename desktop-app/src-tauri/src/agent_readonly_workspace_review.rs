@@ -2,6 +2,7 @@
 use super::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 pub(crate) trait Clock {
     fn millis(&self) -> u64;
@@ -63,31 +64,42 @@ impl Review {
 pub(crate) struct ExactStop(Arc<StopState>);
 struct StopState {
     key: RunKey,
-    status: Mutex<(bool, bool)>, // (active, cancelled), changed atomically
+    active: Mutex<bool>,
+    cancel: watch::Sender<bool>, // one authoritative cancellation value
 }
 impl ExactStop {
     fn new(key: RunKey) -> Self {
-        Self(Arc::new(StopState { key, status: Mutex::new((true, false)) }))
+        let (cancel, _) = watch::channel(false);
+        Self(Arc::new(StopState { key, active: Mutex::new(true), cancel }))
     }
     pub(crate) fn request(&self, echoed: RunKey) -> bool {
-        let Ok(mut status) = self.0.status.lock() else { return false; };
-        if !status.0 || self.0.key != echoed { return false; }
-        status.1 = true;
+        let Ok(active) = self.0.active.lock() else { return false; };
+        if !*active || self.0.key != echoed { return false; }
+        self.0.cancel.send_replace(true);
         true
     }
     fn cancelled(&self) -> bool {
-        self.0.status.lock().map_or(true, |status| status.1)
+        self.0.active.lock().map_or(true, |active| !*active || *self.0.cancel.borrow())
     }
     fn retire_and_cancelled(&self) -> bool {
-        match self.0.status.lock() {
-            Ok(mut status) => {
-                status.0 = false;
-                status.1
+        match self.0.active.lock() {
+            Ok(mut active) => {
+                let cancelled = !*active || *self.0.cancel.borrow();
+                *active = false;
+                cancelled
             }
             Err(_) => true,
         }
     }
     fn retire(&self) { let _ = self.retire_and_cancelled(); }
+    fn abort_and_retire(&self) {
+        if let Ok(mut active) = self.0.active.lock() {
+            self.0.cancel.send_replace(true);
+            *active = false;
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn subscribe(&self) -> watch::Receiver<bool> { self.0.cancel.subscribe() }
 }
 
 // One real monotonic epoch per review. A future transport must use this
@@ -120,25 +132,25 @@ pub(crate) enum Outcome { EvidenceReferenced, Failed(Failure) }
 pub(crate) struct Receipt { pub(crate) key: RunKey, pub(crate) outcome: Outcome }
 
 pub(crate) struct ReviewOwner<C> {
-    gate: Gate,
+    gate: Option<Gate>,
     phase: SessionPhase,
-    clock: SessionClock<C>,
+    clock: Arc<SessionClock<C>>,
     last: Option<Receipt>,
 }
 impl<C: Clock> ReviewOwner<C> {
     pub(super) fn new(clock: C) -> Result<Self, Failure> {
-        Ok(Self { gate: Gate::new()?, phase: SessionPhase::Idle,
-            clock: SessionClock { clock, last: Mutex::new(None) }, last: None })
+        Ok(Self { gate: Some(Gate::new()?), phase: SessionPhase::Idle,
+            clock: Arc::new(SessionClock { clock, last: Mutex::new(None) }), last: None })
     }
 
     pub(crate) fn prepare(&mut self, goal: &str, model: &str, selected: &[(&str, &[u8])]) -> Result<Review, Failure> {
         if !matches!(self.phase, SessionPhase::Idle) { return Err(Failure::Busy); }
         let now = self.clock.observe()?;
-        let prepared = self.gate.prepare(goal, model, selected, now)?;
+        let prepared = self.gate.as_mut().ok_or(Failure::Backend)?.prepare(goal, model, selected, now)?;
         let review = match Review::from_prepared(&prepared) {
             Ok(review) => review,
             Err(failure) => {
-                self.gate.cancel(prepared.key)?;
+                self.gate.as_mut().ok_or(Failure::Backend)?.cancel(prepared.key)?;
                 return Err(failure);
             }
         };
@@ -165,12 +177,12 @@ impl<C: Clock> ReviewOwner<C> {
         let now = match self.clock.observe() {
             Ok(now) => now,
             Err(failure) => {
-                self.gate.cancel(prepared.key)?;
+                self.gate.as_mut().ok_or(Failure::Backend)?.cancel(prepared.key)?;
                 self.publish_failed(prepared.key, failure);
                 return Err(failure);
             }
         };
-        match self.gate.approve(&prepared, echo.key, &echo.model, approved, now) {
+        match self.gate.as_mut().ok_or(Failure::Backend)?.approve(&prepared, echo.key, &echo.model, approved, now) {
             Ok(consent) => {
                 let stop = ExactStop::new(echo.key);
                 self.phase = SessionPhase::Approved { prepared, consent, review, stop: stop.clone() };
@@ -199,7 +211,7 @@ impl<C: Clock> ReviewOwner<C> {
             SessionPhase::Running { key: active, .. } | SessionPhase::Retained(active) if *active == key => return Err(Failure::Busy),
             _ => return Err(Failure::Stale),
         };
-        self.gate.cancel(key)?;
+        self.gate.as_mut().ok_or(Failure::Backend)?.cancel(key)?;
         if let Some(stop) = stop { stop.retire(); }
         self.phase = SessionPhase::Idle;
         self.publish_failed(key, Failure::Cancelled);
@@ -220,7 +232,7 @@ impl<C: Clock> ReviewOwner<C> {
             else if self.clock.observe().map_or(true, |now| now >= deadline) { Some(Failure::Deadline) }
             else { None };
         if let Some(failure) = early {
-            self.gate.cancel(key)?;
+            self.gate.as_mut().ok_or(Failure::Backend)?.cancel(key)?;
             stop.retire();
             self.phase = SessionPhase::Idle;
             self.publish_failed(key, failure);
@@ -237,14 +249,15 @@ impl<C: Clock> ReviewOwner<C> {
         }
     }
 
-    pub(crate) fn begin_execution(&mut self, key: RunKey) -> Result<Execution, Failure> {
+    pub(crate) fn begin_execution(&mut self, key: RunKey) -> Result<Execution<C>, Failure> {
         self.check_ready(key)?;
+        let gate = self.gate.take().ok_or(Failure::Backend)?;
         let SessionPhase::Approved { prepared, consent, stop, .. } =
             std::mem::replace(&mut self.phase, SessionPhase::Idle)
             else { return Err(Failure::Stale); };
         let deadline = prepared.deadline_ms;
         self.phase = SessionPhase::Running { key, stop: stop.clone() };
-        Ok(Execution { key, prepared, consent, stop, deadline })
+        Ok(Execution { key, prepared, consent, stop, deadline, gate, clock: Arc::clone(&self.clock) })
     }
 
     fn exact_running(&self, key: RunKey, stop: &ExactStop) -> bool {
@@ -252,17 +265,36 @@ impl<C: Clock> ReviewOwner<C> {
             if *active == key && Arc::ptr_eq(&owned.0, &stop.0))
     }
 
-    pub(crate) fn execute(&mut self, execution: Execution, backend: &mut impl Backend) -> Result<Executed, Failure> {
-        if !self.exact_running(execution.key, &execution.stop) { return Err(Failure::Stale); }
-        let result = self.gate.run(execution.prepared, execution.consent, backend,
-            || self.clock.observe().unwrap_or(u64::MAX), || execution.stop.cancelled());
-        Ok(Executed { key: execution.key, stop: execution.stop, deadline: execution.deadline, result })
+    // Complete ownership checks run under the native state lock before
+    // clearing the exact shared fence and again at domain publication.
+    pub(crate) fn check_unstarted(&self, execution: &Execution<C>) -> Result<(), Failure> {
+        if !self.exact_running(execution.key, &execution.stop) || self.gate.is_some()
+            || execution.gate.session != execution.key.session || execution.gate.next != execution.key.run
+            || execution.gate.active != Some(execution.key) || !execution.gate.approved {
+            return Err(Failure::Stale);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_executed(&self, executed: &Executed) -> Result<(), Failure> {
+        if !self.exact_running(executed.key, &executed.stop) || self.gate.is_some()
+            || executed.gate.session != executed.key.session || executed.gate.next != executed.key.run
+            || executed.gate.active.is_some() || executed.gate.approved {
+            return Err(Failure::Stale);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn execute(&mut self, execution: Execution<C>, backend: &mut impl Backend) -> Result<Executed, Failure> {
+        self.check_unstarted(&execution)?;
+        Ok(execution.run(backend))
     }
 
     // Called only after the actual native owner confirms its exact retirement.
     // No cleanup bool or simulated exit observation enters the compiled API.
     pub(crate) fn publish_after_verified_idle(&mut self, executed: Executed) -> Result<EvidenceReferenced, Failure> {
-        if !self.exact_running(executed.key, &executed.stop) { return Err(Failure::Stale); }
+        self.check_executed(&executed)?;
+        self.gate = Some(executed.gate);
         // Stop and retirement share one locked transition: no Stop may be
         // accepted after the terminal decision has captured cancellation.
         let result = if executed.stop.retire_and_cancelled() { Err(Failure::Cancelled) }
@@ -277,21 +309,28 @@ impl<C: Clock> ReviewOwner<C> {
     }
 
     pub(crate) fn hold_after_uncertain(&mut self, executed: Executed) -> Result<(), Failure> {
-        if !self.exact_running(executed.key, &executed.stop) { return Err(Failure::Stale); }
+        self.check_executed(&executed)?;
+        self.gate = Some(executed.gate);
         executed.stop.retire();
         self.phase = SessionPhase::Retained(executed.key);
         // Drop potentially apparent evidence; no terminal receipt while held.
         Ok(())
     }
 
-    pub(super) fn is_retained(&self, key: RunKey) -> bool {
+    pub(crate) fn is_retained(&self, key: RunKey) -> bool {
         matches!(self.phase, SessionPhase::Retained(active) if active == key)
     }
 
-    pub(crate) fn reconcile_after_exact_exit(&mut self, key: RunKey) -> Result<(), Failure> {
-        if !matches!(self.phase, SessionPhase::Retained(active) if active == key) {
+    pub(crate) fn check_retained(&self, key: RunKey) -> Result<(), Failure> {
+        if !self.is_retained(key) || !self.gate.as_ref().is_some_and(|gate|
+            gate.session == key.session && gate.next == key.run && gate.active.is_none() && !gate.approved) {
             return Err(Failure::Stale);
         }
+        Ok(())
+    }
+
+    pub(crate) fn reconcile_after_exact_exit(&mut self, key: RunKey) -> Result<(), Failure> {
+        self.check_retained(key)?;
         self.phase = SessionPhase::Idle;
         self.publish_failed(key, Failure::Backend);
         Ok(())
@@ -299,9 +338,10 @@ impl<C: Clock> ReviewOwner<C> {
 
     // Narrow no-dispatch path: the native owner still holds the exact
     // Execution token, and no backend has ever received it.
-    pub(crate) fn retire_unstarted(&mut self, execution: Execution) -> Result<(), Failure> {
-        if !self.exact_running(execution.key, &execution.stop) { return Err(Failure::Stale); }
-        self.gate.cancel(execution.key)?;
+    pub(crate) fn retire_unstarted(&mut self, mut execution: Execution<C>) -> Result<(), Failure> {
+        self.check_unstarted(&execution)?;
+        execution.gate.cancel(execution.key)?;
+        self.gate = Some(execution.gate);
         execution.stop.retire();
         self.phase = SessionPhase::Idle;
         self.publish_failed(execution.key, Failure::Cancelled);
@@ -309,24 +349,46 @@ impl<C: Clock> ReviewOwner<C> {
     }
 }
 
-pub(crate) struct Execution {
-    pub(crate) key: RunKey,
+pub(crate) struct Execution<C> {
+    key: RunKey,
     prepared: Prepared,
     consent: Consent,
     stop: ExactStop,
     deadline: u64,
+    gate: Gate,
+    clock: Arc<SessionClock<C>>,
+}
+impl<C: Clock> Execution<C> {
+    pub(crate) fn run(mut self, backend: &mut impl Backend) -> Executed {
+        let result = self.gate.run(self.prepared, self.consent, backend,
+            || self.clock.observe().unwrap_or(u64::MAX), || self.stop.cancelled());
+        Executed { key: self.key, stop: self.stop, deadline: self.deadline, result, gate: self.gate }
+    }
+    #[cfg(test)]
+    pub(crate) fn subscribe(&self) -> watch::Receiver<bool> { self.stop.subscribe() }
 }
 pub(crate) struct Executed {
-    pub(crate) key: RunKey,
+    key: RunKey,
     stop: ExactStop,
     deadline: u64,
     result: Result<EvidenceReferenced, Failure>,
+    gate: Gate,
+}
+
+impl Executed {
+    // Only the regression can fabricate a mismatched echo. Normal callers
+    // cannot mutate the private identity, Stop or returned Gate.
+    #[cfg(test)]
+    pub(crate) fn fixture_echo_wrong_key(mut self, echoed: RunKey) -> Self {
+        self.key = echoed;
+        self
+    }
 }
 
 impl ReviewOwner<MonotonicClock> {
     pub(crate) fn new_monotonic() -> Result<Self, Failure> { Self::new(MonotonicClock::new()) }
-    pub(crate) fn absolute_deadline(&self, execution: &Execution) -> Result<Instant, Failure> {
-        if !self.exact_running(execution.key, &execution.stop) { return Err(Failure::Stale); }
+    pub(crate) fn absolute_deadline(&self, execution: &Execution<MonotonicClock>) -> Result<Instant, Failure> {
+        self.check_unstarted(execution)?;
         self.clock.clock.deadline(execution.deadline)
     }
 }
@@ -334,7 +396,31 @@ impl ReviewOwner<MonotonicClock> {
 impl<C> Drop for ReviewOwner<C> {
     fn drop(&mut self) {
         if let SessionPhase::Approved { stop, .. } | SessionPhase::Running { stop, .. } = &self.phase {
-            stop.retire();
+            stop.abort_and_retire();
         }
+    }
+}
+
+#[cfg(test)]
+mod stage4_tests {
+    use super::*;
+    #[test]
+    fn stage4_dropped_review_cancels_detached_execution_before_dispatch() {
+        struct Never;
+        impl Backend for Never {
+            fn decide(&mut self, _: &ModelRequest<'_>) -> Result<Vec<u8>, Failure> {
+                panic!("retired owner must not dispatch")
+            }
+        }
+        let mut owner = ReviewOwner::new_monotonic().unwrap();
+        let review = owner.prepare("Read", "fixture-local:one", &[("file.txt", b"x")]).ok().unwrap();
+        let key = review.key();
+        let stop = owner.approve(&review, true).unwrap();
+        let execution = owner.begin_execution(key).unwrap();
+        let receiver = execution.subscribe();
+        drop(owner);
+        assert!(*receiver.borrow());
+        assert!(!stop.request(key));
+        assert_eq!(execution.run(&mut Never).result.err(), Some(Failure::Cancelled));
     }
 }

@@ -1,6 +1,6 @@
 //! Compiled, deliberately dormant native workspace admission seam.
-//! No endpoint, provider, transport invocation, AppState or IPC registration.
-//! The only currently admitted execution is an exact unstarted reservation.
+//! No product endpoint, provider, transport invocation, AppState or IPC registration.
+//! Test-only dispatch connects the exact review owner to the existing synthetic transport.
 use super::*;
 use crate::local_chat_attachment::agent_readonly_workspace as workspace;
 use workspace::review::{ExactStop, Execution, MonotonicClock, Receipt, Review, ReviewOwner};
@@ -15,14 +15,14 @@ struct Active {
     // The exact global fence lives with its own execution and transfer slot.
     // Never convert unresolved ownership to the global blocked boolean.
     fence: crate::AuxiliaryAgentFence,
-    execution: Option<Execution>,
+    execution: Option<Execution<MonotonicClock>>,
     deadline: Option<AbsoluteInstant>,
 }
 struct NativeState {
     review: ReviewOwner<MonotonicClock>,
     active: Option<Active>,
 }
-struct WorkspaceNativeOwner {
+pub(super) struct WorkspaceNativeOwner {
     state: Mutex<NativeState>,
     slot: Mutex<TransferSlot>,
 }
@@ -36,13 +36,13 @@ fn process_owner() -> Result<&'static WorkspaceNativeOwner, workspace::Failure> 
 }
 
 impl WorkspaceNativeOwner {
-    fn new() -> Result<Self, workspace::Failure> {
+    pub(super) fn new() -> Result<Self, workspace::Failure> {
         Ok(Self { state: Mutex::new(NativeState {
             review: ReviewOwner::new_monotonic()?, active: None,
         }), slot: Mutex::new(TransferSlot::default()) })
     }
 
-    fn prepare(&self, goal: &str, explicit_model: &str,
+    pub(super) fn prepare(&self, goal: &str, explicit_model: &str,
         selected: &[(&str, &[u8])]) -> Result<Review, workspace::Failure> {
         validate_chat_tag(explicit_model).map_err(|_| workspace::Failure::InvalidSnapshot)?;
         let mut state = self.state.lock().map_err(|_| workspace::Failure::Backend)?;
@@ -50,7 +50,7 @@ impl WorkspaceNativeOwner {
         state.review.prepare(goal, explicit_model, selected)
     }
 
-    fn approve(&self, echo: &Review, approved: bool) -> Result<(), workspace::Failure> {
+    pub(super) fn approve(&self, echo: &Review, approved: bool) -> Result<(), workspace::Failure> {
         let mut state = self.state.lock().map_err(|_| workspace::Failure::Backend)?;
         if state.active.is_some() { return Err(workspace::Failure::Busy); }
         // The exact stop handle stays owned by ReviewOwner, never handed to
@@ -58,7 +58,7 @@ impl WorkspaceNativeOwner {
         state.review.approve(echo, approved).map(|_: ExactStop| ())
     }
 
-    fn admit_no_dispatch(&self, store: &Arc<ChatStore>,
+    pub(super) fn admit_no_dispatch(&self, store: &Arc<ChatStore>,
         shared: Arc<Mutex<crate::AgentTaskState>>, key: workspace::RunKey) -> Result<(), workspace::Failure> {
         // Existing Chat mutation lock first, then both actual stream controls,
         // then this exact owner and slot, then actual shared Agent fence.
@@ -97,23 +97,92 @@ impl WorkspaceNativeOwner {
     }
 
     // Exact Stop can be requested while another operation holds ChatStore.0.
-    // In this dormant no-dispatch seam there is no transport watch yet; a
-    // future adapter must use one authoritative native cancellation signal.
-    fn stop(&self, key: workspace::RunKey) -> bool {
+    // The running review and subscribed test transport share one cancellation value.
+    pub(super) fn stop(&self, key: workspace::RunKey) -> bool {
         let Ok(state) = self.state.lock() else { return false; };
         if !state.active.as_ref().is_some_and(|active| active.key == key) { return false; }
         state.review.request_stop(key)
     }
 
-    fn deadline(&self, key: workspace::RunKey) -> Option<AbsoluteInstant> {
+    pub(super) fn deadline(&self, key: workspace::RunKey) -> Option<AbsoluteInstant> {
         self.state.lock().ok()?.active.as_ref().filter(|active| active.key == key)?.deadline
     }
 
-    fn receipt(&self, key: workspace::RunKey) -> Option<Receipt> {
+    pub(super) fn receipt(&self, key: workspace::RunKey) -> Option<Receipt> {
         self.state.lock().ok()?.review.receipt(key)
     }
 
-    fn retire_no_dispatch(&self, store: &Arc<ChatStore>, key: workspace::RunKey) -> Result<(), workspace::Failure> {
+    // Test-only bridge to the existing real-process synthetic loopback adapter.
+    // Take the unique execution token under the state lock, then release it
+    // before blocking on transport. The original Chat mutation lock and exact
+    // slot serialize native activity; neither is needed by exact Stop.
+    #[cfg(test)]
+    pub(super) fn run_fixture(&self, store: &Arc<ChatStore>, key: workspace::RunKey,
+        dispatch: impl FnOnce(Execution<MonotonicClock>, &mut TransferSlot, Instant,
+            watch::Receiver<bool>) -> workspace::review::Executed)
+        -> Result<workspace::EvidenceReferenced, workspace::Failure> {
+        let _chat = store.0.try_lock().map_err(|_| workspace::Failure::Busy)?;
+        store.1.ensure_idle().map_err(|_| workspace::Failure::Busy)?;
+        store.1.ensure_transport_idle().map_err(|_| workspace::Failure::Busy)?;
+        store.2.ensure_idle().map_err(|_| workspace::Failure::Busy)?;
+        store.2.ensure_transport_idle().map_err(|_| workspace::Failure::Busy)?;
+        let (execution, deadline, cancel, mut slot) = {
+            let mut state = self.state.lock().map_err(|_| workspace::Failure::Backend)?;
+            let active = state.active.as_ref().filter(|active|
+                active.key == key && Arc::ptr_eq(&active.store, store)).ok_or(workspace::Failure::Stale)?;
+            let deadline = active.deadline.ok_or(workspace::Failure::Backend)?;
+            state.review.check_unstarted(active.execution.as_ref().ok_or(workspace::Failure::Busy)?)?;
+            let slot = self.slot.try_lock().map_err(|_| workspace::Failure::Busy)?;
+            if slot.retained() { return Err(workspace::Failure::Busy); }
+            let execution = state.active.as_mut().and_then(|active| active.execution.take())
+                .ok_or(workspace::Failure::Busy)?;
+            let cancel = execution.subscribe();
+            (execution, Instant::from_std(deadline), cancel, slot)
+        };
+        let executed = dispatch(execution, &mut slot, deadline, cancel);
+        let retained = slot.retained();
+        drop(slot);
+        let mut state = self.state.lock().map_err(|_| workspace::Failure::Backend)?;
+        let active = state.active.as_ref().filter(|active|
+            active.key == key && Arc::ptr_eq(&active.store, store)
+                && active.execution.is_none()).ok_or(workspace::Failure::Stale)?;
+        // Key plus exact Stop Arc and returned Gate must be admitted before
+        // clearing blocked state, even when the slot currently has no child.
+        state.review.check_executed(&executed)?;
+        if retained {
+            state.review.hold_after_uncertain(executed)?;
+            return Err(workspace::Failure::Backend);
+        }
+        // State still owns the exact active fence. Even if fence retirement
+        // fails, no caller receives apparent success or a terminal receipt.
+        active.fence.finish_verified_idle().map_err(|_| workspace::Failure::Backend)?;
+        let outcome = state.review.publish_after_verified_idle(executed);
+        // A domain mismatch is not a terminal retirement. Keep the owner.
+        if state.review.receipt(key).is_none() { return Err(workspace::Failure::Backend); }
+        drop(state.active.take());
+        outcome
+    }
+
+    #[cfg(test)]
+    pub(super) fn reconcile_fixture(&self, store: &Arc<ChatStore>, key: workspace::RunKey)
+        -> Result<bool, workspace::Failure> {
+        let _chat = store.0.try_lock().map_err(|_| workspace::Failure::Busy)?;
+        let mut state = self.state.lock().map_err(|_| workspace::Failure::Backend)?;
+        let active = state.active.as_ref().filter(|active|
+            active.key == key && Arc::ptr_eq(&active.store, store)).ok_or(workspace::Failure::Stale)?;
+        if active.execution.is_some() || !state.review.is_retained(key) {
+            return Ok(false);
+        }
+        state.review.check_retained(key)?;
+        let mut slot = self.slot.try_lock().map_err(|_| workspace::Failure::Busy)?;
+        if !slot.retained() || !slot.observe_retained_exit() { return Ok(false); }
+        active.fence.finish_verified_idle().map_err(|_| workspace::Failure::Backend)?;
+        state.review.reconcile_after_exact_exit(key)?;
+        drop(state.active.take());
+        Ok(true)
+    }
+
+    pub(super) fn retire_no_dispatch(&self, store: &Arc<ChatStore>, key: workspace::RunKey) -> Result<(), workspace::Failure> {
         // Snapshot the retained Arc under the state lock, then release that
         // lock before taking the original ChatStore mutation lock. Reprove
         // key and Arc identity after acquiring the actual original lock.
@@ -129,7 +198,8 @@ impl WorkspaceNativeOwner {
         let active = state.active.as_ref().filter(|active|
             active.key == key && Arc::ptr_eq(&active.store, &original) && Arc::ptr_eq(&active.store, store))
             .ok_or(workspace::Failure::Stale)?;
-        if active.execution.is_none() { return Err(workspace::Failure::Backend); }
+        let execution = active.execution.as_ref().ok_or(workspace::Failure::Backend)?;
+        state.review.check_unstarted(execution)?;
         let slot = self.slot.try_lock().map_err(|_| workspace::Failure::Busy)?;
         // Even an unexpected retained slot blocks retirement. No observed
         // child exit, absence or caller cleanup assertion can reconcile it
@@ -270,6 +340,78 @@ mod tests {
         assert_eq!(Arc::strong_count(&original), 1);
         assert_eq!(owner.receipt(key).unwrap().outcome, Outcome::Failed(workspace::Failure::Cancelled));
         assert!(crate::AuxiliaryAgentFence::require_clear(&shared).is_ok());
+    }
+
+    #[test]
+    fn stage4_simulated_uncertain_without_exact_child_keeps_fence_and_no_receipt() {
+        // Deliberate simulated missing observation, never evidence of a real
+        // retained process. No backend or child is launched.
+        struct Never;
+        impl workspace::Backend for Never {
+            fn decide(&mut self, _: &workspace::ModelRequest<'_>) -> Result<Vec<u8>, workspace::Failure> {
+                panic!("stopped execution must not dispatch")
+            }
+        }
+        let owner = WorkspaceNativeOwner::new().unwrap();
+        let store = Arc::new(ChatStore::default());
+        let foreign = Arc::new(ChatStore::default());
+        let shared = Arc::new(Mutex::new(crate::AgentTaskState::default()));
+        let key = approved(&owner, "fixture-local:one");
+        owner.admit_no_dispatch(&store, shared.clone(), key).unwrap();
+        assert!(owner.stop(key));
+        {
+            let mut state = owner.state.lock().unwrap();
+            let execution = state.active.as_mut().unwrap().execution.take().unwrap();
+            let executed = execution.run(&mut Never);
+            state.review.hold_after_uncertain(executed).unwrap();
+        }
+        assert!(!owner.slot.lock().unwrap().retained());
+        assert_eq!(owner.reconcile_fixture(&foreign, key), Err(workspace::Failure::Stale));
+        assert!(!owner.reconcile_fixture(&store, key).unwrap());
+        assert_eq!(owner.retire_no_dispatch(&store, key), Err(workspace::Failure::Backend));
+        assert!(owner.receipt(key).is_none());
+        assert!(!owner.stop(key));
+        assert!(crate::AuxiliaryAgentFence::require_clear(&shared).is_err());
+        assert!(crate::AuxiliaryAgentFence::begin(shared.clone()).is_err());
+    }
+
+    #[test]
+    fn stage4_foreign_executed_forged_echo_cannot_clear_original_fence() {
+        // Test-only corruption of a foreign returned envelope. No endpoint,
+        // model or real child. The original execution is intentionally lost.
+        struct Never;
+        impl workspace::Backend for Never {
+            fn decide(&mut self, _: &workspace::ModelRequest<'_>) -> Result<Vec<u8>, workspace::Failure> {
+                panic!("stopped execution must not dispatch")
+            }
+        }
+        let owner = WorkspaceNativeOwner::new().unwrap();
+        let store = Arc::new(ChatStore::default());
+        let shared = Arc::new(Mutex::new(crate::AgentTaskState::default()));
+        let key = approved(&owner, "fixture-local:one");
+        owner.admit_no_dispatch(&store, shared.clone(), key).unwrap();
+        let mut foreign = ReviewOwner::new_monotonic().unwrap();
+        let foreign_review = foreign.prepare("Read other", "fixture-local:one", &[("other.txt", b"other")]).ok().unwrap();
+        let foreign_key = foreign_review.key();
+        let foreign_stop = foreign.approve(&foreign_review, true).unwrap();
+        let foreign_execution = foreign.begin_execution(foreign_key).unwrap();
+        assert!(foreign_stop.request(foreign_key));
+        let wrong = foreign_execution.run(&mut Never).fixture_echo_wrong_key(key);
+        assert_eq!(owner.run_fixture(&store, key, |_execution, _slot, _deadline, _cancel| wrong).err(),
+            Some(workspace::Failure::Stale));
+        assert!(owner.receipt(key).is_none());
+        assert_eq!(owner.retire_no_dispatch(&store, key), Err(workspace::Failure::Backend));
+        assert!(!owner.reconcile_fixture(&store, key).unwrap());
+        assert!(crate::AuxiliaryAgentFence::require_clear(&shared).is_err());
+        assert!(crate::AuxiliaryAgentFence::begin(shared.clone()).is_err());
+        assert!(crate::AgentLease::begin(shared.clone()).is_err());
+        assert!(owner.stop(key));
+        // A local test owner may be dropped; this must not clear blocked
+        // state or permit an immediate shared Agent. The dormant production
+        // owner is process-lifetime, not droppable by a view or other caller.
+        drop(owner);
+        assert!(crate::AuxiliaryAgentFence::require_clear(&shared).is_err());
+        assert!(crate::AgentLease::begin(shared.clone()).is_err());
     }
 
 }

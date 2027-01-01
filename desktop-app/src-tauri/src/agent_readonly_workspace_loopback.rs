@@ -533,3 +533,160 @@ fn workspace_actual_loopback_wrapped_request_cap_prevents_next_metadata() {
     assert_eq!(owner.receipt(key).unwrap().outcome, WorkspaceOutcome::Failed(workspace::Failure::Bound));
     assert!(crate::AuxiliaryAgentFence::require_clear(&shared).is_ok());
 }
+
+ // Stage4 uses the compiled Stage3 owner, not FixtureWorkspaceOwner. Its
+ // single absolute deadline and cancellation source travel with the unique
+ // reviewed execution through each already-qualified real curl request.
+fn native_fixture_run(owner: &super::super::workspace_native::WorkspaceNativeOwner,
+    store: &Arc<ChatStore>, key: workspace::RunKey, port: u16)
+    -> Result<workspace::EvidenceReferenced, workspace::Failure> {
+    if port == 0 || port == PORT { return Err(workspace::Failure::Backend); }
+    owner.run_fixture(store, key, |execution, slot, deadline, cancel| {
+        let mut backend = WorkspaceDecisionAdapter { slot, port, deadline, cancel, identity: None };
+        execution.run(&mut backend)
+    })
+}
+
+#[test]
+fn stage4_native_review_exact_consent_and_validated_loopback_citation() {
+    use super::super::workspace_native::WorkspaceNativeOwner;
+    use workspace::review::Outcome;
+    let owner = WorkspaceNativeOwner::new().unwrap();
+    let store = Arc::new(ChatStore::default());
+    let shared = Arc::new(Mutex::new(crate::AgentTaskState::default()));
+    let review = owner.prepare("اقرأ التقرير", MODEL,
+        &[("report.txt", b"budget 9\r\n"), ("other.txt", b"private decoy")]).ok().unwrap();
+    let key = review.key();
+    let (server, port) = listener();
+    assert_eq!(owner.admit_no_dispatch(&store, shared.clone(), key), Err(workspace::Failure::NoConsent));
+    assert_eq!(native_fixture_run(&owner, &store, key, port).err(), Some(workspace::Failure::Stale));
+    assert!(matches!(server.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    owner.approve(&review, true).unwrap();
+    owner.admit_no_dispatch(&store, shared.clone(), key).unwrap();
+    let deadline = owner.deadline(key).unwrap();
+    let foreign = Arc::new(ChatStore::default());
+    assert_eq!(native_fixture_run(&owner, &foreign, key, port).err(), Some(workspace::Failure::Stale));
+    assert!(owner.receipt(key).is_none());
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let (socket, request) = checked_request(&server);
+        assert_eq!(request["goal"], "اقرأ التقرير");
+        assert_eq!(request["run"], serde_json::to_value(key).unwrap());
+        assert_eq!(request["observations"], json!([]));
+        send_decision(socket, json!({"list_files":{"call_id":1}}));
+        let (socket, request) = checked_request(&server);
+        assert!(!request.to_string().contains("private decoy"));
+        send_decision(socket, json!({"read_lines":{"call_id":2,"file_id":1,"start_line":1,"end_line":1}}));
+        let (socket, request) = checked_request(&server);
+        let receipt = request["observations"][1]["read"]["receipt"].clone();
+        assert_eq!(receipt["quote"], "budget 9\r\n");
+        assert!(!request.to_string().contains("private decoy"));
+        send_decision(socket, json!({"final":{"claims":[{"text":"Report value","citations":[receipt]}]}}));
+        no_extra_requests(&server, done_rx);
+    });
+    let result = native_fixture_run(&owner, &store, key, port);
+    let _ = done_tx.send(());
+    worker.join().unwrap();
+    assert!(WallInstant::now() < deadline);
+    assert_eq!(result.ok().unwrap().fixture_quotes(), vec!["budget 9\r\n"]);
+    assert_eq!(owner.receipt(key).unwrap().outcome, Outcome::EvidenceReferenced);
+    assert!(!owner.stop(key));
+    assert_eq!(native_fixture_run(&owner, &store, key, port).err(), Some(workspace::Failure::Stale));
+    assert!(crate::AuxiliaryAgentFence::require_clear(&shared).is_ok());
+    assert!(store.0.lock().unwrap().entries.is_empty());
+}
+
+#[test]
+fn stage4_native_review_stop_stalled_metadata_keeps_exact_owner_until_reaped() {
+    use super::super::workspace_native::WorkspaceNativeOwner;
+    use workspace::review::Outcome;
+    let owner = Arc::new(WorkspaceNativeOwner::new().unwrap());
+    let competitor = WorkspaceNativeOwner::new().unwrap();
+    let store = Arc::new(ChatStore::default());
+    let shared = Arc::new(Mutex::new(crate::AgentTaskState::default()));
+    let review = owner.prepare("Inspect", MODEL, &[("file.txt", b"Hello")]).ok().unwrap();
+    let key = review.key();
+    let stale_review = competitor.prepare("Other", MODEL, &[("other.txt", b"Other")]).ok().unwrap();
+    let stale = stale_review.key();
+    competitor.approve(&stale_review, true).unwrap();
+    owner.approve(&review, true).unwrap();
+    owner.admit_no_dispatch(&store, shared.clone(), key).unwrap();
+    let deadline = owner.deadline(key).unwrap();
+    let (server, port) = listener();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let listener_worker = thread::spawn(move || {
+        let (mut socket, body) = accept(&server, "/api/tags");
+        assert_eq!(body, Value::Null);
+        ready_tx.send(()).unwrap();
+        let mut one = [0u8;1];
+        assert!(match socket.read(&mut one) {
+            Ok(0) => true,
+            Err(error) => matches!(error.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted),
+            _ => false,
+        });
+        no_extra_requests(&server, done_rx);
+    });
+    let run_owner = owner.clone();
+    let run_store = store.clone();
+    let run_worker = thread::spawn(move || native_fixture_run(&run_owner, &run_store, key, port).err());
+    let ready = ready_rx.recv_timeout(Duration::from_secs(15)).is_ok();
+    let blocked_chat = store.0.try_lock().is_err();
+    let blocked_agent = crate::AgentLease::begin(shared.clone()).is_err();
+    let blocked_probe = crate::AuxiliaryAgentFence::begin(shared.clone()).is_err();
+    let blocked_workspace = competitor.admit_no_dispatch(&store, shared.clone(), stale) == Err(workspace::Failure::Busy);
+    let blocked_retire = owner.retire_no_dispatch(&store, key) == Err(workspace::Failure::Busy);
+    let no_receipt = owner.receipt(key).is_none();
+    let same_deadline = owner.deadline(key) == Some(deadline);
+    let stale_rejected = !owner.stop(stale);
+    let accepted = owner.stop(key);
+    let outcome = run_worker.join().unwrap();
+    let _ = done_tx.send(());
+    listener_worker.join().unwrap();
+    assert!(ready && blocked_chat && blocked_agent && blocked_probe && blocked_workspace
+        && blocked_retire && no_receipt && same_deadline && stale_rejected && accepted);
+    assert_eq!(outcome, Some(workspace::Failure::Cancelled));
+    assert_eq!(owner.receipt(key).unwrap().outcome, Outcome::Failed(workspace::Failure::Cancelled));
+    assert!(!owner.stop(key));
+    assert!(crate::AuxiliaryAgentFence::require_clear(&shared).is_ok());
+    competitor.admit_no_dispatch(&store, shared.clone(), stale).unwrap();
+    competitor.retire_no_dispatch(&store, stale).unwrap();
+}
+
+#[test]
+fn stage4_native_review_stop_before_transport_and_forged_citation_fail() {
+    use super::super::workspace_native::WorkspaceNativeOwner;
+    use workspace::review::Outcome;
+    for stopped in [true, false] {
+        let owner = WorkspaceNativeOwner::new().unwrap();
+        let store = Arc::new(ChatStore::default());
+        let shared = Arc::new(Mutex::new(crate::AgentTaskState::default()));
+        let review = owner.prepare("Inspect", MODEL, &[("file.txt", b"Hello\n")]).ok().unwrap();
+        let key = review.key();
+        owner.approve(&review, true).unwrap();
+        owner.admit_no_dispatch(&store, shared.clone(), key).unwrap();
+        let (server, port) = listener();
+        if stopped { assert!(owner.stop(key)); }
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            if !stopped {
+                let (socket, _) = checked_request(&server);
+                send_decision(socket, json!({"list_files":{"call_id":1}}));
+                let (socket, _) = checked_request(&server);
+                send_decision(socket, json!({"read_lines":{"call_id":2,"file_id":1,"start_line":1,"end_line":1}}));
+                let (socket, request) = checked_request(&server);
+                let mut receipt = request["observations"][1]["read"]["receipt"].clone();
+                receipt["quote"] = json!("different");
+                send_decision(socket, json!({"final":{"claims":[{"text":"wrong","citations":[receipt]}]}}));
+            }
+            no_extra_requests(&server, done_rx);
+        });
+        let result = native_fixture_run(&owner, &store, key, port);
+        let _ = done_tx.send(());
+        worker.join().unwrap();
+        let failure = if stopped { workspace::Failure::Cancelled } else { workspace::Failure::InvalidCitation };
+        assert_eq!(result.err(), Some(failure));
+        assert_eq!(owner.receipt(key).unwrap().outcome, Outcome::Failed(failure));
+        assert!(crate::AuxiliaryAgentFence::require_clear(&shared).is_ok());
+    }
+}
