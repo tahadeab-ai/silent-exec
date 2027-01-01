@@ -103,14 +103,21 @@ static bool g_loaded_ara_reason = false;
 static std::string g_loaded_model_path;
 static jlong g_loaded_model_generation = 0;
 
-static void clear_kv_cache_locked() {
-    g_cached_tokens.clear();
-    if (g_ctx != nullptr) {
-        llama_memory_t mem = llama_get_memory(g_ctx);
+static void clear_context_cache_locked(llama_context* ctx, std::vector<llama_token>& cached_tokens) {
+    cached_tokens.clear();
+    if (ctx != nullptr) {
+        llama_memory_t mem = llama_get_memory(ctx);
         if (mem != nullptr) {
             llama_memory_clear(mem, true);
         }
     }
+}
+static void clear_kv_cache_locked() {
+    clear_context_cache_locked(g_ctx, g_cached_tokens);
+}
+static bool proposal_abort_callback(void* data) noexcept {
+    const auto* state = static_cast<const GenerationAbortState*>(data);
+    return state != nullptr && state->should_abort(g_cancel_epoch);
 }
 
 static void release_llama_state_locked() {
@@ -538,7 +545,7 @@ static std::string extract_complete_utf8_prefix(std::string& pending) {
 
 enum class PromptOverflowPolicy { LEGACY_MIDDLE_SPLICE, REJECT_CHAT_OVERFLOW };
 
-static std::string run_generation_locked(
+static std::string run_generation_with_context_locked(
     JNIEnv* env,
     const std::string& prompt_text,
     const std::string& grammar_str,
@@ -546,8 +553,13 @@ static std::string run_generation_locked(
     jlong expected_cancel_epoch,
     bool stop_on_json,
     jobject callback,
-    float temperature = -1.0f,
-    PromptOverflowPolicy overflow_policy = PromptOverflowPolicy::LEGACY_MIDDLE_SPLICE
+    float temperature,
+    PromptOverflowPolicy overflow_policy,
+    llama_context* context,
+    std::vector<llama_token>& cached_tokens,
+    std::string& last_error,
+    GenerationAbortState& abort_state,
+    bool strict_proposal
 ) {
     try {
         const auto cancelled = [expected_cancel_epoch]() {
@@ -576,10 +588,10 @@ static std::string run_generation_locked(
         // Both JSON and streaming callers hold g_llama_mutex for this scope.
         // A Stop racing admission is observed by the first CPU callback or the
         // existing before/after-decode epoch checks. No model-load cancellation.
-        GenerationAbortState::Scope abort_scope(g_generation_abort, static_cast<uint64_t>(expected_cancel_epoch));
+        GenerationAbortState::Scope abort_scope(abort_state, static_cast<uint64_t>(expected_cancel_epoch));
         trace_json_stage("entered");
 
-        if (g_model == nullptr || g_ctx == nullptr || g_vocab == nullptr) {
+        if (g_model == nullptr || context == nullptr || g_vocab == nullptr) {
             return "{\"error\":\"Model not loaded\"}";
         }
 
@@ -587,7 +599,7 @@ static std::string run_generation_locked(
             return "{\"error\":\"Empty prompt\"}";
         }
 
-        const uint32_t n_ctx = llama_n_ctx(g_ctx);
+        const uint32_t n_ctx = llama_n_ctx(context);
         if (n_ctx < 128) {
             return "{\"error\":\"Invalid context window size\"}";
         }
@@ -647,8 +659,8 @@ static std::string run_generation_locked(
 
         // Prompt prefix / KV cache reuse: preserve longest common token prefix across turns
         size_t common_prefix = 0;
-        const size_t max_match = std::min(g_cached_tokens.size(), prompt_tokens.size());
-        while (common_prefix < max_match && g_cached_tokens[common_prefix] == prompt_tokens[common_prefix]) {
+        const size_t max_match = std::min(cached_tokens.size(), prompt_tokens.size());
+        while (common_prefix < max_match && cached_tokens[common_prefix] == prompt_tokens[common_prefix]) {
             ++common_prefix;
         }
         // Keep at least 1 token to decode so logits are computed for the final prompt position
@@ -656,11 +668,11 @@ static std::string run_generation_locked(
             --common_prefix;
         }
         if (common_prefix == 0) {
-            clear_kv_cache_locked();
-        } else if (common_prefix < g_cached_tokens.size()) {
-            llama_memory_t mem = llama_get_memory(g_ctx);
+            clear_context_cache_locked(context, cached_tokens);
+        } else if (common_prefix < cached_tokens.size()) {
+            llama_memory_t mem = llama_get_memory(context);
             if (mem == nullptr || !llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common_prefix), -1)) {
-                clear_kv_cache_locked();
+                clear_context_cache_locked(context, cached_tokens);
                 common_prefix = 0;
             }
         }
@@ -669,16 +681,16 @@ static std::string run_generation_locked(
         }
 
         const int requested_limit = max_tokens > 0 ? max_tokens : 384;
-        const int remaining_ctx = static_cast<int>(n_ctx) - n_tokens;
-        const int limit = std::min(requested_limit, std::max(1, remaining_ctx));
+        const int remainincontext = static_cast<int>(n_ctx) - n_tokens;
+        const int limit = std::min(requested_limit, std::max(1, remainincontext));
 
         trace_json_stage("prefill_started");
         // Prefill only the uncached suffix in chunks <= n_batch
-        const uint32_t ctx_batch = llama_n_batch(g_ctx);
+        const uint32_t ctx_batch = llama_n_batch(context);
         const int chunk_size = static_cast<int>(std::min<uint32_t>(ctx_batch > 0 ? ctx_batch : 256, 256));
         for (int offset = static_cast<int>(common_prefix); offset < n_tokens; offset += chunk_size) {
             if (cancelled()) {
-                clear_kv_cache_locked();
+                clear_context_cache_locked(context, cached_tokens);
                 return "{\"error\":\"Generation cancelled\"}";
             }
             const int cur_eval = std::min(chunk_size, n_tokens - offset);
@@ -686,7 +698,7 @@ static std::string run_generation_locked(
             if (batch.token == nullptr || batch.pos == nullptr || batch.n_seq_id == nullptr ||
                 batch.seq_id == nullptr || batch.logits == nullptr) {
                 llama_batch_free(batch);
-                clear_kv_cache_locked();
+                clear_context_cache_locked(context, cached_tokens);
                 return "{\"error\":\"Failed to allocate prompt batch\"}";
             }
 
@@ -705,14 +717,20 @@ static std::string run_generation_locked(
             int decode_res;
             {
 #ifndef NDEBUG
-                DebugPrefillProbeScope probe_scope;
+                if (!strict_proposal) {
+                    DebugPrefillProbeScope probe_scope;
+                    decode_res = llama_decode(context, batch);
+                } else {
+                    decode_res = llama_decode(context, batch);
+                }
+#else
+                decode_res = llama_decode(context, batch);
 #endif
-                decode_res = llama_decode(g_ctx, batch);
             }
 #ifndef NDEBUG
             // The pinned API returns 2 on an aborted CPU graph. Require this
             // direct result in the opt-in fixture, not merely callback entry.
-            if (decode_res == 2) {
+            if (!strict_proposal && decode_res == 2) {
                 int returned = ProbeReturnedAbort;
                 g_abort_probe_state.compare_exchange_strong(returned, ProbeDecodeAborted);
             }
@@ -720,7 +738,7 @@ static std::string run_generation_locked(
             llama_batch_free(batch);
             if (decode_res != 0) {
                 // Abort/fatal decode may leave partially processed ubatches.
-                clear_kv_cache_locked();
+                clear_context_cache_locked(context, cached_tokens);
                 if (cancelled()) {
                     trace_json_stage("cancelled");
                     return "{\"error\":\"Generation cancelled\"}";
@@ -728,13 +746,13 @@ static std::string run_generation_locked(
                 return "{\"error\":\"Prompt decode failed\"}";
             }
             if (cancelled()) {
-                clear_kv_cache_locked();
+                clear_context_cache_locked(context, cached_tokens);
                 return "{\"error\":\"Generation cancelled\"}";
             }
         }
 
         trace_json_stage("prefill_finished");
-        g_cached_tokens = prompt_tokens;
+        cached_tokens = prompt_tokens;
         auto sparams = llama_sampler_chain_default_params();
         // llama_sampler_sample() accepts its selected token internally.
         // Own the chain across every return and exception (including grammar).
@@ -742,7 +760,7 @@ static std::string run_generation_locked(
             llama_sampler_chain_init(sparams), &llama_sampler_free);
         llama_sampler* smpl = sampler_owner.get();
         if (smpl == nullptr) {
-            clear_kv_cache_locked();
+            clear_context_cache_locked(context, cached_tokens);
             return "{\"error\":\"Failed to initialize sampler chain\"}";
         }
 
@@ -762,7 +780,7 @@ static std::string run_generation_locked(
         if (!grammar_str.empty() && grammar_str != "NO_THINK") {
             llama_sampler* grammar_smpl = llama_sampler_init_grammar(g_vocab, grammar_str.c_str(), "root");
             if (grammar_smpl == nullptr) {
-                clear_kv_cache_locked();
+                clear_context_cache_locked(context, cached_tokens);
                 return "{\"error\":\"Grammar initialization failed\"}";
             }
             llama_sampler_chain_add(smpl, grammar_smpl);
@@ -790,7 +808,7 @@ static std::string run_generation_locked(
         if (dist_smpl != nullptr) {
             llama_sampler_chain_add(smpl, dist_smpl);
         } else {
-            clear_kv_cache_locked();
+            clear_context_cache_locked(context, cached_tokens);
             return "{\"error\":\"Failed to initialize dist sampler\"}";
         }
 
@@ -835,6 +853,7 @@ static std::string run_generation_locked(
         size_t scan_idx = 0;
         bool passed_think = false;
         bool was_cancelled = false;
+        bool proposal_eog = false;
 
         for (int i = 0; i < limit; ++i) {
             if (cancelled()) {
@@ -848,16 +867,26 @@ static std::string run_generation_locked(
 
             // v1.1.1 sample-and-accept already advances all chain samplers.
             // A second accept can advance grammar state past the sampled token.
-            llama_token new_token = llama_sampler_sample(smpl, g_ctx, -1);
+            llama_token new_token = llama_sampler_sample(smpl, context, -1);
             if (i == 0) trace_json_stage("first_token_sampled");
 
             if (llama_vocab_is_eog(g_vocab, new_token)) {
+                proposal_eog = true;
                 break;
             }
 
             char piece_buf[256];
             int n_piece = llama_token_to_piece(g_vocab, new_token, piece_buf, sizeof(piece_buf), 0, true);
             std::string piece;
+            if (strict_proposal &&
+                (n_piece <= 0 || n_piece > static_cast<int>(sizeof(piece_buf)) ||
+                 output_str.size() + static_cast<size_t>(n_piece) > 128 ||
+                 std::any_of(piece_buf, piece_buf + n_piece, [](unsigned char ch) {
+                     return ch < 32 || ch > 126;
+                 }))) {
+                clear_context_cache_locked(context, cached_tokens);
+                return "{\"error\":\"Proposal output invalid\"}";
+            }
             if (n_piece > 0 && n_piece <= static_cast<int>(sizeof(piece_buf))) {
                 piece.assign(piece_buf, static_cast<size_t>(n_piece));
                 output_str.append(piece);
@@ -865,11 +894,13 @@ static std::string run_generation_locked(
 
             const size_t im_end_pos = output_str.find("<|im_end|>");
             if (im_end_pos != std::string::npos) {
+                if (strict_proposal) return "{\"error\":\"Proposal output invalid\"}";
                 output_str.resize(im_end_pos);
                 break;
             }
             const size_t eot_pos = output_str.find("<|endoftext|>");
             if (eot_pos != std::string::npos) {
+                if (strict_proposal) return "{\"error\":\"Proposal output invalid\"}";
                 output_str.resize(eot_pos);
                 break;
             }
@@ -945,7 +976,7 @@ static std::string run_generation_locked(
             if (gen_batch.token == nullptr || gen_batch.pos == nullptr || gen_batch.n_seq_id == nullptr ||
                 gen_batch.seq_id == nullptr || gen_batch.seq_id[0] == nullptr || gen_batch.logits == nullptr) {
                 llama_batch_free(gen_batch);
-                clear_kv_cache_locked();
+                clear_context_cache_locked(context, cached_tokens);
                 if (cancelled()) {
                     trace_json_stage("cancelled");
                     return "{\"error\":\"Generation cancelled\"}";
@@ -965,11 +996,11 @@ static std::string run_generation_locked(
                 break;
             }
 
-            int decode_res = llama_decode(g_ctx, gen_batch);
+            int decode_res = llama_decode(context, gen_batch);
             llama_batch_free(gen_batch);
             if (decode_res != 0) {
                 LOGE("llama_decode failed during token generation (code=%d)", decode_res);
-                clear_kv_cache_locked();
+                clear_context_cache_locked(context, cached_tokens);
                 // Never return partially decoded content as a successful action or
                 // completed stream. Stop retains precedence when its epoch changed.
                 if (cancelled()) {
@@ -978,7 +1009,7 @@ static std::string run_generation_locked(
                 }
                 return "{\"error\":\"Token decode failed\"}";
             }
-            g_cached_tokens.push_back(new_token);
+            cached_tokens.push_back(new_token);
         }
 
         // Cancellation can race the final JSON closure, token or decode.
@@ -991,23 +1022,39 @@ static std::string run_generation_locked(
 
         trace_json_stage(was_cancelled ? "cancelled" : "loop_finished");
         if (was_cancelled || cancelled()) {
-            clear_kv_cache_locked();
+            clear_context_cache_locked(context, cached_tokens);
             return "{\"error\":\"Generation cancelled\"}";
+        }
+        if (strict_proposal && (!proposal_eog || output_str.empty())) {
+            clear_context_cache_locked(context, cached_tokens);
+            return "{\"error\":\"Proposal output incomplete\"}";
         }
         return output_str;
     } catch (const std::exception&) {
         // Exceptions from grammars/samplers may contain generated text or token
         // pieces. Keep errors valid JSON and metadata-only.
-        g_last_error = "Native generation exception";
-        LOGE("%s", g_last_error.c_str());
-        clear_kv_cache_locked();
+        last_error = "Native generation exception";
+        LOGE("%s", last_error.c_str());
+        clear_context_cache_locked(context, cached_tokens);
         return "{\"error\":\"Native generation exception\"}";
     } catch (...) {
-        g_last_error = "Unknown native C++ exception";
-        LOGE("%s", g_last_error.c_str());
-        clear_kv_cache_locked();
+        last_error = "Unknown native C++ exception";
+        LOGE("%s", last_error.c_str());
+        clear_context_cache_locked(context, cached_tokens);
         return "{\"error\":\"Unknown native C++ exception\"}";
     }
+}
+
+// Existing callers use the same context/cache/error and abort state as before.
+static std::string run_generation_locked(
+    JNIEnv* env, const std::string& prompt_text, const std::string& grammar_str,
+    int max_tokens, jlong expected_cancel_epoch, bool stop_on_json, jobject callback,
+    float temperature = -1.0f,
+    PromptOverflowPolicy overflow_policy = PromptOverflowPolicy::LEGACY_MIDDLE_SPLICE
+) {
+    return run_generation_with_context_locked(env, prompt_text, grammar_str, max_tokens,
+        expected_cancel_epoch, stop_on_json, callback, temperature, overflow_policy,
+        g_ctx, g_cached_tokens, g_last_error, g_generation_abort, false);
 }
 
 JNIEXPORT jbyteArray JNICALL
@@ -1157,6 +1204,130 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, expected_cancel_epoch, false, callback, temperature,
                                                PromptOverflowPolicy::REJECT_CHAT_OVERFLOW);
     return to_jbyte_array(env, result);
+}
+
+
+/**
+ * Dormant proposal-only entry. It owns a private context, cache and abort
+ * state, using the exact already loaded model under the existing mutex.
+ * No global context, KV, error, load generation or debug probe is changed.
+ * The Kotlin owner must hold the actual worker lease and fresh consent.
+ */
+JNIEXPORT jbyteArray JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateIsolatedProposalAtEpoch(
+    JNIEnv* env, jobject /* this */, jstring prompt, jint stage, jint option_count,
+    jstring expected_model_path, jlong expected_model_generation, jint expected_active_context,
+    jlong observed_free_mib, jlong expected_cancel_epoch
+) {
+    if (env == nullptr) return nullptr;
+    const auto denied = [&]() { return to_jbyte_array(env, "{\"error\":\"Proposal unavailable\"}"); };
+    try {
+        constexpr uint32_t proposal_context = 1024;
+        constexpr int proposal_tokens = 64;
+        constexpr uint64_t max_model_bytes = 1536ULL * 1024ULL * 1024ULL;
+        constexpr uint64_t max_model_parameters = 3000000000ULL;
+        // This is a deliberately conservative admission bound, not a
+        // guarantee of total allocation or protection against OS memory races.
+        if (prompt == nullptr || expected_model_path == nullptr ||
+            stage < 0 || stage > 1 || option_count < 1 || option_count > 8 ||
+            expected_model_generation <= 0 || expected_active_context < static_cast<int>(proposal_context) ||
+            expected_active_context > 4096 || observed_free_mib < 1536 ||
+            expected_cancel_epoch <= 0 ||
+            env->GetStringUTFLength(prompt) <= 0 || env->GetStringUTFLength(prompt) > 2048 ||
+            env->GetStringUTFLength(expected_model_path) <= 0 ||
+            env->GetStringUTFLength(expected_model_path) > 4096) return denied();
+
+        auto copy_string = [&](jstring value, std::string& destination) {
+            const char* chars = env->GetStringUTFChars(value, nullptr);
+            if (chars == nullptr) return false;
+            try {
+                destination.assign(chars);
+            } catch (...) {
+                env->ReleaseStringUTFChars(value, chars);
+                throw;
+            }
+            env->ReleaseStringUTFChars(value, chars);
+            return true;
+        };
+        std::string prompt_text, model_path;
+        if (!copy_string(prompt, prompt_text) || !copy_string(expected_model_path, model_path)) return denied();
+
+        std::lock_guard<std::mutex> lock(g_llama_mutex);
+        const auto cancelled = [&]() {
+            return g_cancel_epoch.load() != static_cast<uint64_t>(expected_cancel_epoch);
+        };
+        if (cancelled() || !g_is_loaded.load() || g_model == nullptr || g_ctx == nullptr ||
+            g_vocab == nullptr || g_loaded_ara_reason ||
+            g_loaded_model_path != model_path || g_loaded_model_generation != expected_model_generation ||
+            g_active_ctx.load() != expected_active_context ||
+            llama_n_ctx(g_ctx) != static_cast<uint32_t>(expected_active_context)) return denied();
+
+        // Accept only the bounded small-model CPU lane and known quantized
+        // cache modes. No alternate model, backend, context or FP16 fallback.
+        const auto model_bytes = llama_model_size(g_model);
+        const auto model_parameters = llama_model_n_params(g_model);
+        const int kv_mode = g_active_kv_mode.load();
+        const int threads = llama_n_threads(g_ctx);
+        if (model_bytes == 0 || model_bytes > max_model_bytes ||
+            model_parameters == 0 || model_parameters > max_model_parameters ||
+            (kv_mode != 1 && kv_mode != 2) || threads <= 0) return denied();
+
+        const int n_prompt_tokens = -llama_tokenize(
+            g_vocab, prompt_text.c_str(), static_cast<int32_t>(prompt_text.size()),
+            nullptr, 0, true, true);
+        if (cancelled() || n_prompt_tokens <= 0 ||
+            n_prompt_tokens > static_cast<int>(proposal_context) - proposal_tokens) return denied();
+
+        // Native independently derives the exact finite grammar. The caller
+        // supplies a stage and count from the frozen reviewed offer, never a
+        // custom grammar, max token limit, callback or sampling settings.
+        const std::string field = stage == 0 ? "app" : "control";
+        std::string grammar = "root ::= \"{\\\"" + field + "\\\":\" id \"}\" | \"{\\\"abstain\\\":true}\"\nid ::= ";
+        for (int i = 1; i <= option_count; ++i) {
+            if (i > 1) grammar += " | ";
+            grammar += "\"" + std::to_string(i) + "\"";
+        }
+
+        GenerationAbortState private_abort;
+        llama_context_params params = llama_context_default_params();
+        params.n_ctx = proposal_context;
+        params.n_batch = 128;
+        params.n_ubatch = 128;
+        params.n_threads = std::min(threads, 4);
+        params.n_threads_batch = params.n_threads;
+        params.abort_callback = proposal_abort_callback;
+        params.abort_callback_data = &private_abort;
+        params.type_k = kv_mode == 2 ? GGML_TYPE_Q4_0 : GGML_TYPE_Q8_0;
+        params.type_v = params.type_k;
+        params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        if (cancelled()) return denied();
+        std::unique_ptr<llama_context, decltype(&llama_free)> private_context(
+            llama_init_from_model(g_model, params), &llama_free);
+        if (!private_context || cancelled() ||
+            llama_n_ctx(private_context.get()) != proposal_context) return denied();
+
+        std::vector<llama_token> private_cache;
+        std::string private_error;
+        const std::string result = run_generation_with_context_locked(
+            env, prompt_text, grammar, proposal_tokens, expected_cancel_epoch,
+            false, nullptr, 0.0f, PromptOverflowPolicy::REJECT_CHAT_OVERFLOW,
+            private_context.get(), private_cache, private_error, private_abort, true);
+        if (cancelled()) return denied();
+
+        // Strict native whole-output check, independent of the JVM parser.
+        // No repair, trimming, JSON-prefix completion or second generation.
+        bool valid = result == "{\"abstain\":true}";
+        for (int i = 1; !valid && i <= option_count; ++i)
+            valid = result == "{\"" + field + "\":" + std::to_string(i) + "}";
+        if (!valid) return denied();
+        // Release private state before returning output. The model stays
+        // loaded; no change to its generation or existing Chat KV context.
+        private_context.reset();
+        if (cancelled()) return denied();
+        return to_jbyte_array(env, result);
+    } catch (...) {
+        return denied();
+    }
 }
 
 } // extern "C"

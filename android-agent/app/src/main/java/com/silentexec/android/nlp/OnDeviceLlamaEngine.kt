@@ -6,6 +6,7 @@ import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.exec.StrictForegroundProposalContract
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import java.io.BufferedInputStream
@@ -268,6 +269,13 @@ class OnDeviceLlamaEngine(
     external fun nativeUnload()
     private external fun nativeGenerateJsonAtEpoch(
         prompt: String, grammarText: String, maxTokens: Int, expectedCancelEpoch: Long
+    ): ByteArray
+    // Dormant proposal-only JNI. No lazy model load, provider switch, cached
+    // Chat generation state or arbitrary grammar/backend configuration.
+    private external fun nativeGenerateIsolatedProposalAtEpoch(
+        prompt: String, stage: Int, optionCount: Int, expectedModelPath: String,
+        expectedModelGeneration: Long, expectedActiveContext: Int,
+        observedFreeMib: Long, expectedCancelEpoch: Long
     ): ByteArray
     private external fun nativeGenerateStreamAtEpoch(
         prompt: String, grammarText: String, maxTokens: Int, callback: TokenCallback?, expectedCancelEpoch: Long
@@ -1121,6 +1129,69 @@ class OnDeviceLlamaEngine(
                 throw IllegalStateException(rawOutput)
             }
             rawOutput
+        }
+    }
+
+    /**
+     * Unwired synchronous proposal seam. Caller must own the actual runtime
+     * worker, a freshly consented exact request and the foreground owner
+     * fence. Stop signals the caller predicate AND existing native epoch
+     * cancellation, then waits for the real private-context worker to drain.
+     * No Chat history/context restore, model preparation or reload here.
+     */
+    internal fun inferIsolatedProposal(request: StrictForegroundProposalContract.ModelRequest,
+                                       isCancelled: () -> Boolean): Result<ByteArray> {
+        return runCatching {
+            check(request.takeNativeClaim()) { "Proposal unavailable" }
+            val expected = request.expectedModel
+            val file = File(expected.stamp.canonicalPath)
+            val cancelled = { !request.isLiveClaim() || isCancelled() || Thread.currentThread().isInterrupted }
+            fun sameModel(): Boolean =
+                !cancelled() && isLoaded() && expected.valid() &&
+                    expected.nativeContext in 1024..4096 &&
+                    loadedFileStamp == expected.stamp && GgufFileStamp.read(file) == expected.stamp &&
+                    loadedAraReasonFilename == null && !ModelCatalog.isAraReasonGguf(file.name) &&
+                    (loadedEffectiveKvQuant == KvCacheQuant.Q8_0 || loadedEffectiveKvQuant == KvCacheQuant.Q4_0)
+            check(sameModel()) { "Proposal unavailable" }
+            check(request.prompt.isNotEmpty() &&
+                request.prompt.toByteArray(Charsets.UTF_8).size <= StrictForegroundProposalContract.MAX_PROMPT_BYTES &&
+                request.offeredCount in 1..StrictForegroundProposalContract.MAX_OPTIONS) { "Proposal unavailable" }
+            // The ordinary KV heuristic is not a total memory bound (and
+            // hybrid model architectures differ); first lane is deliberately
+            // conservative. Native independently bounds model, context and KV.
+            val memory = ActivityManager.MemoryInfo()
+            val manager = checkNotNull(appContext?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager) {
+                "Proposal unavailable"
+            }
+            manager.getMemoryInfo(memory)
+            val freeMib = memory.availMem / (1024L * 1024L)
+            check(!memory.lowMemory && freeMib >= 1536L) { "Proposal unavailable" }
+            val epoch = beginGeneration(cancelled, preserveLoadDiagnostics = false)
+            check(sameModel()) { "Proposal unavailable" }
+            val stage = when (request.kind) {
+                StrictForegroundProposalContract.Kind.APP -> 0
+                StrictForegroundProposalContract.Kind.CONTROL -> 1
+            }
+            val raw = nativeGenerateIsolatedProposalAtEpoch(
+                request.prompt, stage, request.offeredCount, expected.stamp.canonicalPath,
+                expected.nativeGeneration, expected.nativeContext, freeMib, epoch)
+            ensureGenerationActive(epoch, cancelled)
+            check(sameModel() && nativeGetLoadedModelGeneration(expected.stamp.canonicalPath) == expected.nativeGeneration &&
+                nativeGetActiveCtx() == expected.nativeContext && raw.isNotEmpty() &&
+                raw.size <= StrictForegroundProposalContract.MAX_OUTPUT_BYTES &&
+                raw.all { it.toInt() in 32..126 }) { "Proposal unavailable" }
+            val output = String(raw, Charsets.US_ASCII)
+            // Native validates the finite result and the session independently
+            // parses it. Do not return native error messages or partial text.
+            check(output == "{\"abstain\":true}" || (1..request.offeredCount).any {
+                output == "{\"${request.kind.field}\":$it}"
+            }) { "Proposal unavailable" }
+            ensureGenerationActive(epoch, cancelled)
+            check(sameModel()) { "Proposal unavailable" }
+            raw
+        }.recoverCatching {
+            request.revoke()
+            throw IllegalStateException("Proposal unavailable")
         }
     }
 
