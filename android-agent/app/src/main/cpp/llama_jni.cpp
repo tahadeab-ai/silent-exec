@@ -13,6 +13,7 @@
 #include <chrono>
 #include <exception>
 #include <memory>
+#include <utility>
 #include <stdexcept>
 #include <android/log.h>
 #include "llama.h"
@@ -321,6 +322,65 @@ static jboolean load_model_internal(
     return JNI_TRUE;
 }
 
+
+#ifndef NDEBUG
+// Disposable synthetic instrumentation only. No state bytes leave native
+// memory or survive explicit fixture retirement; no legacy debug-probe
+// state is changed by this observer. Not part of release JNI.
+struct ProposalFixtureSnapshot {
+    llama_context* ctx = nullptr;
+    llama_model* model = nullptr;
+    const llama_vocab* vocab = nullptr;
+    jlong generation = 0;
+    int context = 0;
+    int kv_mode = -1;
+    int probe = ProbeIdle;
+    bool probe_prefill = false;
+    llama_pos min_pos = -1;
+    llama_pos max_pos = -1;
+    std::string path;
+    std::string error;
+    std::vector<llama_token> tokens;
+    std::vector<uint8_t> memory;
+};
+static constexpr size_t PROPOSAL_FIXTURE_MAX_STATE = 128ULL * 1024ULL * 1024ULL;
+static std::unique_ptr<ProposalFixtureSnapshot> g_proposal_fixture_snapshot;
+static std::atomic<uint64_t> g_proposal_fixture_active_epoch{0};
+static std::atomic<uint64_t> g_proposal_fixture_stop_overlap_epoch{0};
+
+static bool proposal_fixture_memory_locked(std::vector<uint8_t>& bytes) {
+    if (g_ctx == nullptr || llama_get_memory(g_ctx) == nullptr) return false;
+    const size_t size = llama_state_get_size(g_ctx);
+    if (size == 0 || size > PROPOSAL_FIXTURE_MAX_STATE) return false;
+    bytes.resize(size);
+    return llama_state_get_data(g_ctx, bytes.data(), bytes.size()) == bytes.size();
+}
+
+static bool proposal_fixture_identity_locked(const ProposalFixtureSnapshot& snap) {
+    return g_is_loaded.load() && !g_loaded_ara_reason && g_ctx != nullptr &&
+        g_model != nullptr && g_vocab != nullptr && g_ctx == snap.ctx &&
+        g_model == snap.model && g_vocab == snap.vocab && g_loaded_model_path == snap.path &&
+        g_loaded_model_generation == snap.generation && g_active_ctx.load() == snap.context &&
+        llama_n_ctx(g_ctx) == static_cast<uint32_t>(snap.context) &&
+        g_active_kv_mode.load() == snap.kv_mode;
+}
+
+class ProposalFixtureActiveScope {
+    bool armed_;
+public:
+    explicit ProposalFixtureActiveScope(jlong epoch) :
+        armed_(g_proposal_fixture_snapshot != nullptr &&
+            proposal_fixture_identity_locked(*g_proposal_fixture_snapshot)) {
+        if (armed_) g_proposal_fixture_active_epoch.store(static_cast<uint64_t>(epoch));
+    }
+    ~ProposalFixtureActiveScope() {
+        if (armed_) g_proposal_fixture_active_epoch.store(0);
+    }
+    ProposalFixtureActiveScope(const ProposalFixtureActiveScope&) = delete;
+    ProposalFixtureActiveScope& operator=(const ProposalFixtureActiveScope&) = delete;
+};
+#endif
+
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
@@ -406,7 +466,21 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeCancelGeneration(
     JNIEnv* /* env */,
     jobject /* this */
 ) {
+#ifndef NDEBUG
+    // A conservative fixture-only receipt: the same private invocation
+    // epoch was observed active on both sides of the actual cancellation
+    // increment, and that increment invalidated exactly its epoch.
+    // This does not claim that a backend abort callback ran.
+    const uint64_t active_before = g_proposal_fixture_active_epoch.load();
+    const uint64_t previous_epoch = g_cancel_epoch.fetch_add(1);
+    const uint64_t active_after = g_proposal_fixture_active_epoch.load();
+    if (active_before != 0 && active_before == active_after && active_before == previous_epoch) {
+        uint64_t unset = 0;
+        g_proposal_fixture_stop_overlap_epoch.compare_exchange_strong(unset, previous_epoch);
+    }
+#else
     g_cancel_epoch.fetch_add(1);
+#endif
     LOGI("nativeCancelGeneration requested");
 }
 
@@ -1207,6 +1281,104 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
 }
 
 
+#ifndef NDEBUG
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeProposalFixtureCaptureChatStateForTest(
+    JNIEnv* env, jobject /* this */, jstring model_path, jlong generation, jint expected_context
+) {
+    if (env == nullptr || model_path == nullptr || generation <= 0 || expected_context != 1024 ||
+        env->GetStringUTFLength(model_path) <= 0 || env->GetStringUTFLength(model_path) > 4096)
+        return JNI_FALSE;
+    try {
+        const char* path_chars = env->GetStringUTFChars(model_path, nullptr);
+        if (path_chars == nullptr) return JNI_FALSE;
+        std::string path;
+        try { path.assign(path_chars); }
+        catch (...) { env->ReleaseStringUTFChars(model_path, path_chars); throw; }
+        env->ReleaseStringUTFChars(model_path, path_chars);
+        const std::string suffix = "/files/ci-native-proposal-fixture.gguf";
+        if (path.size() < suffix.size() || path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0)
+            return JNI_FALSE;
+        std::lock_guard<std::mutex> lock(g_llama_mutex);
+        if (g_proposal_fixture_snapshot != nullptr || g_proposal_fixture_active_epoch.load() != 0 ||
+            g_proposal_fixture_stop_overlap_epoch.load() != 0 || !g_is_loaded.load() || g_loaded_ara_reason || g_ctx == nullptr || g_model == nullptr ||
+            g_vocab == nullptr || g_loaded_model_generation != generation || g_loaded_model_path != path ||
+            g_active_ctx.load() != expected_context || llama_n_ctx(g_ctx) != static_cast<uint32_t>(expected_context) ||
+            g_active_kv_mode.load() != 2 || g_cached_tokens.empty() ||
+            g_cached_tokens.size() > static_cast<size_t>(expected_context) ||
+            g_generation_abort.active() || g_abort_probe_prefill.load() ||
+            g_abort_probe_state.load() != ProbeIdle) return JNI_FALSE;
+        llama_memory_t memory = llama_get_memory(g_ctx);
+        if (memory == nullptr) return JNI_FALSE;
+        auto snapshot = std::make_unique<ProposalFixtureSnapshot>();
+        snapshot->ctx = g_ctx;
+        snapshot->model = g_model;
+        snapshot->vocab = g_vocab;
+        snapshot->generation = generation;
+        snapshot->context = expected_context;
+        snapshot->kv_mode = g_active_kv_mode.load();
+        snapshot->probe = g_abort_probe_state.load();
+        snapshot->probe_prefill = g_abort_probe_prefill.load();
+        snapshot->min_pos = llama_memory_seq_pos_min(memory, 0);
+        snapshot->max_pos = llama_memory_seq_pos_max(memory, 0);
+        if (snapshot->min_pos < 0 || snapshot->max_pos <= snapshot->min_pos) return JNI_FALSE;
+        snapshot->path = path;
+        snapshot->error = g_last_error;
+        snapshot->tokens = g_cached_tokens;
+        if (!proposal_fixture_memory_locked(snapshot->memory)) return JNI_FALSE;
+        g_proposal_fixture_snapshot = std::move(snapshot);
+        return JNI_TRUE;
+    } catch (...) { return JNI_FALSE; }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeProposalFixtureVerifyChatStateForTest(
+    JNIEnv* /* env */, jobject /* this */
+) {
+    try {
+        std::lock_guard<std::mutex> lock(g_llama_mutex);
+        if (g_proposal_fixture_snapshot == nullptr || g_proposal_fixture_active_epoch.load() != 0 ||
+            g_generation_abort.active()) return JNI_FALSE;
+        const auto& snap = *g_proposal_fixture_snapshot;
+        if (!proposal_fixture_identity_locked(snap) || g_cached_tokens != snap.tokens ||
+            g_last_error != snap.error || g_abort_probe_state.load() != snap.probe ||
+            g_abort_probe_prefill.load() != snap.probe_prefill) return JNI_FALSE;
+        llama_memory_t memory = llama_get_memory(g_ctx);
+        if (memory == nullptr || llama_memory_seq_pos_min(memory, 0) != snap.min_pos ||
+            llama_memory_seq_pos_max(memory, 0) != snap.max_pos) return JNI_FALSE;
+        std::vector<uint8_t> current;
+        return proposal_fixture_memory_locked(current) && current == snap.memory ? JNI_TRUE : JNI_FALSE;
+    } catch (...) { return JNI_FALSE; }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeProposalFixtureActiveEpochForTest(
+    JNIEnv* /* env */, jobject /* this */
+) {
+    return static_cast<jlong>(g_proposal_fixture_active_epoch.load());
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeProposalFixtureStopOverlapEpochForTest(
+    JNIEnv* /* env */, jobject /* this */
+) {
+    return static_cast<jlong>(g_proposal_fixture_stop_overlap_epoch.load());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeProposalFixtureDiscardChatStateForTest(
+    JNIEnv* /* env */, jobject /* this */
+) {
+    try {
+        std::lock_guard<std::mutex> lock(g_llama_mutex);
+        if (g_proposal_fixture_snapshot == nullptr || g_proposal_fixture_active_epoch.load() != 0) return JNI_FALSE;
+        g_proposal_fixture_snapshot.reset();
+        g_proposal_fixture_stop_overlap_epoch.store(0);
+        return JNI_TRUE;
+    } catch (...) { return JNI_FALSE; }
+}
+#endif
+
 /**
  * Dormant proposal-only entry. It owns a private context, cache and abort
  * state, using the exact already loaded model under the existing mutex.
@@ -1308,10 +1480,16 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateIsolatedPropos
 
         std::vector<llama_token> private_cache;
         std::string private_error;
-        const std::string result = run_generation_with_context_locked(
-            env, prompt_text, grammar, proposal_tokens, expected_cancel_epoch,
-            false, nullptr, 0.0f, PromptOverflowPolicy::REJECT_CHAT_OVERFLOW,
-            private_context.get(), private_cache, private_error, private_abort, true);
+        std::string result;
+        {
+#ifndef NDEBUG
+            ProposalFixtureActiveScope fixture_scope(expected_cancel_epoch);
+#endif
+            result = run_generation_with_context_locked(
+                env, prompt_text, grammar, proposal_tokens, expected_cancel_epoch,
+                false, nullptr, 0.0f, PromptOverflowPolicy::REJECT_CHAT_OVERFLOW,
+                private_context.get(), private_cache, private_error, private_abort, true);
+        }
         if (cancelled()) return denied();
 
         // Strict native whole-output check, independent of the JVM parser.
@@ -1329,5 +1507,6 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateIsolatedPropos
         return denied();
     }
 }
+
 
 } // extern "C"

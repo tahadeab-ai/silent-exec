@@ -265,6 +265,15 @@ class OnDeviceLlamaEngine(
     external fun nativeArmPrefillAbortProbeForTest(): Boolean
     external fun nativePrefillAbortProbeStateForTest(): Int
     external fun nativeResetPrefillAbortProbeForTest(): Boolean
+    // Debug-only synthetic private-proposal cache invariant observation.
+    // No state bytes or chat tokens are exported through these JNI hooks.
+    private external fun nativeProposalFixtureCaptureChatStateForTest(
+        modelPath: String, generation: Long, expectedContext: Int
+    ): Boolean
+    private external fun nativeProposalFixtureVerifyChatStateForTest(): Boolean
+    private external fun nativeProposalFixtureActiveEpochForTest(): Long
+    private external fun nativeProposalFixtureStopOverlapEpochForTest(): Long
+    private external fun nativeProposalFixtureDiscardChatStateForTest(): Boolean
     private external fun nativeGetCancellationEpoch(): Long
     external fun nativeUnload()
     private external fun nativeGenerateJsonAtEpoch(
