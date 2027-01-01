@@ -1,0 +1,1460 @@
+name: Android isolated weighted native proposal qualification
+
+on:
+  push:
+    branches: [dot/native-proposal-weighted-qualification-v4-20270101]
+    paths: ['.github/workflows/android-native-proposal-weighted.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-proposal-weighted-qualification
+  cancel-in-progress: false
+
+jobs:
+  weighted-proposal:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/dot/native-proposal-weighted-qualification-v4-20270101' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require exact direct-parent and source pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=c1219c32b33c4ffea444ffdcf4b7db7ef49521cb
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REPOSITORY" = tahadeab-ai/silent-exec
+          test "$GITHUB_REF" = refs/heads/dot/native-proposal-weighted-qualification-v4-20270101
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list --parents -n1 HEAD)" = "$GITHUB_SHA $base"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          python3 -B - <<'PY'
+          import json, os
+          from pathlib import Path
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          ref="refs/heads/dot/native-proposal-weighted-qualification-v4-20270101"
+          assert event.get("before")=="0"*40 and event.get("after")==os.environ["GITHUB_SHA"]
+          assert event.get("ref")==ref and event.get("created") is True and event.get("deleted") is False
+          assert event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713
+          assert os.environ["GITHUB_WORKFLOW_SHA"]==os.environ["GITHUB_SHA"]
+          assert os.environ["GITHUB_WORKFLOW_REF"]=="tahadeab-ai/silent-exec/.github/workflows/android-native-proposal-weighted.yml@"+ref
+          PY
+          test "$(git diff --name-status --no-renames "$base" HEAD)" = $'A\t.github/workflows/android-native-proposal-weighted.yml'
+          test -z "$(git ls-tree "$base" -- .github/workflows/android-native-proposal-weighted.yml)"
+          cat > "$RUNNER_TEMP/pwp-delta.txt" <<'EXACT'
+          .github/workflows/android-native-proposal-weighted.yml
+          EXACT
+          git diff --name-only "$base" HEAD | LC_ALL=C sort > "$RUNNER_TEMP/pwp-delta-observed.txt"
+          cmp "$RUNNER_TEMP/pwp-delta.txt" "$RUNNER_TEMP/pwp-delta-observed.txt"
+          cat > "$RUNNER_TEMP/pwp-pins.txt" <<'EXACT'
+          ae8baaf4661f091a0aa44b96165e75f233597e8c android-agent/app/build.gradle.kts
+          15cb58399fd7412a9c53cc66f7e85a187a94ccd6 android-agent/app/src/androidTest/java/com/silentexec/android/IsolatedProposalNativeDenialFixtureTest.kt
+          98822660f5517fc80a6b60701c99a94d092e765d android-agent/app/src/androidTest/java/com/silentexec/android/IsolatedProposalWeightedFixtureTest.kt
+          c23918038552d7be9b84f1e158e5f24c4ccd66f1 android-agent/app/src/main/AndroidManifest.xml
+          eaa53468709f2f680e24fb5d03c2e7709a5b85e5 android-agent/app/src/main/cpp/CMakeLists.txt
+          023f072d5a1d60f6f4490fa372e2a3c71684b2e1 android-agent/app/src/main/cpp/llama_jni.cpp
+          ff65c9b307bca44cba1accde1ea5eb68cdab5c72 android-agent/app/src/main/java/com/silentexec/android/core/ModelCatalog.kt
+          e7d3aac9b932e6a7f380cab63d6a865e329a2e92 android-agent/app/src/main/java/com/silentexec/android/exec/AndroidExplicitAppLaunchDriver.kt
+          c3c13218faf8f84309afba9541f282fced6336f4 android-agent/app/src/main/java/com/silentexec/android/exec/ExplicitAppIdentitySelector.kt
+          2da7fc8e90eacab8df2c42c69df23583ddc75b13 android-agent/app/src/main/java/com/silentexec/android/exec/SilentExecAccessibilityService.kt
+          5b5e1808525b276e47cf6c3158d661ee68e8014f android-agent/app/src/main/java/com/silentexec/android/exec/StrictForegroundCapture.kt
+          88b18c710a5bd39f845bcdb380afc013eface7ba android-agent/app/src/main/java/com/silentexec/android/exec/StrictForegroundProposalContract.kt
+          94990a9b57d70aa9441a94c3d18ab7fdf7444978 android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericPlanningCollector.kt
+          3a88b7cd500b1383e11244ec8dd888e155a7a4a9 android-agent/app/src/main/java/com/silentexec/android/exec/TreeCompressor.kt
+          6d8374143efc752420cc3314b8c5025aeb545dd9 android-agent/app/src/main/java/com/silentexec/android/nlp/GgufFileStamp.kt
+          39eb8c1c78f021bd6d10d99d8a07cf6d51649c9f android-agent/app/src/main/java/com/silentexec/android/nlp/InferenceEngine.kt
+          f938f3111b873629ec422ed5eacf161058128314 android-agent/app/src/main/java/com/silentexec/android/nlp/OnDeviceLlamaEngine.kt
+          f08a651fc202e59ee8fd519039b8a704b9fa6c51 android-agent/app/src/main/java/com/silentexec/android/nlp/ProcessRuntimeOwnership.kt
+          328895257d070407df312f6fb0cc05106738eea6 android-agent/app/src/main/java/com/silentexec/android/nlp/PromptFormatter.kt
+          ada778696bde10dab17277b652fc763b08a2ccd6 android-agent/app/src/main/java/com/silentexec/android/nlp/TerminalRuntimeClosure.kt
+          71b150eed527cf68d65dd83c71673cd168e59c4b android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
+          bfa06c86ca86e3a8626f93935231ed6c84bf05b6 android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt
+          0f31e34e114f11fa4bebd0bb63b20998984abf42 android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt
+          365f08de49a2dbc4b7318097f1e5eb6b39a17c39 android-agent/app/src/test/java/com/silentexec/android/NativeGenerationFailureContractTest.kt
+          29fff0ca046c90c1bf85c77a95cb3a75b3ff2dbe android-agent/app/src/test/java/com/silentexec/android/exec/StrictForegroundProposalContractTest.kt
+          0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6 android-agent/build.gradle.kts
+          f0a2e55f89e383466d2c6b481c8c468a3aa0b13d android-agent/gradle.properties
+          a4b76b9530d66f5e68d973ea569d8e19de379189 android-agent/gradle/wrapper/gradle-wrapper.jar
+          c99f97449423e41b3d152e2af4cb576b580bb390 android-agent/gradle/wrapper/gradle-wrapper.properties
+          d95bf6131dc41079a1665889f84d4cfec92a2bc1 android-agent/gradlew
+          975d22096a1ad52f291f7b7ba83368e80a08a207 android-agent/settings.gradle.kts
+          EXACT
+          count=0
+          while read -r expected path; do
+            test -f "$path" && test ! -L "$path"
+            test "$(git hash-object --no-filters "$path")" = "$expected"
+            test "$(git rev-parse "HEAD:$path")" = "$expected"
+            count=$((count + 1))
+          done < "$RUNNER_TEMP/pwp-pins.txt"
+          test "$count" = 31
+          test -f '.github/workflows/android-native-proposal-weighted.yml' && test ! -L '.github/workflows/android-native-proposal-weighted.yml'
+          test "$(git hash-object --no-filters '.github/workflows/android-native-proposal-weighted.yml')" = "$(git rev-parse 'HEAD:.github/workflows/android-native-proposal-weighted.yml')"
+          echo "PWP_EXACT_SOURCE_PASS pinned=$count delta=1"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-31;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          test ! -e "$ANDROID_USER_HOME"
+          test ! -L "$ANDROID_USER_HOME"
+          mkdir -m 700 "$ANDROID_USER_HOME"
+          test ! -e "$ANDROID_AVD_HOME"
+          test ! -L "$ANDROID_AVD_HOME"
+          mkdir -m 700 "$ANDROID_AVD_HOME"
+          test ! -e "$ANDROID_AVD_HOME/silentexec_smoke.avd"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.avd"
+          test ! -e "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -d "$ANDROID_AVD_HOME/silentexec_smoke.avd"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.avd"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          set -euo pipefail
+          # Fresh job-local standard Android debug key; no release secret.
+          : "${ANDROID_USER_HOME:?}"
+          key="$ANDROID_USER_HOME/debug.keystore"
+          test ! -e "$key"
+          keytool -genkeypair -keystore "$key" -storetype JKS -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Disposable Weighted Proposal Debug'
+          signer="$(keytool -exportcert -keystore "$key" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)"
+          [[ "$signer" =~ ^[a-f0-9]{64}$ ]]
+          printf 'PWP_SIGNER_SHA256=%s\n' "$signer" >> "$GITHUB_ENV"
+          # Exact fixture parent c1219c32 passed regular Android CI 53099725147
+          # (host tests, JVM and ARM64 debug). No replay of previous targeted
+          # pure/native-denial/voice/capture tests. Build this actual x86 app
+          # AND androidTest source before the sole possible weighted transfer.
+          # Preserve the existing exact two-task x86_64 emulator whitelist.
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon
+          # CMake uses the existing pinned llama.cpp tag. Verify the actual
+          # fetched source checkout and header blob; no extra model download.
+          mapfile -t llama_sources < <(find app/.cxx -type d -path '*/x86_64/_deps/llama_cpp-src' -prune -print)
+          test "${#llama_sources[@]}" = 1
+          llama_source="${llama_sources[0]}"
+          test -d "$llama_source/.git" && ! test -L "$llama_source"
+          test "$(git -C "$llama_source" rev-parse HEAD)" = 1579b02545274244eb159d204218d8dfab37baf0
+          test -z "$(git -C "$llama_source" status --porcelain --untracked-files=no)"
+          test "$(git -C "$llama_source" hash-object --no-filters include/llama.h)" = 9cc17a82b529098c8849f3f023f22818bf3d64eb
+          echo 'PWP_LLAMA_SOURCE_PASS'
+          mapfile -t host_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          test "${#host_apks[@]}" = 1
+          apk="${host_apks[0]}"
+          test -s "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          test "$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-apk-files.txt" | sort -u)" = x86_64
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#test_apks[@]}" = 1
+          test_apk="${test_apks[0]}"
+          test -s "$test_apk"
+          unzip -Z1 "$test_apk" > "$RUNNER_TEMP/silentexec-test-apk-files.txt"
+          test_abis="$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-test-apk-files.txt" | sort -u)"
+          test -z "$test_abis" || test "$test_abis" = x86_64
+          if grep -Eiq '\.(gguf|litertlm)$' "$RUNNER_TEMP/silentexec-apk-files.txt" "$RUNNER_TEMP/silentexec-test-apk-files.txt"; then
+            echo 'Unexpected embedded model'; exit 1
+          fi
+          sha256sum "$apk" "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+
+      - name: Actual one weighted native proposal fixture in offline API31 guest
+        shell: bash
+        env:
+          PWP_DISPOSABLE_EMULATOR: 'true'
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          export ANDROID_HOME="$sdk_root"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          serial=emulator-5554
+          # Guard exact 4-vCPU experiment on the standard public runner.
+          # nproc proves usable affinity; all cgroup v2 ancestor CPU quotas
+          # must also allow four CPUs. No fallback/oversubscription.
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          host_cpus = int(subprocess.check_output(["nproc"], text=True).strip())
+          if host_cpus < 4:
+              raise SystemExit("Four-CPU host affinity unavailable")
+          root = Path("/sys/fs/cgroup").resolve()
+          if not (root / "cgroup.controllers").is_file():
+              raise SystemExit("Cannot verify cgroup v2 CPU quota")
+          paths = [line.split(":", 2)[2] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                   if line.startswith("0::")]
+          if len(paths) != 1:
+              raise SystemExit("Cannot verify exact process cgroup")
+          current = (root / paths[0].lstrip("/")).resolve()
+          if not current.is_dir() or (current != root and root not in current.parents):
+              raise SystemExit("Unexpected process cgroup path")
+          quotas = []
+          while True:
+              cpu_max = current / "cpu.max"
+              if cpu_max.is_file():
+                  quota, period = cpu_max.read_text().split()
+                  period = int(period)
+                  if period <= 0 or (quota != "max" and int(quota) < 4 * period):
+                      raise SystemExit("Four-CPU cgroup quota unavailable")
+                  if quota != "max":
+                      quotas.append(int(quota) / period)
+              if current == root:
+                  break
+              current = current.parent
+          minimum = f"{min(quotas):.3f}" if quotas else "unlimited"
+          print(f"PWP_CPU_PREFLIGHT host_nproc={host_cpus} cgroup_min_quota={minimum} requested_guest=4")
+          PY
+          # Reuse the verified disposable emulator resource envelope;
+          # this weighted fixture has one separately gated model transfer.
+          host_available="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+          host_disk="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+          [[ "$host_available" =~ ^[0-9]+$ && "$host_disk" =~ ^[0-9]+$ ]]
+          printf 'PWP_BOOT_PREFLIGHT host_mem_available_kib=%s minimum_kib=9437184\n' "$host_available"
+          printf 'PWP_BOOT_PREFLIGHT host_disk_available_kib=%s minimum_kib=8388608\n' "$host_disk"
+          test "$host_available" -ge 9437184
+          test "$host_disk" -ge 8388608
+          # Weighted private context plus exact shared-memory comparison
+          # require the 6GiB guest, never fall back to an undersized allocation.
+          guest_memory_mb=6144
+          printf 'PWP_BOOT_PREFLIGHT guest_requested_memory_mb=%s partition_mb=8192\n' "$guest_memory_mb"
+          # Never let ambient ADB server selection redirect this fixture.
+          unset ADB_SERVER_SOCKET ANDROID_ADB_SERVER_PORT ANDROID_ADB_SERVER_ADDRESS ADB_SERVER_PORT ADB_SERVER_HOST ANDROID_SERIAL BASH_ENV ENV
+          "$adb_bin" start-server
+          adb_server_identity() {
+            python3 -B - "$adb_bin" <<'PY'
+          from pathlib import Path
+          import os,re,subprocess,sys
+          try:
+              image=Path(sys.argv[1]).resolve(strict=True)
+              report=subprocess.run(["ss","-H","-ltnp"],capture_output=True,text=True,timeout=5)
+              if report.returncode!=0 or len(report.stdout)>1048576: raise ValueError()
+              owners=set()
+              for line in report.stdout.splitlines():
+                  fields=line.split(None,5)
+                  if len(fields)<5: raise ValueError()
+                  addr,port=fields[3].rsplit(":",1)
+                  if port!="5037": continue
+                  if addr not in ("127.0.0.1","[::1]","::1") or len(fields)!=6: raise ValueError()
+                  pids=re.findall(r"\bpid=([1-9][0-9]*),fd=[0-9]+",fields[5])
+                  if not pids: raise ValueError()
+                  owners.update(map(int,pids))
+              if len(owners)!=1: raise ValueError()
+              pid=owners.pop()
+              proc=Path(f"/proc/{pid}")
+              if proc.stat().st_uid!=os.getuid() or (proc/"exe").resolve(strict=True)!=image: raise ValueError()
+              row=(proc/"stat").read_text().rsplit(")",1)[1].split()
+              if row[0]=="Z" or int(row[19])<=0: raise ValueError()
+              print(f"{pid}:{int(row[19])}")
+          except (OSError,ValueError,IndexError,subprocess.TimeoutExpired):
+              raise SystemExit(1)
+          PY
+          }
+          adb_server_stamp="$(adb_server_identity)"
+          test -n "$adb_server_stamp"
+          # On this disposable runner, prove a fresh ADB inventory and unoccupied
+          # console/transport ports before starting a fixed-serial guest. No raw
+          # inventory or process command line is emitted.
+          devices="$(timeout 10 "$adb_bin" devices | sed 's/\r$//')"
+          test "$devices" = 'List of devices attached'
+          observed_server="$(adb_server_identity)"
+          test "$observed_server" = "$adb_server_stamp"
+          python3 - <<'PY'
+          import socket, subprocess
+          result = subprocess.run(["ss", "-H", "-ltn"], capture_output=True, text=True, timeout=5)
+          assert result.returncode == 0 and len(result.stdout) <= 1048576
+          for line in result.stdout.splitlines():
+              fields = line.split()
+              assert len(fields) >= 5
+              assert fields[3].rsplit(":", 1)[-1] not in ("5554", "5555")
+          # Probe both address families without connecting to any listener.
+          for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+              for port in (5554, 5555):
+                  with socket.socket(family, socket.SOCK_STREAM) as probe:
+                      if family == socket.AF_INET6:
+                          probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                      probe.bind((address, port))
+          print("PWP_EMULATOR_PRESPAWN_ABSENCE_PASS")
+          PY
+          proc_start() {
+            python3 - "$1" <<'PY'
+          from pathlib import Path
+          import os, sys
+          try:
+              pid = int(sys.argv[1])
+              assert Path(f"/proc/{pid}").stat().st_uid == os.getuid()
+              stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+              assert pid > 0 and stat[0] != "Z" and int(stat[19]) > 0
+              print(stat[19])
+          except (OSError, ValueError, IndexError, AssertionError):
+              raise SystemExit(1)
+          PY
+          }
+          verify_listener_owner() {
+            python3 - "$PWP_EMULATOR_PID" "$PWP_EMULATOR_START" <<'PY'
+          from pathlib import Path
+          import os, re, subprocess, sys
+          root, start = map(int, sys.argv[1:])
+          def proc(pid):
+              path = Path(f"/proc/{pid}")
+              assert path.stat().st_uid == os.getuid()
+              fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+              assert fields[0] != "Z"
+              return int(fields[1]), int(fields[19])
+          def owned(pid):
+              seen = set()
+              while pid > 1 and pid not in seen and len(seen) < 32:
+                  seen.add(pid)
+                  parent, created = proc(pid)
+                  if pid == root:
+                      return created == start
+                  pid = parent
+              return False
+          try:
+              assert root > 1 and start > 0 and proc(root)[1] == start
+              report = subprocess.run(["ss", "-H", "-ltnp"], capture_output=True, text=True, timeout=5)
+              assert report.returncode == 0 and len(report.stdout) <= 1048576
+              found = set()
+              for line in report.stdout.splitlines():
+                  fields = line.split(None, 5)
+                  assert len(fields) >= 5
+                  port = fields[3].rsplit(":", 1)[-1]
+                  if port not in ("5554", "5555"):
+                      continue
+                  assert len(fields) == 6
+                  owners = re.findall(r"\bpid=([1-9][0-9]*),fd=[0-9]+", fields[5])
+                  assert owners and all(owned(int(pid)) for pid in owners)
+                  found.add(port)
+              assert found == {"5554", "5555"} and proc(root)[1] == start
+          except (OSError, ValueError, IndexError, AssertionError, subprocess.TimeoutExpired):
+              raise SystemExit(1)
+          PY
+          }
+          assert_owned_emulator() {
+            local observed inventory avd server
+            server="$(adb_server_identity)" || return 1
+            [[ "$server" == "$adb_server_stamp" ]] || return 1
+            observed="$(proc_start "$PWP_EMULATOR_PID")" || return 1
+            [[ "$observed" == "$PWP_EMULATOR_START" ]] || return 1
+            verify_listener_owner || return 1
+            inventory="$(timeout 10 "$adb_bin" devices | sed 's/\r$//')" || return 1
+            [[ "$inventory" == $'List of devices attached\nemulator-5554\tdevice' ]] || return 1
+            verify_listener_owner || return 1
+            server="$(adb_server_identity)" || return 1
+            [[ "$server" == "$adb_server_stamp" ]] || return 1
+            avd="$(timeout 10 "$adb_bin" -s emulator-5554 emu avd name | sed 's/\r$//')" || return 1
+            [[ "$avd" == $'silentexec_smoke\nOK' ]] || return 1
+            # Revalidate the two listeners, ADB server and process instance after the console query.
+            verify_listener_owner || return 1
+            server="$(adb_server_identity)" || return 1
+            [[ "$server" == "$adb_server_stamp" ]]
+          }
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -memory "$guest_memory_mb" -cores 4 -partition-size 8192 \
+            -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on -camera-back none -camera-front none \
+            > "$RUNNER_TEMP/pwp-emulator.log" 2>&1 &
+          pid=$!
+          owner_start=
+          owner_verified=0
+          verify_post_teardown_absence() {
+            local observed inventory
+            # Only query the still-exact local ADB daemon; do not let an
+            # absent/replaced daemon create a new server during teardown.
+            observed="$(adb_server_identity)" || return 1
+            [[ "$observed" == "$adb_server_stamp" ]] || return 1
+            python3 -B - <<'PY' || return 1
+          import subprocess
+          try:
+              report=subprocess.run(["ss","-H","-ltn"],capture_output=True,text=True,timeout=5)
+              if report.returncode!=0 or len(report.stdout)>1048576: raise ValueError()
+              for line in report.stdout.splitlines():
+                  fields=line.split()
+                  if len(fields)<5 or fields[3].rsplit(":",1)[-1] in ("5554","5555"): raise ValueError()
+          except (ValueError,OSError,subprocess.TimeoutExpired):
+              raise SystemExit(1)
+          PY
+            inventory="$(timeout 10 "$adb_bin" devices | sed 's/\r$//')" || return 1
+            [[ "$inventory" == 'List of devices attached' ]] || return 1
+            observed="$(adb_server_identity)" || return 1
+            [[ "$observed" == "$adb_server_stamp" ]]
+          }
+          stop_owned() {
+            local rc=$?
+            local current
+            set +e
+            # Never use adb emu kill, foreign process or package deletion.
+            # Only signal our exact original PID, UID and kernel start time.
+            # If originally admitted, first reprove console/transport/AVD.
+            if [[ -n "$owner_start" ]] && current="$(proc_start "$pid")" && [[ "$current" == "$owner_start" ]]; then
+              if (( owner_verified == 1 )) && ! assert_owned_emulator; then
+                echo PWP_EMULATOR_CLEANUP_HOLD >&2
+                exit 1
+              fi
+              kill "$pid" 2>/dev/null || rc=1
+              for attempt in $(seq 1 15); do
+                if ! current="$(proc_start "$pid")" || [[ "$current" != "$owner_start" ]]; then break; fi
+                sleep 1
+              done
+              if [[ -e "/proc/$pid" ]]; then
+                echo PWP_EMULATOR_EXIT_UNCONFIRMED >&2
+                rc=1
+              else
+                wait "$pid" >/dev/null 2>&1 || true
+                if verify_post_teardown_absence; then
+                  echo PWP_OWNED_EMULATOR_EXIT_LISTENERS_ADB_ABSENT
+                else
+                  echo PWP_POST_TEARDOWN_ABSENCE_HOLD >&2
+                  rc=1
+                fi
+              fi
+            else
+              echo PWP_EMULATOR_CLEANUP_HOLD >&2
+              rc=1
+            fi
+            exit "$rc"
+          }
+          trap stop_owned EXIT
+          owner_start="$(proc_start "$pid")"
+          export PWP_EMULATOR_PID="$pid" PWP_EMULATOR_START="$owner_start"
+          adb_owned() {
+            local seconds="$1" rc=0
+            shift
+            assert_owned_emulator || return 1
+            timeout "$seconds" "$adb_bin" -s "$serial" "$@" || rc=$?
+            # Reprove even after a failed command; never mask its status.
+            if ! assert_owned_emulator; then
+              if (( rc != 0 )); then return "$rc"; fi
+              return 1
+            fi
+            return "$rc"
+          }
+          adb() { adb_owned 15 "$@"; }
+          export adb_server_stamp
+          export -f proc_start verify_listener_owner adb_server_identity assert_owned_emulator
+          for attempt in $(seq 1 90); do
+            test "$(proc_start "$pid")" = "$owner_start"
+            if assert_owned_emulator &&
+               boot_done="$(adb_owned 5 shell getprop sys.boot_completed 2>/dev/null | sed 's/\r$//')" &&
+               [[ "$boot_done" == 1 ]]; then break; fi
+            sleep 2
+          done
+          assert_owned_emulator || { echo 'PWP_EMULATOR_OWNERSHIP_NOT_PROVED' >&2; exit 1; }
+          owner_verified=1
+          echo 'PWP_EMULATOR_OWNERSHIP_PASS'
+          boot_done="$(adb shell getprop sys.boot_completed | sed 's/\r$//')"
+          guest_sdk="$(adb shell getprop ro.build.version.sdk | sed 's/\r$//')"
+          guest_qemu="$(adb shell getprop ro.kernel.qemu | sed 's/\r$//')"
+          test "$boot_done" = 1
+          test "$guest_sdk" = 31
+          test "$guest_qemu" = 1
+          guest_cpus="$(adb shell cat /proc/cpuinfo | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}')"
+          guest_online="$(adb shell cat /sys/devices/system/cpu/online | sed 's/\r$//')"
+          test "$guest_cpus" = 4
+          [[ "$guest_online" == '0-3' || "$guest_online" == '0,1,2,3' ]]
+          printf 'PWP_CPU_PREFLIGHT guest_cpu_count=%s guest_online=%s requested_guest_cpus=4\n' "$guest_cpus" "$guest_online"
+          for attempt in $(seq 1 12); do
+            assert_owned_emulator || exit 1
+            if adb_owned 5 shell cmd connectivity airplane-mode enable; then
+              assert_owned_emulator || exit 1
+              if adb_owned 5 shell svc wifi disable; then
+                assert_owned_emulator || exit 1
+                if adb_owned 5 shell svc data disable; then offline=1; break; fi
+              fi
+            fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          adb shell settings put global mobile_data 0
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          verify_offline_shell() {
+            local mode="${1:-quiet}" conn enabled wifi airplane mobile accessibility
+            local counts_none counts_total count_status=0 wifi_ok=0 services_ok=0 failed=0
+            conn="$(adb shell dumpsys connectivity 2>/dev/null | sed 's/\r$//')" || conn=
+            wifi="$(adb shell cmd wifi status 2>/dev/null | sed 's/\r$//')" || wifi=
+            enabled="$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | sed 's/\r$//')" || enabled=unavailable
+            airplane="$(adb shell settings get global airplane_mode_on 2>/dev/null | sed 's/\r$//')" || airplane=unknown
+            mobile="$(adb shell settings get global mobile_data 2>/dev/null | sed 's/\r$//')" || mobile=unknown
+            accessibility="$(adb shell settings get secure accessibility_enabled 2>/dev/null | sed 's/\r$//')" || accessibility=unknown
+            counts_none="$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_none=unknown; fi
+            count_status=0
+            counts_total="$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_total=unknown; fi
+            if grep -Fxq 'Wifi is disabled' <<<"$wifi"; then wifi_ok=1; fi
+            if [[ -z "$enabled" || "$enabled" == null ]]; then services_ok=1; fi
+            [[ "$airplane" == 1 && "$mobile" == 0 && "$accessibility" == 0 &&
+               "$counts_none" == 1 && "$counts_total" == 1 && "$wifi_ok" == 1 && "$services_ok" == 1 ]] || failed=1
+            if [[ "$mode" == report ]]; then
+              # Print only exact gate booleans and bounded record counts.
+              printf 'PWP_BOOT_OFFLINE airplane_ok=%s mobile_off=%s wifi_disabled=%s accessibility_off=%s services_empty=%s default_absent_count=%s default_record_count=%s result=%s\n' \
+                "$(if [[ "$airplane" == 1 ]]; then echo 1; else echo 0; fi)" \
+                "$(if [[ "$mobile" == 0 ]]; then echo 1; else echo 0; fi)" "$wifi_ok" \
+                "$(if [[ "$accessibility" == 0 ]]; then echo 1; else echo 0; fi)" "$services_ok" \
+                "$counts_none" "$counts_total" "$(if (( failed )); then echo FAIL; else echo PASS; fi)"
+            fi
+            (( failed == 0 ))
+          }
+          for attempt in $(seq 1 8); do
+            if verify_offline_shell; then break; fi
+            sleep 2
+          done
+          verify_offline_shell report
+          # Exact tool selection as the prior signed native-denial lane.
+          build_tools="$(find "$sdk_root/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          apkanalyzer="$sdk_root/cmdline-tools/latest/bin/apkanalyzer"
+          if [[ ! -x "$apkanalyzer" ]]; then
+            apkanalyzer="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/apkanalyzer' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$build_tools/apksigner" && test -x "$apkanalyzer"
+          export PWP_APKSIGNER="$build_tools/apksigner" PWP_APKANALYZER="$apkanalyzer"
+          # Main and final are independent private script-file invocations,
+          # never a script on stdin. Fixed commands emit only stage receipts.
+          runner_script="$(mktemp "$RUNNER_TEMP/pwp-runner.XXXXXX")"
+          main_stdout="$(mktemp "$RUNNER_TEMP/pwp-main-stdout.XXXXXX")"
+          main_stderr="$(mktemp "$RUNNER_TEMP/pwp-main-stderr.XXXXXX")"
+          final_stdout="$(mktemp "$RUNNER_TEMP/pwp-final-stdout.XXXXXX")"
+          final_stderr="$(mktemp "$RUNNER_TEMP/pwp-final-stderr.XXXXXX")"
+          wrappers=("$runner_script" "$main_stdout" "$main_stderr" "$final_stdout" "$final_stderr")
+          wrapper_stamps=()
+          for path in "${wrappers[@]}"; do
+            test -f "$path" && test ! -L "$path"
+            stamp="$(stat -c '%d:%i:%u:%h:%a' "$path")"
+            [[ "$stamp" =~ ^[0-9]+:[0-9]+:$(id -u):1:600$ ]]
+            wrapper_stamps+=("$stamp")
+          done
+          cat > "$runner_script" <<'PWP_RUNNER'
+          #!/usr/bin/env python3
+          """Fixed hosted fixture, no arbitrary model/command inputs or raw log output."""
+          import ctypes, hashlib, os, re, resource, selectors, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
+          import xml.etree.ElementTree as ET
+          import zipfile
+          from pathlib import Path, PurePosixPath
+          
+          LIMIT = 262144
+          MODEL_BYTES = 1280835840
+          MODEL_SHA = "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+          MODEL_URL = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf"
+          PKG = "com.silentexec.android.debug"
+          TEST_PKG = PKG + ".test"
+          INSTRUMENTATION = TEST_PKG + "/androidx.test.runner.AndroidJUnitRunner"
+          FIXTURE_CLASS = "com.silentexec.android.IsolatedProposalWeightedFixtureTest"
+          FIXTURE_METHOD = "sameLoadedChatMemoryAndPairedProposalOrdinalsRemainIsolated"
+          GUEST_MODEL = "files/ci-native-proposal-fixture.gguf"
+          MAIN_STAGES = ["QEMU_OWNER","QEMU","QEMU_OWNER_AFTER","SDK_OWNER","SDK","SDK_OWNER_AFTER","ABI_OWNER","ABI","ABI_OWNER_AFTER","BOOT_OWNER","BOOT","BOOT_OWNER_AFTER","USER_OWNER","USER","USER_OWNER_AFTER","INITIAL_AIRPLANE_OWNER","INITIAL_AIRPLANE","INITIAL_AIRPLANE_OWNER_AFTER","INITIAL_MOBILE_OWNER","INITIAL_MOBILE","INITIAL_MOBILE_OWNER_AFTER","INITIAL_WIFI_SETTING_OWNER","INITIAL_WIFI_SETTING","INITIAL_WIFI_SETTING_OWNER_AFTER","INITIAL_WIFI_STATUS_OWNER","INITIAL_WIFI_STATUS","INITIAL_WIFI_STATUS_OWNER_AFTER","INITIAL_DEFAULT_NET_OWNER","INITIAL_DEFAULT_NET","INITIAL_DEFAULT_NET_OWNER_AFTER","INITIAL_SERVICES_OWNER","INITIAL_SERVICES","INITIAL_SERVICES_OWNER_AFTER","INITIAL_ACCESSIBILITY_OWNER","INITIAL_ACCESSIBILITY","INITIAL_ACCESSIBILITY_OWNER_AFTER","GUEST_MEMORY_OWNER","GUEST_MEMORY","GUEST_MEMORY_OWNER_AFTER","GUEST_STORAGE_OWNER","GUEST_STORAGE","GUEST_STORAGE_OWNER_AFTER","HOST_APK_CERT","HOST_APK_MANIFEST","TEST_APK_CERT","TEST_APK_MANIFEST","PRE_INSTALL_ABSENCE_OWNER","PRE_INSTALL_ABSENCE","PRE_INSTALL_ABSENCE_OWNER_AFTER","HOST_INSTALL_OWNER","HOST_INSTALL","HOST_INSTALL_OWNER_AFTER","HOST_PATH_OWNER","HOST_PATH","HOST_PATH_OWNER_AFTER","HOST_DIGEST_OWNER","HOST_DIGEST","HOST_DIGEST_OWNER_AFTER","HOST_UID_OWNER","HOST_UID","HOST_UID_OWNER_AFTER","TEST_INSTALL_OWNER","TEST_INSTALL","TEST_INSTALL_OWNER_AFTER","TEST_PATH_OWNER","TEST_PATH","TEST_PATH_OWNER_AFTER","TEST_DIGEST_OWNER","TEST_DIGEST","TEST_DIGEST_OWNER_AFTER","TEST_UID_OWNER","TEST_UID","TEST_UID_OWNER_AFTER","MAPPING_OWNER","MAPPING","MAPPING_OWNER_AFTER","RESET_HOST_PATH_OWNER","RESET_HOST_PATH","RESET_HOST_PATH_OWNER_AFTER","RESET_HOST_DIGEST_OWNER","RESET_HOST_DIGEST","RESET_HOST_DIGEST_OWNER_AFTER","RESET_HOST_UID_OWNER","RESET_HOST_UID","RESET_HOST_UID_OWNER_AFTER","RESET_OWNER","RESET","RESET_OWNER_AFTER","PRE_STAGE_PARENT_OWNER","PRE_STAGE_PARENT","PRE_STAGE_PARENT_OWNER_AFTER","PRE_STAGE_ABSENCE_OWNER","PRE_STAGE_ABSENCE","PRE_STAGE_ABSENCE_OWNER_AFTER","MODEL_TRANSFER1","AFTER_TRANSFER_AIRPLANE_OWNER","AFTER_TRANSFER_AIRPLANE","AFTER_TRANSFER_AIRPLANE_OWNER_AFTER","AFTER_TRANSFER_MOBILE_OWNER","AFTER_TRANSFER_MOBILE","AFTER_TRANSFER_MOBILE_OWNER_AFTER","AFTER_TRANSFER_WIFI_SETTING_OWNER","AFTER_TRANSFER_WIFI_SETTING","AFTER_TRANSFER_WIFI_SETTING_OWNER_AFTER","AFTER_TRANSFER_WIFI_STATUS_OWNER","AFTER_TRANSFER_WIFI_STATUS","AFTER_TRANSFER_WIFI_STATUS_OWNER_AFTER","AFTER_TRANSFER_DEFAULT_NET_OWNER","AFTER_TRANSFER_DEFAULT_NET","AFTER_TRANSFER_DEFAULT_NET_OWNER_AFTER","AFTER_TRANSFER_SERVICES_OWNER","AFTER_TRANSFER_SERVICES","AFTER_TRANSFER_SERVICES_OWNER_AFTER","AFTER_TRANSFER_ACCESSIBILITY_OWNER","AFTER_TRANSFER_ACCESSIBILITY","AFTER_TRANSFER_ACCESSIBILITY_OWNER_AFTER","POST_TRANSFER_HOST_PATH_OWNER","POST_TRANSFER_HOST_PATH","POST_TRANSFER_HOST_PATH_OWNER_AFTER","POST_TRANSFER_HOST_DIGEST_OWNER","POST_TRANSFER_HOST_DIGEST","POST_TRANSFER_HOST_DIGEST_OWNER_AFTER","POST_TRANSFER_HOST_UID_OWNER","POST_TRANSFER_HOST_UID","POST_TRANSFER_HOST_UID_OWNER_AFTER","POST_TRANSFER_TEST_PATH_OWNER","POST_TRANSFER_TEST_PATH","POST_TRANSFER_TEST_PATH_OWNER_AFTER","POST_TRANSFER_TEST_DIGEST_OWNER","POST_TRANSFER_TEST_DIGEST","POST_TRANSFER_TEST_DIGEST_OWNER_AFTER","POST_TRANSFER_TEST_UID_OWNER","POST_TRANSFER_TEST_UID","POST_TRANSFER_TEST_UID_OWNER_AFTER","POST_TRANSFER_PARENT_OWNER","POST_TRANSFER_PARENT","POST_TRANSFER_PARENT_OWNER_AFTER","MODEL_STAGE_OWNER","MODEL_STAGE","MODEL_STAGE_OWNER_AFTER","MODEL_PARENT_AFTER_OWNER","MODEL_PARENT_AFTER","MODEL_PARENT_AFTER_OWNER_AFTER","MODEL_STAMP_OWNER","MODEL_STAMP","MODEL_STAMP_OWNER_AFTER","MODEL_DIGEST_OWNER","MODEL_DIGEST","MODEL_DIGEST_OWNER_AFTER","MODEL_STAMP_AFTER_OWNER","MODEL_STAMP_AFTER","MODEL_STAMP_AFTER_OWNER_AFTER","BEFORE_CASE_AIRPLANE_OWNER","BEFORE_CASE_AIRPLANE","BEFORE_CASE_AIRPLANE_OWNER_AFTER","BEFORE_CASE_MOBILE_OWNER","BEFORE_CASE_MOBILE","BEFORE_CASE_MOBILE_OWNER_AFTER","BEFORE_CASE_WIFI_SETTING_OWNER","BEFORE_CASE_WIFI_SETTING","BEFORE_CASE_WIFI_SETTING_OWNER_AFTER","BEFORE_CASE_WIFI_STATUS_OWNER","BEFORE_CASE_WIFI_STATUS","BEFORE_CASE_WIFI_STATUS_OWNER_AFTER","BEFORE_CASE_DEFAULT_NET_OWNER","BEFORE_CASE_DEFAULT_NET","BEFORE_CASE_DEFAULT_NET_OWNER_AFTER","BEFORE_CASE_SERVICES_OWNER","BEFORE_CASE_SERVICES","BEFORE_CASE_SERVICES_OWNER_AFTER","BEFORE_CASE_ACCESSIBILITY_OWNER","BEFORE_CASE_ACCESSIBILITY","BEFORE_CASE_ACCESSIBILITY_OWNER_AFTER","BEFORE_CASE_MODEL_PARENT_OWNER","BEFORE_CASE_MODEL_PARENT","BEFORE_CASE_MODEL_PARENT_OWNER_AFTER","BEFORE_CASE_MODEL_STAMP_OWNER","BEFORE_CASE_MODEL_STAMP","BEFORE_CASE_MODEL_STAMP_OWNER_AFTER","BEFORE_CASE_MODEL_DIGEST_OWNER","BEFORE_CASE_MODEL_DIGEST","BEFORE_CASE_MODEL_DIGEST_OWNER_AFTER","BEFORE_CASE_MODEL_STAMP_AFTER_OWNER","BEFORE_CASE_MODEL_STAMP_AFTER","BEFORE_CASE_MODEL_STAMP_AFTER_OWNER_AFTER","BEFORE_CASE_HOST_PATH_OWNER","BEFORE_CASE_HOST_PATH","BEFORE_CASE_HOST_PATH_OWNER_AFTER","BEFORE_CASE_HOST_DIGEST_OWNER","BEFORE_CASE_HOST_DIGEST","BEFORE_CASE_HOST_DIGEST_OWNER_AFTER","BEFORE_CASE_HOST_UID_OWNER","BEFORE_CASE_HOST_UID","BEFORE_CASE_HOST_UID_OWNER_AFTER","BEFORE_CASE_TEST_PATH_OWNER","BEFORE_CASE_TEST_PATH","BEFORE_CASE_TEST_PATH_OWNER_AFTER","BEFORE_CASE_TEST_DIGEST_OWNER","BEFORE_CASE_TEST_DIGEST","BEFORE_CASE_TEST_DIGEST_OWNER_AFTER","BEFORE_CASE_TEST_UID_OWNER","BEFORE_CASE_TEST_UID","BEFORE_CASE_TEST_UID_OWNER_AFTER","WEIGHTED_INSTRUMENT_OWNER","WEIGHTED_INSTRUMENT","WEIGHTED_INSTRUMENT_OWNER_AFTER","AFTER_CASE_AIRPLANE_OWNER","AFTER_CASE_AIRPLANE","AFTER_CASE_AIRPLANE_OWNER_AFTER","AFTER_CASE_MOBILE_OWNER","AFTER_CASE_MOBILE","AFTER_CASE_MOBILE_OWNER_AFTER","AFTER_CASE_WIFI_SETTING_OWNER","AFTER_CASE_WIFI_SETTING","AFTER_CASE_WIFI_SETTING_OWNER_AFTER","AFTER_CASE_WIFI_STATUS_OWNER","AFTER_CASE_WIFI_STATUS","AFTER_CASE_WIFI_STATUS_OWNER_AFTER","AFTER_CASE_DEFAULT_NET_OWNER","AFTER_CASE_DEFAULT_NET","AFTER_CASE_DEFAULT_NET_OWNER_AFTER","AFTER_CASE_SERVICES_OWNER","AFTER_CASE_SERVICES","AFTER_CASE_SERVICES_OWNER_AFTER","AFTER_CASE_ACCESSIBILITY_OWNER","AFTER_CASE_ACCESSIBILITY","AFTER_CASE_ACCESSIBILITY_OWNER_AFTER","CLEANUP_HOST_PATH_OWNER","CLEANUP_HOST_PATH","CLEANUP_HOST_PATH_OWNER_AFTER","CLEANUP_HOST_DIGEST_OWNER","CLEANUP_HOST_DIGEST","CLEANUP_HOST_DIGEST_OWNER_AFTER","CLEANUP_HOST_UID_OWNER","CLEANUP_HOST_UID","CLEANUP_HOST_UID_OWNER_AFTER","CLEANUP_TEST_PATH_OWNER","CLEANUP_TEST_PATH","CLEANUP_TEST_PATH_OWNER_AFTER","CLEANUP_TEST_DIGEST_OWNER","CLEANUP_TEST_DIGEST","CLEANUP_TEST_DIGEST_OWNER_AFTER","CLEANUP_TEST_UID_OWNER","CLEANUP_TEST_UID","CLEANUP_TEST_UID_OWNER_AFTER","CLEANUP_MODEL_PARENT_OWNER","CLEANUP_MODEL_PARENT","CLEANUP_MODEL_PARENT_OWNER_AFTER","CLEANUP_MODEL_STAMP_OWNER","CLEANUP_MODEL_STAMP","CLEANUP_MODEL_STAMP_OWNER_AFTER","CLEANUP_MODEL_DIGEST_OWNER","CLEANUP_MODEL_DIGEST","CLEANUP_MODEL_DIGEST_OWNER_AFTER","CLEANUP_FORCE_STOP_OWNER","CLEANUP_FORCE_STOP","CLEANUP_FORCE_STOP_OWNER_AFTER","CLEANUP_HOST_STOPPED_PATH_OWNER","CLEANUP_HOST_STOPPED_PATH","CLEANUP_HOST_STOPPED_PATH_OWNER_AFTER","CLEANUP_HOST_STOPPED_DIGEST_OWNER","CLEANUP_HOST_STOPPED_DIGEST","CLEANUP_HOST_STOPPED_DIGEST_OWNER_AFTER","CLEANUP_HOST_STOPPED_UID_OWNER","CLEANUP_HOST_STOPPED_UID","CLEANUP_HOST_STOPPED_UID_OWNER_AFTER","CLEANUP_EXACT_MODEL_OWNER","CLEANUP_EXACT_MODEL","CLEANUP_EXACT_MODEL_OWNER_AFTER","CLEANUP_TEST_FINAL_PATH_OWNER","CLEANUP_TEST_FINAL_PATH","CLEANUP_TEST_FINAL_PATH_OWNER_AFTER","CLEANUP_TEST_FINAL_DIGEST_OWNER","CLEANUP_TEST_FINAL_DIGEST","CLEANUP_TEST_FINAL_DIGEST_OWNER_AFTER","CLEANUP_TEST_FINAL_UID_OWNER","CLEANUP_TEST_FINAL_UID","CLEANUP_TEST_FINAL_UID_OWNER_AFTER","CLEANUP_TEST_UNINSTALL_OWNER","CLEANUP_TEST_UNINSTALL","CLEANUP_TEST_UNINSTALL_OWNER_AFTER","CLEANUP_HOST_FINAL_PATH_OWNER","CLEANUP_HOST_FINAL_PATH","CLEANUP_HOST_FINAL_PATH_OWNER_AFTER","CLEANUP_HOST_FINAL_DIGEST_OWNER","CLEANUP_HOST_FINAL_DIGEST","CLEANUP_HOST_FINAL_DIGEST_OWNER_AFTER","CLEANUP_HOST_FINAL_UID_OWNER","CLEANUP_HOST_FINAL_UID","CLEANUP_HOST_FINAL_UID_OWNER_AFTER","CLEANUP_HOST_UNINSTALL_OWNER","CLEANUP_HOST_UNINSTALL","CLEANUP_HOST_UNINSTALL_OWNER_AFTER","CLEANUP_PACKAGE_ABSENCE_OWNER","CLEANUP_PACKAGE_ABSENCE","CLEANUP_PACKAGE_ABSENCE_OWNER_AFTER","CLEANUP_AIRPLANE_OWNER","CLEANUP_AIRPLANE","CLEANUP_AIRPLANE_OWNER_AFTER","CLEANUP_MOBILE_OWNER","CLEANUP_MOBILE","CLEANUP_MOBILE_OWNER_AFTER","CLEANUP_WIFI_SETTING_OWNER","CLEANUP_WIFI_SETTING","CLEANUP_WIFI_SETTING_OWNER_AFTER","CLEANUP_WIFI_STATUS_OWNER","CLEANUP_WIFI_STATUS","CLEANUP_WIFI_STATUS_OWNER_AFTER","CLEANUP_DEFAULT_NET_OWNER","CLEANUP_DEFAULT_NET","CLEANUP_DEFAULT_NET_OWNER_AFTER","CLEANUP_SERVICES_OWNER","CLEANUP_SERVICES","CLEANUP_SERVICES_OWNER_AFTER","CLEANUP_ACCESSIBILITY_OWNER","CLEANUP_ACCESSIBILITY","CLEANUP_ACCESSIBILITY_OWNER_AFTER"]
+          FINAL_STAGES = ["FINAL_OWNER","FINAL_AIRPLANE_OWNER","FINAL_AIRPLANE","FINAL_AIRPLANE_OWNER_AFTER","FINAL_MOBILE_OWNER","FINAL_MOBILE","FINAL_MOBILE_OWNER_AFTER","FINAL_WIFI_SETTING_OWNER","FINAL_WIFI_SETTING","FINAL_WIFI_SETTING_OWNER_AFTER","FINAL_WIFI_STATUS_OWNER","FINAL_WIFI_STATUS","FINAL_WIFI_STATUS_OWNER_AFTER","FINAL_DEFAULT_NET_OWNER","FINAL_DEFAULT_NET","FINAL_DEFAULT_NET_OWNER_AFTER","FINAL_SERVICES_OWNER","FINAL_SERVICES","FINAL_SERVICES_OWNER_AFTER","FINAL_ACCESSIBILITY_OWNER","FINAL_ACCESSIBILITY","FINAL_ACCESSIBILITY_OWNER_AFTER","FINAL_OWNER_AFTER"]
+          MARKERS = ["actual_one_loaded_chat_model_and_memory_snapshot","actual_en_app_ordinal1_cache_unchanged","actual_ar_app_ordinal2_cache_unchanged","actual_en_control_ordinal2_cache_unchanged","actual_ar_control_ordinal1_cache_unchanged","actual_no_match_abstain_cache_unchanged","actual_private_generation_cancel_increment_overlap_drained_cache_unchanged","actual_chat_after_proposals_same_generation","actual_owner_retired_native_model_unloaded"]
+          SDK = Path(os.environ["ANDROID_HOME"])
+          ADB = str(SDK / "platform-tools" / "adb")
+          TIMEOUT = "/usr/bin/timeout"
+          TMP = Path(os.environ["RUNNER_TEMP"])
+          records = []
+          unsafe_drain = False
+          total_stderr = 0
+          owned_host = False
+          owned_test = False
+          stage_attempted = False
+          model_path = None
+          model_identity = None
+          private_dir = None
+          private_identity = None
+          model_verified = False
+          package_receipts = {}
+          apk_receipts = {}
+          guest_parent = None
+          guest_stamp = None
+          stop_requested = False
+          LIBC = ctypes.CDLL(None, use_errno=True)
+          LIBC.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+          LIBC.prctl.restype = ctypes.c_int
+          def stop_handler(_signal, _frame):
+              global stop_requested
+              stop_requested = True
+          for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+              signal.signal(sig, stop_handler)
+          
+          class Hold(Exception):
+              pass
+          
+          def need(ok, fixed):
+              if not ok:
+                  raise Hold(fixed)
+          
+          def identity(st):
+              return (st.st_dev, st.st_ino, st.st_uid, st.st_nlink)
+          
+          def own_regular(path, fd):
+              st = os.fstat(fd)
+              at = os.stat(path, follow_symlinks=False)
+              need(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1
+                   and stat.S_IMODE(st.st_mode) == 0o600 and identity(st) == identity(at),
+                   "PRIVATE_CAPTURE_IDENTITY")
+              return st
+          
+          def new_file(name):
+              parent = private_dir.lstat()
+              need(stat.S_ISDIR(parent.st_mode) and identity(parent) == private_identity and stat.S_IMODE(parent.st_mode) == 0o700, "PRIVATE_PARENT_IDENTITY")
+              path = private_dir / name
+              fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+              try:
+                  own_regular(path, fd)
+              except BaseException:
+                  os.close(fd)
+                  raise
+              return path, fd
+          
+          def remove_exact(path, expected_identity):
+              parent = private_dir.lstat()
+              need(path.parent == private_dir and stat.S_ISDIR(parent.st_mode) and identity(parent) == private_identity,
+                   "PRIVATE_PARENT_CLEANUP_IDENTITY")
+              current = os.stat(path, follow_symlinks=False)
+              need(stat.S_ISREG(current.st_mode) and identity(current) == expected_identity,
+                   "PRIVATE_CLEANUP_IDENTITY")
+              path.unlink()
+              need(not path.exists() and not path.is_symlink(), "PRIVATE_CLEANUP_POST")
+          
+          def restrict_child(parent, cap):
+              # Exact parent identity, inherited by the bounded command supervisor.
+              # SIGTERM allows GNU timeout to forward termination to its child.
+              if LIBC.prctl(1, signal.SIGTERM, 0, 0, 0) != 0 or os.getppid() != parent:
+                  os._exit(126)
+              resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
+              resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+          
+          def process_group_gone(pid):
+              try:
+                  os.killpg(pid, 0)
+              except ProcessLookupError:
+                  return True
+              except OSError:
+                  return False
+              return False
+          
+          def run(stage, argv, seconds=45, stdin=None, env=None, cap=LIMIT):
+              global unsafe_drain, total_stderr
+              need(not unsafe_drain and (not stop_requested or stage.endswith('_OWNER_AFTER')) and
+                   len(records) < len(expected_order) and expected_order[len(records)] == stage,
+                   "COMMAND_EXACT_NEXT_STAGE")
+              ordinal = len(records) + 1
+              out_path = out_fd = None
+              err_path = err_fd = None
+              proc = None
+              status = 125
+              count = 0
+              bounded = False
+              stdout = b""
+              parent = os.getpid()
+              try:
+                  # Exclusive, private stage files. No stderr content is ever read.
+                  err_path, err_fd = new_file(f"{ordinal:03}.err")
+                  out_path, out_fd = new_file(f"{ordinal:03}.out")
+                  cmd = [TIMEOUT, "--kill-after=5s", str(seconds) + "s", *argv]
+                  pipe_capture = cap != LIMIT
+                  proc = subprocess.Popen(cmd, stdin=stdin if stdin is not None else subprocess.DEVNULL,
+                                          stdout=subprocess.PIPE if pipe_capture else out_fd,
+                                          stderr=subprocess.PIPE if pipe_capture else err_fd,
+                                          close_fds=True, start_new_session=True,
+                                          env=env, preexec_fn=lambda: restrict_child(parent, cap))
+                  started = time.monotonic()
+                  if pipe_capture:
+                      # The model file needs its separate cap. The parent, not
+                      # curl, bounds stdout and stderr capture before each write.
+                      with selectors.DefaultSelector() as selector:
+                          for pipe, fd in ((proc.stdout, out_fd), (proc.stderr, err_fd)):
+                              selector.register(pipe, selectors.EVENT_READ, (fd, 0))
+                          while selector.get_map():
+                              remaining = started + seconds + 8 - time.monotonic()
+                              need(remaining > 0 and not stop_requested, "TRANSFER_CAPTURE_DEADLINE")
+                              ready = selector.select(remaining)
+                              need(bool(ready), "TRANSFER_CAPTURE_DEADLINE")
+                              for key, _ in ready:
+                                  fd, written = key.data
+                                  data = os.read(key.fileobj.fileno(), min(65536, LIMIT - written + 1))
+                                  if not data:
+                                      selector.unregister(key.fileobj)
+                                      key.fileobj.close()
+                                      continue
+                                  need(written + len(data) <= LIMIT, "TRANSFER_CAPTURE_LIMIT")
+                                  view = memoryview(data)
+                                  while view:
+                                      n = os.write(fd, view)
+                                      need(n > 0, "TRANSFER_CAPTURE_WRITE")
+                                      view = view[n:]
+                                  selector.modify(key.fileobj, selectors.EVENT_READ, (fd, written + len(data)))
+          
+                  try:
+                      while True:
+                          remaining = started + seconds + 15 - time.monotonic()
+                          if remaining <= 0:
+                              raise subprocess.TimeoutExpired(cmd, seconds)
+                          if stop_requested and not stage.endswith("_OWNER_AFTER"):
+                              # The original unreaped timeout supervisor only;
+                              # SIGTERM forwards to its command, then bounded reap.
+                              proc.terminate()
+                              try:
+                                  proc.wait(timeout=6)
+                              except subprocess.TimeoutExpired:
+                                  unsafe_drain = True
+                              raise subprocess.TimeoutExpired(cmd, seconds)
+                          try:
+                              status = proc.wait(timeout=min(1.0, remaining))
+                              break
+                          except subprocess.TimeoutExpired:
+                              continue
+                  except subprocess.TimeoutExpired:
+                      # Only signal the original, unreaped leaf child. No broad kill or
+                      # foreign ADB action. Unproved descendants forbid guest mutation.
+                      if proc.poll() is None:
+                          proc.kill()
+                      try:
+                          proc.wait(timeout=5)
+                      except subprocess.TimeoutExpired:
+                          pass
+                      unsafe_drain = True
+                      status = 124
+                  if status < 0:
+                      status = 128 - status
+                  if not process_group_gone(proc.pid):
+                      unsafe_drain = True
+                  err_stat = own_regular(err_path, err_fd)
+                  count = err_stat.st_size
+                  bounded = not unsafe_drain and 0 <= count <= LIMIT
+                  if out_fd is not None:
+                      out_stat = own_regular(out_path, out_fd)
+                      bounded = bounded and 0 <= out_stat.st_size <= LIMIT
+                      if bounded:
+                          os.lseek(out_fd, 0, os.SEEK_SET)
+                          with os.fdopen(os.dup(out_fd), "rb") as stream:
+                              stdout = stream.read(LIMIT + 1)
+                          bounded = len(stdout) == out_stat.st_size and len(stdout) <= LIMIT
+              except BaseException:
+                  # Do not expose subprocess exceptions, stderr, command or file content.
+                  if proc is not None and proc.poll() is None:
+                      proc.kill()
+                      try:
+                          proc.wait(timeout=5)
+                      except subprocess.TimeoutExpired:
+                          pass
+                      unsafe_drain = True
+                  if proc is not None and not process_group_gone(proc.pid):
+                      unsafe_drain = True
+                  bounded = False
+              finally:
+                  for path, fd in ((out_path, out_fd), (err_path, err_fd)):
+                      if fd is None:
+                          continue
+                      closed_fd = False
+                      try:
+                          proof = own_regular(path, fd)
+                          os.close(fd)
+                          closed_fd = True
+                          if not unsafe_drain:
+                              remove_exact(path, identity(proof))
+                      except BaseException:
+                          bounded = False
+                          if not closed_fd:
+                              try:
+                                  os.close(fd)
+                              except OSError:
+                                  pass
+              if bounded:
+                  total_stderr += count
+              category = ("INVALID_CAPTURE" if not bounded else
+                          "COMMAND_FAILED_WITH_STDERR" if status and count else
+                          "COMMAND_FAILED" if status else
+                          "UNKNOWN_STDERR" if count else "CLEAN")
+              records.append((ordinal, stage, status, count if bounded else -1, category))
+              # A command with unknown stderr does not authorize any later leaf.
+              # Preserve original status/count for outer independent diagnosis.
+              need(bounded and status == 0 and count == 0, "COMMAND_FAILED_OR_CAPTURE_UNCERTAIN")
+              return stdout
+          
+          def decode_lines(raw):
+              decoded = raw.decode("utf-8", errors="strict")
+              # Normalize only CR immediately preceding LF; reject every other CR.
+              decoded = decoded.replace("\r\n", "\n")
+              need(all(ord(ch) >= 32 or ch in ("\n", "\t") for ch in decoded) and "\x7f" not in decoded, "TEXT_CONTROL")
+              return decoded
+          
+          def text(stage, args, seconds=45):
+              return decode_lines(run(stage, args, seconds)).rstrip("\n")
+          
+          def owner(stage):
+              report = text(stage, ["/bin/bash", "--noprofile", "--norc", "-c",
+                                    'set -euo pipefail; adb_bin="$1"; assert_owned_emulator', "--", ADB], 30)
+              need(report == "" and records[-1][4] == "CLEAN", "OWNER_OUTPUT_SCHEMA")
+          
+          def adb(stage, *args, seconds=45, stdin=None):
+              owner(stage + "_OWNER")
+              # Post-proof always follows a started leaf (even its failed status).
+              # If drain is uncertain the owner check cannot safely run: HOLD.
+              try:
+                  return run(stage, [ADB, "-s", "emulator-5554", *args], seconds, stdin=stdin)
+              finally:
+                  owner(stage + "_OWNER_AFTER")
+          
+          def atext(stage, *args, seconds=45):
+              return decode_lines(adb(stage, *args, seconds=seconds)).rstrip("\n")
+          
+          def setting(prefix, name, namespace, key):
+              return atext(prefix + "_" + name, "shell", "settings", "get", namespace, key)
+          
+          def offline(prefix):
+              airplane = setting(prefix, "AIRPLANE", "global", "airplane_mode_on")
+              mobile = setting(prefix, "MOBILE", "global", "mobile_data")
+              wifi = setting(prefix, "WIFI_SETTING", "global", "wifi_on")
+              wifi_status = atext(prefix + "_WIFI_STATUS", "shell", "cmd", "wifi", "status")
+              conn = atext(prefix + "_DEFAULT_NET", "shell", "dumpsys", "connectivity")
+              services = setting(prefix, "SERVICES", "secure", "enabled_accessibility_services")
+              accessibility = setting(prefix, "ACCESSIBILITY", "secure", "accessibility_enabled")
+              need(airplane == "1" and mobile == "0" and wifi in ("0", "3") and
+                   any(re.fullmatch(r"Wi-?fi is disabled", row, re.I) for row in wifi_status.splitlines()) and
+                   len(re.findall(r"^\s*Active default network:", conn, re.M)) == 1 and
+                   len(re.findall(r"^\s*Active default network:\s*(?:none|null)\s*$", conn, re.M)) == 1 and
+                   services in ("", "null") and accessibility == "0", "OFFLINE_OR_SERVICE_HOLD")
+          
+          def absent(stage):
+              packages = atext(stage, "shell", "pm", "list", "packages", "-u", "--user", "0", seconds=15)
+              rows = packages.splitlines()
+              need(bool(rows) and all(re.fullmatch(r"package:[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", row)
+                                     for row in rows) and rows.count("package:android") == 1 and
+                   "package:" + PKG not in rows and "package:" + TEST_PKG not in rows, "PACKAGE_ABSENCE_HOLD")
+          
+          def apk_receipt(path):
+              p = Path(path)
+              fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+              try:
+                  proof = os.fstat(fd)
+                  need(stat.S_ISREG(proof.st_mode) and proof.st_uid == os.getuid() and proof.st_nlink == 1
+                       and identity(proof) == identity(p.lstat()) and proof.st_size > 0, "APK_IDENTITY")
+                  h = hashlib.sha256()
+                  with os.fdopen(os.dup(fd), "rb") as stream:
+                      for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                          h.update(chunk)
+                  after = os.fstat(fd)
+                  need(identity(after) == identity(proof) == identity(p.lstat()) and after.st_size == proof.st_size
+                       and after.st_mtime_ns == proof.st_mtime_ns, "APK_CHANGED")
+                  return (identity(proof), proof.st_size, proof.st_mtime_ns, h.hexdigest())
+              finally:
+                  os.close(fd)
+
+          def verify_apk_receipt(pkg, path):
+              need(apk_receipt(path) == apk_receipts[pkg], "APK_RECEIPT_CHANGED")
+          
+          def verify_apk(apk, package, role, signer, analyzer, expected):
+              # Same previously qualified signer/launcher/instrumentation predicates.
+              ns = "{http://schemas.android.com/apk/res/android}"
+              require = lambda ok, label: need(ok, "APK_" + label)
+              pattern = re.compile(
+                  r"(?:Signer (?:#1|\(minSdkVersion=[0-9]+(?: \(dev release=true\))?, "
+                  r"maxSdkVersion=[0-9]+\))|V2 Signer:|V3\.0 Signer:|"
+                  r"V3\.0 Signer: \(minSdkVersion=[0-9]+, maxSdkVersion=[0-9]+\))"
+                  r" certificate SHA-256 digest: ([0-9a-fA-F]{64})")
+              key = role.upper() + "_APK"
+              report = text(key + "_CERT", [signer, "verify", "--verbose", "--print-certs", apk])
+              lines = report.splitlines()
+              require(lines.count("Verifies") == 1, "MISSING_VERIFIES")
+              require([x.strip() for x in lines if x.strip().startswith("Number of signers")] ==
+                      ["Number of signers: 1"], "SIGNER_COUNT")
+              rows = [x.strip() for x in lines if "certificate SHA-256 digest" in x]
+              require(1 <= len(rows) <= 8, "SIGNER_ROWS")
+              for row in rows:
+                  match = pattern.fullmatch(row)
+                  require(match is not None and match.group(1).lower() == expected, "SIGNER_SCHEMA")
+              with zipfile.ZipFile(apk) as archive:
+                  names = archive.namelist()
+                  require(len(names) == len(set(names)), "DUPLICATE_ZIP_ENTRY")
+                  require(not any(PurePosixPath(x).suffix.lower() in (".gguf", ".litertlm") for x in names),
+                          "EMBEDDED_MODEL")
+              root = ET.fromstring(text(key + "_MANIFEST", [analyzer, "manifest", "print", apk]))
+              require(root.tag == "manifest" and root.get("package") == package, "PACKAGE")
+              application = root.find("application")
+              require(application is not None, "APPLICATION")
+              launchers = []
+              for component in application:
+                  if component.tag not in ("activity", "activity-alias"):
+                      continue
+                  for intent in component.findall("intent-filter"):
+                      actions = {x.get(ns + "name") for x in intent.findall("action")}
+                      categories = {x.get(ns + "name") for x in intent.findall("category")}
+                      if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in categories:
+                          launchers.append((component.tag, component.get(ns + "name"),
+                                            component.get(ns + "exported"), actions, categories))
+              if role == "test":
+                  require(not launchers, "UNEXPECTED_TEST_LAUNCHER")
+                  instruments = root.findall("instrumentation")
+                  require(len(instruments) == 1 and instruments[0].get(ns + "name") ==
+                          "androidx.test.runner.AndroidJUnitRunner" and
+                          instruments[0].get(ns + "targetPackage") == PKG, "INSTRUMENTATION")
+              else:
+                  require(not root.findall("instrumentation") and len(launchers) == 1 and
+                          launchers[0][0] == "activity" and launchers[0][1] ==
+                          "com.silentexec.android.ui.MainActivity" and launchers[0][2] == "true", "HOST_LAUNCHER")
+              print("PWP_APK_VERIFY_" + role.upper() + "_PASS")
+          
+          def installed(role, pkg, apk, prior=None):
+              path = atext(role + "_PATH", "shell", "pm", "path", "--user", "0", pkg)
+              need(re.fullmatch(r"package:/data/app/(?:[A-Za-z0-9_+=~.-]+/)+base\.apk", path) is not None
+                   and "/../" not in path and "/./" not in path, "INSTALLED_PATH")
+              safe_path = path.removeprefix("package:")
+              guest = atext(role + "_DIGEST", "shell", "sha256sum", safe_path)
+              verify_apk_receipt(pkg, apk)
+              expected = apk_receipts[pkg][3]
+              need(guest == expected + "  " + safe_path, "INSTALLED_DIGEST")
+              rows = atext(role + "_UID", "shell", "pm", "list", "packages", "-U", "--user", "0", pkg).splitlines()
+              # Android substring filtering may also return the separate test package.
+              parsed = []
+              for row in rows:
+                  match = re.fullmatch(r"package:([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*) uid:([1-9][0-9]{4})", row)
+                  need(match is not None and match[1] in (PKG, TEST_PKG), "INSTALLED_UID_SCHEMA")
+                  parsed.append((match[1], int(match[2])))
+              exact = [uid for name, uid in parsed if name == pkg]
+              need(len(exact) == 1 and len(parsed) == len(set(name for name, _ in parsed)) and 10000 <= exact[0] <= 19999,
+                   "INSTALLED_UID")
+              receipt = (safe_path, expected, exact[0])
+              need(prior is None or receipt == prior, "INSTALLED_IDENTITY_CHANGED")
+              return receipt
+          
+          DOWNLOAD_HOSTS = {"huggingface.co", "cas-bridge.xethub.hf.co",
+              "cas-server.xethub.hf.co", "cas-server.xethub-eu.hf.co",
+              "transfer.xethub.hf.co", "transfer.xethub-eu.hf.co",
+              "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co", "us.aws.cdn.hf.co", "us.gcp.cdn.hf.co"}
+          def allowed_download_url(url):
+              try:
+                  if not isinstance(url,str) or not 0 < len(url) <= 8192 or any(ord(x)<33 or ord(x)>126 for x in url):
+                      return False
+                  parsed=urllib.parse.urlsplit(url)
+                  host=parsed.hostname
+                  return (parsed.scheme=="https" and host in DOWNLOAD_HOSTS and
+                          parsed.netloc.lower() in (host,host+":443") and
+                          parsed.username is None and parsed.password is None and
+                          parsed.port in (None,443) and not parsed.fragment and parsed.path.startswith("/"))
+              except (ValueError,TypeError):
+                  return False
+          
+          def transfer_model():
+              global model_path, model_identity, model_verified
+              need(shutil.disk_usage(TMP).free >= 2097152 * 1024, "HOST_MODEL_STORAGE")
+              model_path, fd = new_file("pinned-proposal.gguf")
+              model_identity = identity(own_regular(model_path, fd))
+              try:
+                  url = MODEL_URL
+                  deadline = time.monotonic() + 360
+                  # Audited TinyASR explicit HTTPS origins and manual hop checks. No
+                  # credential/proxy/config environment, URL glob or automatic redirect.
+                  home = os.environ.get("HOME")
+                  need(home is not None and Path(home).is_dir() and not Path(home).is_symlink(), "MODEL_HOME")
+                  env = {"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","HOME":home,"LC_ALL":"C.UTF-8"}
+                  for hop in range(1, 7):
+                      remaining = deadline - time.monotonic()
+                      need(remaining > 0 and allowed_download_url(url) and
+                           identity(own_regular(model_path, fd)) == model_identity, "MODEL_HOP_ADMISSION")
+                      # Exact owned inode: curl may truncate, but never substitute a path.
+                      os.ftruncate(fd, 0)
+                      raw = run("MODEL_TRANSFER" + str(hop), ["/usr/bin/curl", "-q",
+                          "--silent", "--show-error", "--fail", "--globoff", "--noproxy", "*",
+                          "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0",
+                          "--connect-timeout", "10", "--max-time", str(max(1, int(remaining))),
+                          "--max-filesize", str(MODEL_BYTES), "--output", str(model_path),
+                          "--write-out", "%{http_code}\n%{redirect_url}\n", "--", url],
+                          max(1, int(remaining)) + 2, env=env, cap=MODEL_BYTES)
+                      proof = own_regular(model_path, fd)
+                      need(time.monotonic() < deadline and identity(proof) == model_identity
+                           and proof.st_size <= MODEL_BYTES and len(raw) <= 8256, "MODEL_HOP_BOUNDS")
+                      rows = raw.decode("ascii", errors="strict").split("\n")
+                      need(len(rows) == 3 and rows[2] == "", "MODEL_HOP_METADATA")
+                      if rows[0] == "200":
+                          need(rows[1] == "" and proof.st_size == MODEL_BYTES, "MODEL_SIZE")
+                          break
+                      need(hop < 6 and rows[0] in ("301","302","303","307","308")
+                           and proof.st_size <= 65536 and allowed_download_url(rows[1]), "MODEL_REDIRECT")
+                      url = rows[1]
+                      # Insert exactly the next validated hop, before its dispatch.
+                      expected_order.insert(len(records), "MODEL_TRANSFER" + str(hop + 1))
+                  else:
+                      raise Hold("MODEL_REDIRECT_LIMIT")
+                  os.fsync(fd)
+                  os.lseek(fd, 0, os.SEEK_SET)
+                  h = hashlib.sha256()
+                  with os.fdopen(os.dup(fd), "rb") as stream:
+                      for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                          h.update(chunk)
+                  proof = own_regular(model_path, fd)
+                  need(h.hexdigest() == MODEL_SHA and identity(proof) == model_identity and proof.st_size == MODEL_BYTES,
+                       "MODEL_DIGEST")
+                  model_verified = True
+              finally:
+                  os.close(fd)
+              print("PWP_EXACT_HOST_MODEL_PASS")
+          
+          def run_as(stage, script, seconds=45):
+              # Script is fixed except reviewed numeric identity receipts; no arbitrary data.
+              return atext(stage, "shell", "run-as " + PKG + " sh -c '" + script + "'", seconds=seconds)
+          
+          def guest_dir(stage, create=False):
+              uid = package_receipts["HOST"][2]
+              provision = "if test ! -e files && test ! -L files; then mkdir -m 700 files || exit 1; fi; " if create else ""
+              report = run_as(stage, "test $(id -u) = " + str(uid) + " || exit 1; " +
+                  provision + "test -d files && test ! -L files && pwd -P && stat -c %d:%i:%u:%h files")
+              lines = report.splitlines()
+              need(len(lines) == 2 and lines[0] in ("/data/user/0/" + PKG, "/data/data/" + PKG)
+                   and re.fullmatch(r"[0-9]+:[1-9][0-9]*:" + str(uid) + r":[1-9][0-9]*", lines[1]) is not None,
+                   "GUEST_MODEL_PARENT")
+              return tuple(lines)
+          
+          def guest_file(stage):
+              uid = package_receipts["HOST"][2]
+              report = run_as(stage, "test $(id -u) = " + str(uid) + " && test -d files && test ! -L files && "
+                 "test -f " + GUEST_MODEL + " && test ! -L " + GUEST_MODEL + " && stat -c %d:%i:%u:%h:%s " + GUEST_MODEL)
+              need(re.fullmatch(r"[0-9]+:[1-9][0-9]*:" + str(uid) + r":1:" + str(MODEL_BYTES), report) is not None,
+                   "GUEST_MODEL_LEAF")
+              return report
+          
+          def stage_model():
+              global stage_attempted, guest_stamp
+              fd = os.open(model_path, os.O_RDONLY | os.O_NOFOLLOW)
+              try:
+                  proof = own_regular(model_path, fd)
+                  need(model_verified and identity(proof) == model_identity and proof.st_size == MODEL_BYTES, "MODEL_STAGE_IDENTITY")
+                  stage_attempted = True
+                  uid = package_receipts["HOST"][2]
+                  with os.fdopen(os.dup(fd), "rb") as stream:
+                      output = adb("MODEL_STAGE", "shell", "-T",
+                          "run-as " + PKG + " sh -c 'umask 077; test $(id -u) = " + str(uid) +
+                          " && test $(pwd -P) = " + guest_parent[0] +
+                " && test -d files && test ! -L files && test $(stat -c %d:%i:%u:%h files) = " + guest_parent[1] +
+                          " && test ! -e " + GUEST_MODEL + " && test ! -L " + GUEST_MODEL +
+                          " && (set -C; cat > " + GUEST_MODEL + ")'", seconds=180, stdin=stream)
+                  need(output == b"", "MODEL_STAGE_STDOUT")
+              finally:
+                  os.close(fd)
+              need(guest_dir("MODEL_PARENT_AFTER") == guest_parent, "MODEL_PARENT_CHANGED")
+              guest_stamp = guest_file("MODEL_STAMP")
+              digest = atext("MODEL_DIGEST", "shell", "run-as", PKG, "sha256sum", GUEST_MODEL, seconds=120)
+              need(digest == MODEL_SHA + "  " + GUEST_MODEL, "STAGED_MODEL_DIGEST")
+              need(guest_file("MODEL_STAMP_AFTER") == guest_stamp, "STAGED_MODEL_LEAF_CHANGED")
+              print("PWP_EXACT_GUEST_MODEL_PASS")
+          
+          def weighted_report(raw):
+              need(raw.endswith(b"\n"), "REPORT_TERMINATION")
+              lines = decode_lines(raw).split("\n")[:-1]
+              pattern = re.compile(r"\bat com\.silentexec\.android\.IsolatedProposalWeightedFixtureTest[A-Za-z0-9_.$<>]*\(IsolatedProposalWeightedFixtureTest\.kt:([1-9][0-9]{0,5})\)")
+              for location in list(dict.fromkeys(pattern.findall("\n".join(lines))))[:12]:
+                  print("PWP_FIXTURE_FAILURE_LOCATION IsolatedProposalWeightedFixtureTest.kt:" + location)
+              need(not any(re.search(r"FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_ABORTED", row)
+                           for row in lines), "INSTRUMENTATION_FAILURE")
+              expected = ["1"] + ["2"] * len(MARKERS) + ["0"]
+              groups, group = [], {}
+              result_seen = False
+              terminal = False
+              result_lines = []
+              for line in lines:
+                  if terminal:
+                      need(line == "", "REPORT_AFTER_TERMINAL")
+                      continue
+                  if line.startswith("INSTRUMENTATION_STATUS: "):
+                      need(not result_seen and len(groups) < len(expected), "REPORT_GROUP_POSITION")
+                      match = re.fullmatch(r"INSTRUMENTATION_STATUS: ([A-Za-z_]+)=(.*)", line)
+                      need(match is not None, "REPORT_STATUS_SCHEMA")
+                      key, value = match.groups()
+                      need(key in {"class","test","numtests","current","id","stream","proposal_weighted_fixture"}
+                           and key not in group, "REPORT_STATUS_FIELD")
+                      group[key] = value
+                  elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
+                      need(not result_seen and len(groups) < len(expected), "REPORT_STATUS_POSITION")
+                      code = line.removeprefix("INSTRUMENTATION_STATUS_CODE: ")
+                      need(code == expected[len(groups)], "REPORT_STATUS_CODE")
+                      if code == "2":
+                          need(group == {"proposal_weighted_fixture": MARKERS[len(groups)-1]}, "REPORT_MARKER_GROUP")
+                      else:
+                          need(group.get("class") == FIXTURE_CLASS and group.get("test") == FIXTURE_METHOD
+                               and group.get("numtests") == "1" and "proposal_weighted_fixture" not in group
+                               and group.get("current", "1") == "1"
+                               and group.get("id", "AndroidJUnitRunner") == "AndroidJUnitRunner"
+                               and group.get("stream", "") in ("", "."), "REPORT_METHOD_GROUP")
+                      groups.append(code)
+                      group = {}
+                  elif line == "INSTRUMENTATION_RESULT: stream=":
+                      need(groups == expected and not group and not result_seen, "REPORT_RESULT_POSITION")
+                      result_seen = True
+                  elif line == "INSTRUMENTATION_CODE: -1":
+                      need(result_seen and not terminal and not group and
+                           [x for x in result_lines if x] and
+                           len([x for x in result_lines if re.fullmatch(r"Time: [0-9]+(?:\.[0-9]+)?", x)]) == 1 and
+                           [x for x in result_lines if x and not x.startswith("Time: ")] == ["OK (1 test)"],
+                           "REPORT_TERMINAL")
+                      terminal = True
+                  elif line.startswith("INSTRUMENTATION_"):
+                      raise Hold("REPORT_RESERVED_FIELD")
+                  elif result_seen:
+                      need(len(result_lines) < 12 and (line == "" or line == "OK (1 test)" or
+                           re.fullmatch(r"Time: [0-9]+(?:\.[0-9]+)?", line) is not None), "REPORT_RESULT_STREAM")
+                      result_lines.append(line)
+                  else:
+                      # AndroidJUnitRunner's start stream may contain its exact class
+                      # heading. No arbitrary stream continuation or status field.
+                      need(line == "" or (len(groups) == 0 and group.get("stream") == "" and
+                           line == FIXTURE_CLASS + ":"), "REPORT_STATUS_STREAM")
+              need(terminal and result_seen and groups == expected and not group and
+                   len([x for x in result_lines if x]) == 2 and
+                   re.fullmatch(r"Time: [0-9]+(?:\.[0-9]+)?", [x for x in result_lines if x][0]) is not None and
+                   [x for x in result_lines if x][1] == "OK (1 test)", "REPORT_INCOMPLETE")
+              for marker in MARKERS:
+                  print("PWP_FIXTURE " + marker)
+              print("PWP_EXACT_WEIGHTED_METHOD_PASS")
+          
+          def main():
+              global owned_host, owned_test, guest_parent
+              need(atext("QEMU", "shell", "getprop", "ro.kernel.qemu") == "1", "GUEST_QEMU")
+              need(atext("SDK", "shell", "getprop", "ro.build.version.sdk") == "31", "GUEST_SDK")
+              need(atext("ABI", "shell", "getprop", "ro.product.cpu.abi") == "x86_64", "GUEST_ABI")
+              need(atext("BOOT", "shell", "getprop", "sys.boot_completed") == "1", "GUEST_BOOT")
+              need(atext("USER", "shell", "am", "get-current-user") == "0", "GUEST_USER")
+              offline("INITIAL")
+              mem = atext("GUEST_MEMORY", "shell", "cat", "/proc/meminfo")
+              values = re.findall(r"^MemAvailable:\s+([0-9]+)\s+kB$", mem, re.M)
+              need(len(values) == 1 and int(values[0]) >= 3145728, "GUEST_MEMORY")
+              disk = atext("GUEST_STORAGE", "shell", "df", "-k", "/data")
+              last = disk.splitlines()[-1].split()
+              need(len(last) >= 6 and last[3].isdigit() and int(last[3]) >= 3670016, "GUEST_STORAGE")
+              need(shutil.disk_usage(TMP).free >= 2097152 * 1024, "HOST_STORAGE")
+              app, test = os.environ["SMOKE_APK"], os.environ["SMOKE_TEST_APK"]
+              expected = os.environ["PWP_SIGNER_SHA256"]
+              need(re.fullmatch(r"[a-f0-9]{64}", expected) is not None and all(
+                  Path(p).is_file() and not Path(p).is_symlink() for p in (app, test)), "APK_INPUTS")
+              signer = os.environ["PWP_APKSIGNER"]
+              analyzer = os.environ["PWP_APKANALYZER"]
+              need(os.access(signer, os.X_OK) and os.access(analyzer, os.X_OK), "APK_TOOLS")
+              apk_receipts[PKG] = apk_receipt(app)
+              apk_receipts[TEST_PKG] = apk_receipt(test)
+              verify_apk(app, PKG, "host", signer, analyzer, expected)
+              verify_apk_receipt(PKG, app)
+              verify_apk(test, TEST_PKG, "test", signer, analyzer, expected)
+              verify_apk_receipt(TEST_PKG, test)
+              absent("PRE_INSTALL_ABSENCE")
+              # Nonreplacement success alone does not confer ownership; bind exact installed bytes/path/UID.
+              verify_apk_receipt(PKG, app)
+              host_out = atext("HOST_INSTALL", "install", "-R", "--no-streaming", app, seconds=120)
+              need(host_out in ("Success", "Performing Push Install\nSuccess"), "HOST_INSTALL_RESULT")
+              package_receipts["HOST"] = installed("HOST", PKG, app)
+              owned_host = True
+              verify_apk_receipt(TEST_PKG, test)
+              test_out = atext("TEST_INSTALL", "install", "-R", "-t", "--no-streaming", test, seconds=120)
+              need(test_out in ("Success", "Performing Push Install\nSuccess"), "TEST_INSTALL_RESULT")
+              package_receipts["TEST"] = installed("TEST", TEST_PKG, test)
+              owned_test = True
+              need(package_receipts["HOST"][2] != package_receipts["TEST"][2], "DISTINCT_PACKAGE_UIDS")
+              mapping = atext("MAPPING", "shell", "pm", "list", "instrumentation")
+              need(mapping == "instrumentation:" + INSTRUMENTATION + " (target=" + PKG + ")",
+                   "INSTRUMENTATION_MAPPING")
+              installed("RESET_HOST", PKG, app, package_receipts["HOST"])
+              need(atext("RESET", "shell", "pm", "clear", PKG) == "Success", "APP_CLEAR")
+              guest_parent = guest_dir("PRE_STAGE_PARENT", create=True)
+              need(atext("PRE_STAGE_ABSENCE", "shell",
+                  "run-as " + PKG + " sh -c 'test ! -e " + GUEST_MODEL + " && test ! -L " + GUEST_MODEL + "'") == "",
+                  "PRE_STAGE_ABSENCE")
+              # All source, ABI, signer, offline, storage, guest ownership and exact
+              # install gates are established before the one weighted model transfer.
+              # Unknown pre-transfer stderr must not consume a 1.28GB download.
+              need(all(r[4] == "CLEAN" for r in records), "PREFLIGHT_STDERR_HOLD")
+              transfer_model()
+              need(all(r[4] == "CLEAN" for r in records), "MODEL_TRANSFER_STDERR_HOLD")
+              # The host transfer can take minutes. Do not trust the earlier
+              # package or offline proof when first mutating the staged path.
+              offline("AFTER_TRANSFER")
+              installed("POST_TRANSFER_HOST", PKG, app, package_receipts["HOST"])
+              installed("POST_TRANSFER_TEST", TEST_PKG, test, package_receipts["TEST"])
+              need(guest_dir("POST_TRANSFER_PARENT") == guest_parent, "POST_TRANSFER_PARENT_CHANGED")
+              stage_model()
+              offline("BEFORE_CASE")
+              # Bind the actual weighted dispatch to the same owned stored bytes
+              # and exact package identity after the last offline proof.
+              need(guest_dir("BEFORE_CASE_MODEL_PARENT") == guest_parent, "BEFORE_CASE_MODEL_PARENT_CHANGED")
+              need(guest_file("BEFORE_CASE_MODEL_STAMP") == guest_stamp, "BEFORE_CASE_MODEL_LEAF_CHANGED")
+              need(atext("BEFORE_CASE_MODEL_DIGEST", "shell", "run-as", PKG, "sha256sum", GUEST_MODEL, seconds=120)
+                   == MODEL_SHA + "  " + GUEST_MODEL, "BEFORE_CASE_MODEL_DIGEST")
+              need(guest_file("BEFORE_CASE_MODEL_STAMP_AFTER") == guest_stamp, "BEFORE_CASE_MODEL_LEAF_CHANGED")
+              installed("BEFORE_CASE_HOST", PKG, app, package_receipts["HOST"])
+              installed("BEFORE_CASE_TEST", TEST_PKG, test, package_receipts["TEST"])
+              need(all(r[4] == "CLEAN" for r in records), "PRE_CASE_STDERR_HOLD")
+              print("PWP_CASE_BEGIN")
+              result = adb("WEIGHTED_INSTRUMENT", "shell", "am", "instrument", "-w", "-r",
+                  "-e", "proposalWeightedFixture", "true", "-e", "class",
+                  FIXTURE_CLASS + "#" + FIXTURE_METHOD, INSTRUMENTATION, seconds=600)
+              weighted_report(result)
+              offline("AFTER_CASE")
+              need(not stop_requested, "STOP_REQUESTED")
+          
+          def cleanup_guest():
+              # Only a completely accepted main path enters cleanup. On any ambiguity
+              # do not delete, clear, uninstall or force-stop an unproven package/leaf;
+              # the outer exact owned disposable emulator teardown is the fallback.
+              need(not unsafe_drain and not stop_requested and owned_host and owned_test and
+                   stage_attempted and model_verified and guest_stamp is not None, "CLEANUP_ADMISSION")
+              app, test = os.environ["SMOKE_APK"], os.environ["SMOKE_TEST_APK"]
+              installed("CLEANUP_HOST", PKG, app, package_receipts["HOST"])
+              installed("CLEANUP_TEST", TEST_PKG, test, package_receipts["TEST"])
+              need(guest_dir("CLEANUP_MODEL_PARENT") == guest_parent, "CLEANUP_PARENT_CHANGED")
+              need(guest_file("CLEANUP_MODEL_STAMP") == guest_stamp, "CLEANUP_LEAF_CHANGED")
+              need(atext("CLEANUP_MODEL_DIGEST", "shell", "run-as", PKG, "sha256sum", GUEST_MODEL, seconds=120)
+                   == MODEL_SHA + "  " + GUEST_MODEL, "CLEANUP_MODEL_DIGEST")
+              need(adb("CLEANUP_FORCE_STOP", "shell", "am", "force-stop", PKG) == b"", "CLEANUP_FORCE_STOP")
+              # Reprove both package and model immediately after the stop. The final
+              # fixed script independently checks parent and leaf inode/UID/hash
+              # before unlink; no generic directory or pm clear operation.
+              installed("CLEANUP_HOST_STOPPED", PKG, app, package_receipts["HOST"])
+              uid = package_receipts["HOST"][2]
+              script = ("test $(id -u) = " + str(uid) + " && test $(pwd -P) = " + guest_parent[0] +
+                        " && test -d files && test ! -L files && "
+                        "test $(stat -c %d:%i:%u:%h files) = " + guest_parent[1] +
+                        " && test -f " + GUEST_MODEL + " && test ! -L " + GUEST_MODEL +
+                        " && test $(stat -c %d:%i:%u:%h:%s " + GUEST_MODEL + ") = " + guest_stamp +
+                        " && set -- $(sha256sum " + GUEST_MODEL + ") && test $# = 2 && test \"$1\" = " + MODEL_SHA +
+                        " && test \"$2\" = " + GUEST_MODEL + " && rm " + GUEST_MODEL +
+                        " && test ! -e " + GUEST_MODEL + " && test ! -L " + GUEST_MODEL)
+              need(run_as("CLEANUP_EXACT_MODEL", script, seconds=120) == "", "EXACT_MODEL_CLEANUP")
+              installed("CLEANUP_TEST_FINAL", TEST_PKG, test, package_receipts["TEST"])
+              need(atext("CLEANUP_TEST_UNINSTALL", "uninstall", TEST_PKG) == "Success", "TEST_UNINSTALL")
+              installed("CLEANUP_HOST_FINAL", PKG, app, package_receipts["HOST"])
+              need(atext("CLEANUP_HOST_UNINSTALL", "uninstall", PKG) == "Success", "HOST_UNINSTALL")
+              absent("CLEANUP_PACKAGE_ABSENCE")
+              offline("CLEANUP")
+          
+          def cleanup_host_file():
+              if model_path is not None:
+                  need(not unsafe_drain, "HOST_MODEL_DRAIN_UNCERTAIN")
+                  if model_verified:
+                      fd = os.open(model_path, os.O_RDONLY | os.O_NOFOLLOW)
+                      try:
+                          proof = own_regular(model_path, fd)
+                          need(identity(proof) == model_identity and proof.st_size == MODEL_BYTES, "HOST_MODEL_CLEANUP_IDENTITY")
+                          h = hashlib.sha256()
+                          with os.fdopen(os.dup(fd), "rb") as stream:
+                              for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                                  h.update(chunk)
+                          need(h.hexdigest() == MODEL_SHA and identity(own_regular(model_path, fd)) == model_identity,
+                               "HOST_MODEL_CLEANUP_DIGEST")
+                      finally:
+                          os.close(fd)
+                  remove_exact(model_path, model_identity)
+          
+          def final_only():
+              # Independent proof even when the main receipt/status held.
+              owner("FINAL_OWNER")
+              offline("FINAL")
+              owner("FINAL_OWNER_AFTER")
+              print("PWP_FINAL_OWNER_OFFLINE_OWNER_PASS")
+          
+          def emit():
+              for ordinal, stage, status, count, category in records:
+                  print(f"PWP_COMMAND ordinal={ordinal} stage={stage} exit={status} stderr_bytes={count} category={category}")
+              return ([r[1] for r in records] == expected_order and all(r[4] == "CLEAN" for r in records)
+                      and total_stderr <= LIMIT and not unsafe_drain and not stop_requested)
+          
+          mode = sys.argv[1] if len(sys.argv) == 2 else ""
+          need(mode in ("main", "final") and os.environ.get("GITHUB_ACTIONS") == "true" and
+               os.environ.get("PWP_DISPOSABLE_EMULATOR") == "true" and not any(k in os.environ for k in
+               ("ADB_SERVER_SOCKET","ANDROID_ADB_SERVER_PORT","ANDROID_ADB_SERVER_ADDRESS","ADB_SERVER_PORT","ADB_SERVER_HOST","ANDROID_SERIAL","BASH_ENV","ENV")), "RUNNER_SCOPE")
+          expected_order = list(MAIN_STAGES if mode == "main" else FINAL_STAGES)
+          need(len(expected_order) <= 322 and len(set(expected_order)) == len(expected_order), "STAGE_SCHEDULE")
+          private_dir = Path(tempfile.mkdtemp(prefix="weighted-proposal-receipts.", dir=TMP))
+          need(stat.S_IMODE(private_dir.stat().st_mode) == 0o700 and private_dir.stat().st_uid == os.getuid()
+               and not private_dir.is_symlink(), "PRIVATE_DIRECTORY")
+          private_identity = identity(private_dir.lstat())
+          ok = False
+          cleaned = False
+          try:
+              if mode == "main":
+                  main()
+                  cleanup_guest()
+              else:
+                  final_only()
+              ok = True
+          except BaseException:
+              print("PWP_OPERATION_HOLD")
+          finally:
+              if mode == "main":
+                  try:
+                      cleanup_host_file()
+                      cleaned = ok
+                      if cleaned:
+                          print("PWP_EXACT_CLEANUP_PASS")
+                  except BaseException:
+                      print("PWP_CLEANUP_HOLD")
+              else:
+                  cleaned = True
+              try:
+                  need(identity(private_dir.lstat()) == private_identity, "PRIVATE_DIRECTORY_CHANGED")
+                  private_dir.rmdir()
+              except (OSError, Hold):
+                  cleaned = False
+              exact = emit()
+              if ok and cleaned and exact:
+                  print("PWP_" + mode.upper() + "_RECEIPT_PASS")
+              else:
+                  print("PWP_" + mode.upper() + "_RECEIPT_HOLD")
+          sys.exit(0 if ok and cleaned and exact else 1)
+          PWP_RUNNER
+          set +e
+          python3 -B -I "$runner_script" main </dev/null > "$main_stdout" 2> "$main_stderr"
+          main_status=$?
+          # Independent final read-only owner/offline/owner proof even when
+          # the main operation or receipt held. No guest access if proof fails.
+          python3 -B -I "$runner_script" final </dev/null > "$final_stdout" 2> "$final_stderr"
+          final_status=$?
+          set -e
+          set +e
+          python3 -B -I - "$main_stdout" "$main_stderr" "$main_status" "$final_stdout" "$final_stderr" "$final_status" <<'PY'
+          import os, re, stat, sys
+          from pathlib import Path
+          LIMIT = 262144
+          MAIN = ["QEMU_OWNER","QEMU","QEMU_OWNER_AFTER","SDK_OWNER","SDK","SDK_OWNER_AFTER","ABI_OWNER","ABI","ABI_OWNER_AFTER","BOOT_OWNER","BOOT","BOOT_OWNER_AFTER","USER_OWNER","USER","USER_OWNER_AFTER","INITIAL_AIRPLANE_OWNER","INITIAL_AIRPLANE","INITIAL_AIRPLANE_OWNER_AFTER","INITIAL_MOBILE_OWNER","INITIAL_MOBILE","INITIAL_MOBILE_OWNER_AFTER","INITIAL_WIFI_SETTING_OWNER","INITIAL_WIFI_SETTING","INITIAL_WIFI_SETTING_OWNER_AFTER","INITIAL_WIFI_STATUS_OWNER","INITIAL_WIFI_STATUS","INITIAL_WIFI_STATUS_OWNER_AFTER","INITIAL_DEFAULT_NET_OWNER","INITIAL_DEFAULT_NET","INITIAL_DEFAULT_NET_OWNER_AFTER","INITIAL_SERVICES_OWNER","INITIAL_SERVICES","INITIAL_SERVICES_OWNER_AFTER","INITIAL_ACCESSIBILITY_OWNER","INITIAL_ACCESSIBILITY","INITIAL_ACCESSIBILITY_OWNER_AFTER","GUEST_MEMORY_OWNER","GUEST_MEMORY","GUEST_MEMORY_OWNER_AFTER","GUEST_STORAGE_OWNER","GUEST_STORAGE","GUEST_STORAGE_OWNER_AFTER","HOST_APK_CERT","HOST_APK_MANIFEST","TEST_APK_CERT","TEST_APK_MANIFEST","PRE_INSTALL_ABSENCE_OWNER","PRE_INSTALL_ABSENCE","PRE_INSTALL_ABSENCE_OWNER_AFTER","HOST_INSTALL_OWNER","HOST_INSTALL","HOST_INSTALL_OWNER_AFTER","HOST_PATH_OWNER","HOST_PATH","HOST_PATH_OWNER_AFTER","HOST_DIGEST_OWNER","HOST_DIGEST","HOST_DIGEST_OWNER_AFTER","HOST_UID_OWNER","HOST_UID","HOST_UID_OWNER_AFTER","TEST_INSTALL_OWNER","TEST_INSTALL","TEST_INSTALL_OWNER_AFTER","TEST_PATH_OWNER","TEST_PATH","TEST_PATH_OWNER_AFTER","TEST_DIGEST_OWNER","TEST_DIGEST","TEST_DIGEST_OWNER_AFTER","TEST_UID_OWNER","TEST_UID","TEST_UID_OWNER_AFTER","MAPPING_OWNER","MAPPING","MAPPING_OWNER_AFTER","RESET_HOST_PATH_OWNER","RESET_HOST_PATH","RESET_HOST_PATH_OWNER_AFTER","RESET_HOST_DIGEST_OWNER","RESET_HOST_DIGEST","RESET_HOST_DIGEST_OWNER_AFTER","RESET_HOST_UID_OWNER","RESET_HOST_UID","RESET_HOST_UID_OWNER_AFTER","RESET_OWNER","RESET","RESET_OWNER_AFTER","PRE_STAGE_PARENT_OWNER","PRE_STAGE_PARENT","PRE_STAGE_PARENT_OWNER_AFTER","PRE_STAGE_ABSENCE_OWNER","PRE_STAGE_ABSENCE","PRE_STAGE_ABSENCE_OWNER_AFTER","MODEL_TRANSFER1","AFTER_TRANSFER_AIRPLANE_OWNER","AFTER_TRANSFER_AIRPLANE","AFTER_TRANSFER_AIRPLANE_OWNER_AFTER","AFTER_TRANSFER_MOBILE_OWNER","AFTER_TRANSFER_MOBILE","AFTER_TRANSFER_MOBILE_OWNER_AFTER","AFTER_TRANSFER_WIFI_SETTING_OWNER","AFTER_TRANSFER_WIFI_SETTING","AFTER_TRANSFER_WIFI_SETTING_OWNER_AFTER","AFTER_TRANSFER_WIFI_STATUS_OWNER","AFTER_TRANSFER_WIFI_STATUS","AFTER_TRANSFER_WIFI_STATUS_OWNER_AFTER","AFTER_TRANSFER_DEFAULT_NET_OWNER","AFTER_TRANSFER_DEFAULT_NET","AFTER_TRANSFER_DEFAULT_NET_OWNER_AFTER","AFTER_TRANSFER_SERVICES_OWNER","AFTER_TRANSFER_SERVICES","AFTER_TRANSFER_SERVICES_OWNER_AFTER","AFTER_TRANSFER_ACCESSIBILITY_OWNER","AFTER_TRANSFER_ACCESSIBILITY","AFTER_TRANSFER_ACCESSIBILITY_OWNER_AFTER","POST_TRANSFER_HOST_PATH_OWNER","POST_TRANSFER_HOST_PATH","POST_TRANSFER_HOST_PATH_OWNER_AFTER","POST_TRANSFER_HOST_DIGEST_OWNER","POST_TRANSFER_HOST_DIGEST","POST_TRANSFER_HOST_DIGEST_OWNER_AFTER","POST_TRANSFER_HOST_UID_OWNER","POST_TRANSFER_HOST_UID","POST_TRANSFER_HOST_UID_OWNER_AFTER","POST_TRANSFER_TEST_PATH_OWNER","POST_TRANSFER_TEST_PATH","POST_TRANSFER_TEST_PATH_OWNER_AFTER","POST_TRANSFER_TEST_DIGEST_OWNER","POST_TRANSFER_TEST_DIGEST","POST_TRANSFER_TEST_DIGEST_OWNER_AFTER","POST_TRANSFER_TEST_UID_OWNER","POST_TRANSFER_TEST_UID","POST_TRANSFER_TEST_UID_OWNER_AFTER","POST_TRANSFER_PARENT_OWNER","POST_TRANSFER_PARENT","POST_TRANSFER_PARENT_OWNER_AFTER","MODEL_STAGE_OWNER","MODEL_STAGE","MODEL_STAGE_OWNER_AFTER","MODEL_PARENT_AFTER_OWNER","MODEL_PARENT_AFTER","MODEL_PARENT_AFTER_OWNER_AFTER","MODEL_STAMP_OWNER","MODEL_STAMP","MODEL_STAMP_OWNER_AFTER","MODEL_DIGEST_OWNER","MODEL_DIGEST","MODEL_DIGEST_OWNER_AFTER","MODEL_STAMP_AFTER_OWNER","MODEL_STAMP_AFTER","MODEL_STAMP_AFTER_OWNER_AFTER","BEFORE_CASE_AIRPLANE_OWNER","BEFORE_CASE_AIRPLANE","BEFORE_CASE_AIRPLANE_OWNER_AFTER","BEFORE_CASE_MOBILE_OWNER","BEFORE_CASE_MOBILE","BEFORE_CASE_MOBILE_OWNER_AFTER","BEFORE_CASE_WIFI_SETTING_OWNER","BEFORE_CASE_WIFI_SETTING","BEFORE_CASE_WIFI_SETTING_OWNER_AFTER","BEFORE_CASE_WIFI_STATUS_OWNER","BEFORE_CASE_WIFI_STATUS","BEFORE_CASE_WIFI_STATUS_OWNER_AFTER","BEFORE_CASE_DEFAULT_NET_OWNER","BEFORE_CASE_DEFAULT_NET","BEFORE_CASE_DEFAULT_NET_OWNER_AFTER","BEFORE_CASE_SERVICES_OWNER","BEFORE_CASE_SERVICES","BEFORE_CASE_SERVICES_OWNER_AFTER","BEFORE_CASE_ACCESSIBILITY_OWNER","BEFORE_CASE_ACCESSIBILITY","BEFORE_CASE_ACCESSIBILITY_OWNER_AFTER","BEFORE_CASE_MODEL_PARENT_OWNER","BEFORE_CASE_MODEL_PARENT","BEFORE_CASE_MODEL_PARENT_OWNER_AFTER","BEFORE_CASE_MODEL_STAMP_OWNER","BEFORE_CASE_MODEL_STAMP","BEFORE_CASE_MODEL_STAMP_OWNER_AFTER","BEFORE_CASE_MODEL_DIGEST_OWNER","BEFORE_CASE_MODEL_DIGEST","BEFORE_CASE_MODEL_DIGEST_OWNER_AFTER","BEFORE_CASE_MODEL_STAMP_AFTER_OWNER","BEFORE_CASE_MODEL_STAMP_AFTER","BEFORE_CASE_MODEL_STAMP_AFTER_OWNER_AFTER","BEFORE_CASE_HOST_PATH_OWNER","BEFORE_CASE_HOST_PATH","BEFORE_CASE_HOST_PATH_OWNER_AFTER","BEFORE_CASE_HOST_DIGEST_OWNER","BEFORE_CASE_HOST_DIGEST","BEFORE_CASE_HOST_DIGEST_OWNER_AFTER","BEFORE_CASE_HOST_UID_OWNER","BEFORE_CASE_HOST_UID","BEFORE_CASE_HOST_UID_OWNER_AFTER","BEFORE_CASE_TEST_PATH_OWNER","BEFORE_CASE_TEST_PATH","BEFORE_CASE_TEST_PATH_OWNER_AFTER","BEFORE_CASE_TEST_DIGEST_OWNER","BEFORE_CASE_TEST_DIGEST","BEFORE_CASE_TEST_DIGEST_OWNER_AFTER","BEFORE_CASE_TEST_UID_OWNER","BEFORE_CASE_TEST_UID","BEFORE_CASE_TEST_UID_OWNER_AFTER","WEIGHTED_INSTRUMENT_OWNER","WEIGHTED_INSTRUMENT","WEIGHTED_INSTRUMENT_OWNER_AFTER","AFTER_CASE_AIRPLANE_OWNER","AFTER_CASE_AIRPLANE","AFTER_CASE_AIRPLANE_OWNER_AFTER","AFTER_CASE_MOBILE_OWNER","AFTER_CASE_MOBILE","AFTER_CASE_MOBILE_OWNER_AFTER","AFTER_CASE_WIFI_SETTING_OWNER","AFTER_CASE_WIFI_SETTING","AFTER_CASE_WIFI_SETTING_OWNER_AFTER","AFTER_CASE_WIFI_STATUS_OWNER","AFTER_CASE_WIFI_STATUS","AFTER_CASE_WIFI_STATUS_OWNER_AFTER","AFTER_CASE_DEFAULT_NET_OWNER","AFTER_CASE_DEFAULT_NET","AFTER_CASE_DEFAULT_NET_OWNER_AFTER","AFTER_CASE_SERVICES_OWNER","AFTER_CASE_SERVICES","AFTER_CASE_SERVICES_OWNER_AFTER","AFTER_CASE_ACCESSIBILITY_OWNER","AFTER_CASE_ACCESSIBILITY","AFTER_CASE_ACCESSIBILITY_OWNER_AFTER","CLEANUP_HOST_PATH_OWNER","CLEANUP_HOST_PATH","CLEANUP_HOST_PATH_OWNER_AFTER","CLEANUP_HOST_DIGEST_OWNER","CLEANUP_HOST_DIGEST","CLEANUP_HOST_DIGEST_OWNER_AFTER","CLEANUP_HOST_UID_OWNER","CLEANUP_HOST_UID","CLEANUP_HOST_UID_OWNER_AFTER","CLEANUP_TEST_PATH_OWNER","CLEANUP_TEST_PATH","CLEANUP_TEST_PATH_OWNER_AFTER","CLEANUP_TEST_DIGEST_OWNER","CLEANUP_TEST_DIGEST","CLEANUP_TEST_DIGEST_OWNER_AFTER","CLEANUP_TEST_UID_OWNER","CLEANUP_TEST_UID","CLEANUP_TEST_UID_OWNER_AFTER","CLEANUP_MODEL_PARENT_OWNER","CLEANUP_MODEL_PARENT","CLEANUP_MODEL_PARENT_OWNER_AFTER","CLEANUP_MODEL_STAMP_OWNER","CLEANUP_MODEL_STAMP","CLEANUP_MODEL_STAMP_OWNER_AFTER","CLEANUP_MODEL_DIGEST_OWNER","CLEANUP_MODEL_DIGEST","CLEANUP_MODEL_DIGEST_OWNER_AFTER","CLEANUP_FORCE_STOP_OWNER","CLEANUP_FORCE_STOP","CLEANUP_FORCE_STOP_OWNER_AFTER","CLEANUP_HOST_STOPPED_PATH_OWNER","CLEANUP_HOST_STOPPED_PATH","CLEANUP_HOST_STOPPED_PATH_OWNER_AFTER","CLEANUP_HOST_STOPPED_DIGEST_OWNER","CLEANUP_HOST_STOPPED_DIGEST","CLEANUP_HOST_STOPPED_DIGEST_OWNER_AFTER","CLEANUP_HOST_STOPPED_UID_OWNER","CLEANUP_HOST_STOPPED_UID","CLEANUP_HOST_STOPPED_UID_OWNER_AFTER","CLEANUP_EXACT_MODEL_OWNER","CLEANUP_EXACT_MODEL","CLEANUP_EXACT_MODEL_OWNER_AFTER","CLEANUP_TEST_FINAL_PATH_OWNER","CLEANUP_TEST_FINAL_PATH","CLEANUP_TEST_FINAL_PATH_OWNER_AFTER","CLEANUP_TEST_FINAL_DIGEST_OWNER","CLEANUP_TEST_FINAL_DIGEST","CLEANUP_TEST_FINAL_DIGEST_OWNER_AFTER","CLEANUP_TEST_FINAL_UID_OWNER","CLEANUP_TEST_FINAL_UID","CLEANUP_TEST_FINAL_UID_OWNER_AFTER","CLEANUP_TEST_UNINSTALL_OWNER","CLEANUP_TEST_UNINSTALL","CLEANUP_TEST_UNINSTALL_OWNER_AFTER","CLEANUP_HOST_FINAL_PATH_OWNER","CLEANUP_HOST_FINAL_PATH","CLEANUP_HOST_FINAL_PATH_OWNER_AFTER","CLEANUP_HOST_FINAL_DIGEST_OWNER","CLEANUP_HOST_FINAL_DIGEST","CLEANUP_HOST_FINAL_DIGEST_OWNER_AFTER","CLEANUP_HOST_FINAL_UID_OWNER","CLEANUP_HOST_FINAL_UID","CLEANUP_HOST_FINAL_UID_OWNER_AFTER","CLEANUP_HOST_UNINSTALL_OWNER","CLEANUP_HOST_UNINSTALL","CLEANUP_HOST_UNINSTALL_OWNER_AFTER","CLEANUP_PACKAGE_ABSENCE_OWNER","CLEANUP_PACKAGE_ABSENCE","CLEANUP_PACKAGE_ABSENCE_OWNER_AFTER","CLEANUP_AIRPLANE_OWNER","CLEANUP_AIRPLANE","CLEANUP_AIRPLANE_OWNER_AFTER","CLEANUP_MOBILE_OWNER","CLEANUP_MOBILE","CLEANUP_MOBILE_OWNER_AFTER","CLEANUP_WIFI_SETTING_OWNER","CLEANUP_WIFI_SETTING","CLEANUP_WIFI_SETTING_OWNER_AFTER","CLEANUP_WIFI_STATUS_OWNER","CLEANUP_WIFI_STATUS","CLEANUP_WIFI_STATUS_OWNER_AFTER","CLEANUP_DEFAULT_NET_OWNER","CLEANUP_DEFAULT_NET","CLEANUP_DEFAULT_NET_OWNER_AFTER","CLEANUP_SERVICES_OWNER","CLEANUP_SERVICES","CLEANUP_SERVICES_OWNER_AFTER","CLEANUP_ACCESSIBILITY_OWNER","CLEANUP_ACCESSIBILITY","CLEANUP_ACCESSIBILITY_OWNER_AFTER"]
+          FINAL = ["FINAL_OWNER","FINAL_AIRPLANE_OWNER","FINAL_AIRPLANE","FINAL_AIRPLANE_OWNER_AFTER","FINAL_MOBILE_OWNER","FINAL_MOBILE","FINAL_MOBILE_OWNER_AFTER","FINAL_WIFI_SETTING_OWNER","FINAL_WIFI_SETTING","FINAL_WIFI_SETTING_OWNER_AFTER","FINAL_WIFI_STATUS_OWNER","FINAL_WIFI_STATUS","FINAL_WIFI_STATUS_OWNER_AFTER","FINAL_DEFAULT_NET_OWNER","FINAL_DEFAULT_NET","FINAL_DEFAULT_NET_OWNER_AFTER","FINAL_SERVICES_OWNER","FINAL_SERVICES","FINAL_SERVICES_OWNER_AFTER","FINAL_ACCESSIBILITY_OWNER","FINAL_ACCESSIBILITY","FINAL_ACCESSIBILITY_OWNER_AFTER","FINAL_OWNER_AFTER"]
+          fixture = ["actual_one_loaded_chat_model_and_memory_snapshot","actual_en_app_ordinal1_cache_unchanged","actual_ar_app_ordinal2_cache_unchanged","actual_en_control_ordinal2_cache_unchanged","actual_ar_control_ordinal1_cache_unchanged","actual_no_match_abstain_cache_unchanged","actual_private_generation_cancel_increment_overlap_drained_cache_unchanged","actual_chat_after_proposals_same_generation","actual_owner_retired_native_model_unloaded"]
+          main_markers = ["PWP_APK_VERIFY_HOST_PASS", "PWP_APK_VERIFY_TEST_PASS",
+                          "PWP_EXACT_HOST_MODEL_PASS", "PWP_EXACT_GUEST_MODEL_PASS", "PWP_CASE_BEGIN"]
+          main_markers += ["PWP_FIXTURE " + x for x in fixture]
+          main_markers += ["PWP_EXACT_WEIGHTED_METHOD_PASS", "PWP_EXACT_CLEANUP_PASS", "PWP_MAIN_RECEIPT_PASS"]
+          final_markers = ["PWP_FINAL_OWNER_OFFLINE_OWNER_PASS", "PWP_FINAL_RECEIPT_PASS"]
+          hold_markers = {"PWP_OPERATION_HOLD", "PWP_CLEANUP_HOLD", "PWP_MAIN_RECEIPT_HOLD", "PWP_FINAL_RECEIPT_HOLD"}
+          row = re.compile(r"PWP_COMMAND ordinal=([1-9][0-9]{0,2}) stage=([A-Z_0-9]+) exit=([0-9]{1,5}) stderr_bytes=(-1|[0-9]{1,6}) category=(CLEAN|UNKNOWN_STDERR|COMMAND_FAILED|COMMAND_FAILED_WITH_STDERR|INVALID_CAPTURE)")
+          def bounded(path):
+              p = Path(path)
+              fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+              try:
+                  info = os.fstat(fd)
+                  at = p.lstat()
+                  identity = lambda a: (a.st_dev, a.st_ino, a.st_uid, a.st_nlink, a.st_size)
+                  if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT or info.st_uid != os.getuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode)!=0o600 or identity(info)!=identity(at):
+                      raise ValueError("receipt_bounds")
+                  with os.fdopen(os.dup(fd), "rb") as stream:
+                      data = stream.read(LIMIT + 1)
+                  if len(data) != info.st_size or identity(os.fstat(fd))!=identity(p.lstat()):
+                      raise ValueError("receipt_bounds")
+                  return data
+              finally:
+                  os.close(fd)
+          def assess(out_path, err_path, status, stages, markers):
+              out, err = bounded(out_path), bounded(err_path)
+              decoded = out.decode("utf-8", errors="strict")
+              if any(ord(ch) < 32 and ch != "\n" for ch in decoded) or "\x7f" in decoded: raise ValueError("receipt_control")
+              lines = decoded.split("\n")[:-1]
+              records, native_markers, counts = [], [], []
+              valid = out.endswith(b"\n") and status == 0 and not err
+              for line in lines:
+                  match = row.fullmatch(line)
+                  if match is not None:
+                      ordinal, stage, code, count, category = match.groups()
+                      ordinal, code, count = int(ordinal), int(code), int(count)
+                      allowed_hop = stages is MAIN and re.fullmatch(r"MODEL_TRANSFER[1-6]", stage) is not None
+                      if (stage in stages or allowed_hop) and 1 <= ordinal <= 322 and 0 <= code <= 255 and -1 <= count <= LIMIT:
+                          print(line)
+                      else:
+                          valid = False
+                      records.append((ordinal, stage, code, count, category))
+                      counts.append(count)
+                  elif line in markers or line in hold_markers:
+                      print(line)
+                      native_markers.append(line)
+                  elif re.fullmatch(r"PWP_FIXTURE_FAILURE_LOCATION IsolatedProposalWeightedFixtureTest\.kt:[1-9][0-9]{0,5}", line):
+                      print(line)
+                      valid = False
+                  else:
+                      valid = False
+              if stages is MAIN:
+                  hops = [stage for _, stage, _, _, _ in records if re.fullmatch(r"MODEL_TRANSFER[1-6]", stage)]
+                  valid = valid and 1 <= len(hops) <= 6 and hops == ["MODEL_TRANSFER"+str(i) for i in range(1,len(hops)+1)]
+                  stages = list(stages)
+                  offset = stages.index("MODEL_TRANSFER1")
+                  stages[offset:offset+1] = hops
+              exact_rows = [f"PWP_COMMAND ordinal={i} stage={stage} exit=0 stderr_bytes=0 category=CLEAN"
+                            for i, stage in enumerate(stages, 1)]
+              valid = (valid and native_markers == markers and lines == markers[:-1] + exact_rows + [markers[-1]] and
+                       len(records) == len(stages) and all(
+                           item == (i, stage, 0, 0, "CLEAN")
+                           for i, (item, stage) in enumerate(zip(records, stages), 1)))
+              return valid, len(err), sum(max(0, c) for c in counts), len(stages)
+          def safe_assess(mode, out, err, status, stages, markers):
+              try:
+                  return assess(out, err, int(status), stages, markers)
+              except (OSError, ValueError, UnicodeError):
+                  print("PWP_" + mode + "_OUTER_RECEIPT_INVALID")
+                  return False, -1, 0, 0
+          # Assess both receipts independently, even a malformed main stream
+          # cannot suppress reporting of the separate final safety proof.
+          main_ok, main_err, main_count, main_commands = safe_assess("MAIN", sys.argv[1], sys.argv[2], sys.argv[3], MAIN, main_markers)
+          final_ok, final_err, final_count, final_commands = safe_assess("FINAL", sys.argv[4], sys.argv[5], sys.argv[6], FINAL, final_markers)
+          if not (main_ok and final_ok and main_count + final_count <= LIMIT):
+              print(f"PWP_OUTER_RECEIPT_HOLD main_exit={int(sys.argv[3])} final_exit={int(sys.argv[6])} main_residual_stderr_bytes={main_err} final_residual_stderr_bytes={final_err}")
+              raise SystemExit(1)
+          print(f"PWP_OUTER_WEIGHTED_RECEIPT_PASS cases=1 markers=9 main_commands={main_commands} final_commands={final_commands} cleanup=1")
+          PY
+          receipt_status=$?
+          set -e
+          # On any uncertainty retain private files on this disposable runner;
+          # no artifacts are published. Remove only exact job-created identities on PASS.
+          test "$receipt_status" = 0
+          for i in "${!wrappers[@]}"; do
+            path="${wrappers[$i]}"
+            test -f "$path" && test ! -L "$path"
+            test "$(stat -c '%d:%i:%u:%h:%a' "$path")" = "${wrapper_stamps[$i]}"
+          done
+          for path in "${wrappers[@]}"; do rm -- "$path"; test ! -e "$path" && test ! -L "$path"; done
