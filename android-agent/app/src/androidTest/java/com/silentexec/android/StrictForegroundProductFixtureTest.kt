@@ -344,7 +344,10 @@ class StrictForegroundProductFixtureTest {
         HOST_VIEWMODEL,
         HOST_READY_AND_ROOT,
         AGENT_NAVIGATION,
-        DRAFT_EDIT,
+        DRAFT_OWNER_EMPTY,
+        DRAFT_MATCH,
+        DRAFT_REPLACEMENT,
+        DRAFT_IDLE,
         DRAFT_IME,
         DRAFT_VERIFY,
         SYSTEM_HOME_IDENTITY,
@@ -456,9 +459,27 @@ class StrictForegroundProductFixtureTest {
             assertTrue("Actual Agent destination", await(8_000L) {
                 main { vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.isAgentMode }
             })
-            trackPreConsent(PreConsentStage.DRAFT_EDIT)
-            val editableDraft = compose.onNode(hasSetTextAction())
-            editableDraft.assertIsDisplayed().performTextReplacement("Fixture retained draft")
+            trackPreConsent(PreConsentStage.DRAFT_OWNER_EMPTY)
+            val draftSession = main {
+                assertTrue("Exact fresh Agent composer owner and empty draft",
+                    MainActivity.activeInstance === activity && activity.hasWindowFocus() &&
+                        activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+                        vm.hasRuntimeAdmission() && vm.uiState.activeTab == AgentTab.AGENT &&
+                        vm.chatState.isAgentMode && vm.chatState.composerText.isEmpty())
+                vm.chatState.activeSessionId
+            }
+            trackPreConsent(PreConsentStage.DRAFT_MATCH)
+            // The closed conversation drawer retains its own SetText node.
+            // Reuse the exact Agent placeholder/descendant matcher from the
+            // existing LocalLauncherPickerUiFixtureTest, never the drawer.
+            val exactPlaceholder = hasText("What should I do?", substring = false, ignoreCase = false)
+            val draftEditor = hasSetTextAction() and (exactPlaceholder or hasAnyDescendant(exactPlaceholder))
+            compose.onAllNodes(draftEditor).assertCountEquals(1)
+            val editableDraft = compose.onNode(draftEditor)
+            editableDraft.assertIsDisplayed().assertIsEnabled()
+            trackPreConsent(PreConsentStage.DRAFT_REPLACEMENT)
+            editableDraft.performTextReplacement("Fixture retained draft")
+            trackPreConsent(PreConsentStage.DRAFT_IDLE)
             compose.waitForIdle()
             trackPreConsent(PreConsentStage.DRAFT_IME)
             if (main { activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
@@ -468,6 +489,12 @@ class StrictForegroundProductFixtureTest {
                 } })
             }
             trackPreConsent(PreConsentStage.DRAFT_VERIFY)
+            assertTrue("Exact Agent composer owner after edit and IME handling", main {
+                MainActivity.activeInstance === activity && activity.hasWindowFocus() &&
+                    activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+                    vm.hasRuntimeAdmission() && vm.uiState.activeTab == AgentTab.AGENT &&
+                    vm.chatState.isAgentMode && vm.chatState.activeSessionId == draftSession
+            })
             assertEquals("Fixture retained draft", main { vm.chatState.composerText })
             trackPreConsent(PreConsentStage.SYSTEM_HOME_IDENTITY)
             val homePackage = systemHomePackage()
