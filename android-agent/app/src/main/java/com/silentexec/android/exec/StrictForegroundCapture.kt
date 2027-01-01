@@ -155,22 +155,34 @@ internal class StrictForegroundCapture(
         }
         if (!allowed()) return fail(StrictCaptureReason.OWNER_OR_PERMIT)
         // At most 60 metadata-only probes, absolute shared permit deadline.
+        // An epoch-inconsistent candidate is not an admitted window: discard
+        // its metadata and wait within the same bounded pre-admission loop.
+        // Once an epoch-stable exact target is admitted, never retry or rebind.
         var window: StrictGenericWindowIdentity? = null
         var probes = 0
         var revision = 0L
+        var inconsistentProbe = false
         while (window == null && probes < 60) {
             if (!allowed()) return fail(StrictCaptureReason.OWNER_OR_PERMIT)
             probes++
             val beforeProbe = epoch()
-            window = probe()
-            if (window != null) {
-                if (epoch() != beforeProbe) return fail(StrictCaptureReason.WINDOW_EPOCH)
-                revision = beforeProbe
+            val candidate = probe()
+            if (candidate != null) {
+                if (epoch() == beforeProbe) {
+                    window = candidate
+                    revision = beforeProbe
+                } else {
+                    inconsistentProbe = true
+                }
             }
             if (!allowed()) return fail(StrictCaptureReason.OWNER_OR_PERMIT)
             if (window == null) pause()
         }
-        val target = window ?: return fail(StrictCaptureReason.NO_TARGET)
+        val target = window ?: return fail(when {
+            !allowed() -> StrictCaptureReason.OWNER_OR_PERMIT
+            inconsistentProbe -> StrictCaptureReason.WINDOW_EPOCH
+            else -> StrictCaptureReason.NO_TARGET
+        })
         var guardFailure: StrictCaptureReason? = null
         val guard: () -> Unit = {
             // Same short-circuit predicate, no extra owner/storage/epoch read.

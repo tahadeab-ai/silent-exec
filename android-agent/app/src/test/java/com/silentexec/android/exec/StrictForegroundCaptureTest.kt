@@ -271,13 +271,123 @@ class StrictForegroundCaptureTest {
         assertNull(permit.returned())
     }
 
-    @Test fun transitionDuringSuccessfulProbeNeverReadsContent() {
-        val permit = StrictForegroundCapturePermit { 0L }
+    @Test fun initialEpochRaceDiscardedThenStableAdmitsExactlyTwoFrames() {
+        val session = StrictCaptureSession(origin)
+        val permit = StrictForegroundCapturePermit(session) { 0L }
         assertTrue(permit.leave())
         var epoch = 0L
-        val reader = StrictForegroundCapture(permit, { true }, { epoch++; identity }, { epoch },
-            { _, _ -> error("frame") }, {})
+        var probes = 0
+        var pauses = 0
+        var frames = 0
+        val reader = StrictForegroundCapture(permit, { true }, {
+            assertEquals(0, frames)
+            if (++probes == 1) {
+                epoch++
+                identity.copy(windowId = identity.windowId + 1)
+            } else identity
+        }, { epoch }, { target, guard ->
+            assertEquals(2, probes)
+            assertEquals(1, pauses)
+            assertEquals(identity, target)
+            guard()
+            frames++
+            ready()
+        }, {
+            assertEquals(1, probes)
+            assertEquals(0, frames)
+            pauses++
+        })
+        assertTrue(reader.capture())
+        assertEquals(2, probes)
+        assertEquals(1, pauses)
+        assertEquals(2, frames)
+        assertEquals(StrictCaptureWorkerDiagnostic(StrictCapturePhase.RECORD,
+            StrictCaptureReason.RECORDED), session.diagnosticSnapshot().worker)
+        assertEquals(1, permit.returned())
+    }
+
+    @Test fun transitionDuringSuccessfulProbeNeverReadsContent() {
+        val session = StrictCaptureSession(origin)
+        val permit = StrictForegroundCapturePermit(session) { 0L }
+        assertTrue(permit.leave())
+        var epoch = 0L
+        var probes = 0
+        var pauses = 0
+        val reader = StrictForegroundCapture(permit, { true }, {
+            probes++
+            epoch++
+            identity
+        }, { epoch }, { _, _ -> error("frame") }, { pauses++ })
         assertFalse(reader.capture())
+        assertEquals(60, probes)
+        assertEquals(60, pauses)
+        assertEquals(StrictCaptureWorkerDiagnostic(StrictCapturePhase.PROBE,
+            StrictCaptureReason.WINDOW_EPOCH), session.diagnosticSnapshot().worker)
+        assertNull(permit.returned())
+    }
+
+    @Test fun admittedEpochChangeBeforeFirstFrameIsTerminalWithoutReprobe() {
+        val session = StrictCaptureSession(origin)
+        val permit = StrictForegroundCapturePermit(session) { 0L }
+        assertTrue(permit.leave())
+        var epochReads = 0
+        var probes = 0
+        val reader = StrictForegroundCapture(permit, { true }, { probes++; identity },
+            { if (++epochReads <= 2) 0L else 1L },
+            { _, _ -> error("frame") }, { error("pause after admission") })
+        assertFalse(reader.capture())
+        assertEquals(1, probes)
+        assertEquals(3, epochReads)
+        assertEquals(StrictCaptureWorkerDiagnostic(StrictCapturePhase.FIRST_FRAME,
+            StrictCaptureReason.WINDOW_EPOCH), session.diagnosticSnapshot().worker)
+        assertNull(permit.returned())
+    }
+
+    @Test fun discardedInitialProbeHonorsStopOwnerAndExpiryBeforeRetry() {
+        for (denial in listOf("stop", "owner", "expiry")) {
+            val session = StrictCaptureSession(origin)
+            var now = 0L
+            var current = true
+            val permit = StrictForegroundCapturePermit(session) { now }
+            assertTrue(permit.leave())
+            var epoch = 0L
+            var probes = 0
+            val reader = StrictForegroundCapture(permit, { current }, {
+                probes++
+                epoch++
+                when (denial) {
+                    "stop" -> permit.stop()
+                    "owner" -> current = false
+                    else -> now += StrictForegroundCapturePermit.CAPTURE_MS
+                }
+                identity
+            }, { epoch }, { _, _ -> error("frame") }, { error("pause after denial") })
+            assertFalse(reader.capture())
+            assertEquals(1, probes)
+            assertEquals(StrictCaptureWorkerDiagnostic(StrictCapturePhase.PROBE,
+                StrictCaptureReason.OWNER_OR_PERMIT), session.diagnosticSnapshot().worker)
+            assertNull(permit.returned())
+        }
+    }
+
+    @Test fun expiryDuringDiscardedProbeWaitCannotAdmitNextTarget() {
+        val session = StrictCaptureSession(origin)
+        var now = 0L
+        val permit = StrictForegroundCapturePermit(session) { now }
+        assertTrue(permit.leave())
+        var epoch = 0L
+        var probes = 0
+        var pauses = 0
+        val reader = StrictForegroundCapture(permit, { true }, { probes++; epoch++; identity },
+            { epoch }, { _, _ -> error("frame") }, {
+                pauses++
+                now += StrictForegroundCapturePermit.CAPTURE_MS
+            })
+        assertFalse(reader.capture())
+        assertEquals(1, probes)
+        assertEquals(1, pauses)
+        assertEquals(StrictCaptureWorkerDiagnostic(StrictCapturePhase.PROBE,
+            StrictCaptureReason.OWNER_OR_PERMIT), session.diagnosticSnapshot().worker)
         assertNull(permit.returned())
     }
 

@@ -14,7 +14,7 @@ if [[ ! -x "$apkanalyzer" ]]; then
 fi
 [[ -x "$apkanalyzer" && -x "$build_tools/apksigner" ]]
 serial=emulator-5554
-adb() { "$adb_bin" -s "$serial" "$@"; }
+adb() { assert_owned_emulator || return 1; "$adb_bin" -s "$serial" "$@"; }
 read_setting() { adb shell settings get "$1" "$2" | tr -d '\r'; }
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
 [[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == 31 ]]
@@ -148,6 +148,7 @@ PY
 # with the framework package anchor; never write that inventory to logs.
 exact_packages_absent() {
     local packages line anchors=0
+    assert_owned_emulator || return 1
     packages="$(timeout 15 "$adb_bin" -s "$serial" shell pm list packages -u --user 0 2>/dev/null)" || return 1
     [[ "${#packages}" -gt 0 && "${#packages}" -le 262144 ]] || return 1
     while IFS= read -r line; do
@@ -215,17 +216,21 @@ verify_installed() {
 # -R disallows replacement; each successful fresh install of the exact
 # preverified APK is owned immediately, before installed-byte verification.
 # verify_installed still gates every later action.
+assert_owned_emulator
 timeout 120 "$adb_bin" -s "$serial" install -R --no-streaming "$SMOKE_APK"
 installed_app=true
 owned_app=true
 verify_installed "$pkg" "$SMOKE_APK"
+assert_owned_emulator
 timeout 120 "$adb_bin" -s "$serial" install -R -t --no-streaming "$SMOKE_TEST_APK"
 installed_test=true
 owned_test=true
 verify_installed "$test_pkg" "$SMOKE_TEST_APK"
+assert_owned_emulator
 timeout 120 "$adb_bin" -s "$serial" install -R --no-streaming "$fixture/alpha.apk"
 owned_alpha=true
 verify_installed "$alpha" "$fixture/alpha.apk"
+assert_owned_emulator
 timeout 120 "$adb_bin" -s "$serial" install -R --no-streaming "$fixture/beta.apk"
 owned_beta=true
 verify_installed "$beta" "$fixture/beta.apk"
@@ -237,6 +242,7 @@ offline
 adb logcat -b events -c
 started=true
 report="$RUNNER_TEMP/scoped-reader-instrumentation.txt"
+assert_owned_emulator
 timeout 150 "$adb_bin" -s "$serial" shell am instrument -w -r \
   -e scopedReaderFixture true -e foregroundProductFixture true -e scopedReaderSigner "$SCOPED_READER_SIGNER_SHA256" \
   -e class 'com.silentexec.android.StrictForegroundProductFixtureTest#actualConsentCaptureReturnStopAndCompetingAdmission' \
@@ -250,6 +256,7 @@ done
 [[ "$(grep -c '^INSTRUMENTATION_STATUS: scoped_reader_fixture=' "$report")" == 10 ]]
 [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" == 1 ]]
 events="$RUNNER_TEMP/scoped-reader-activity-events.txt"
+assert_owned_emulator
 timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S' > "$events"
 # Android 12 r1 EventLogTags.logtags tag 30005:
 # (User int, Token int, Task ID int, Component Name string, Action string,
