@@ -2,13 +2,18 @@ package com.silentexec.android.nlp
 
 import java.io.OutputStreamWriter
 import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.util.concurrent.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -17,6 +22,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+
+/** A single explicitly requested catalog page, never a chat receipt. */
+internal data class ProviderModelCatalog(val modelIds: List<String>, val hasMore: Boolean)
 
 /**
  * OpenAI-compatible Client for SilentExec Android.
@@ -258,8 +266,17 @@ class CloudApiClient(
         }
     }.safeProviderResult()
 
+    /**
+     * Legacy list callers cannot mistake an explicitly partial page for the
+     * whole catalog. The Models UI uses the typed one-page result below.
+     */
+    fun fetchModels(): Result<List<String>> = fetchModelCatalog().mapCatching { catalog ->
+        if (catalog.hasMore) throw ProviderFailure(ProviderFailureKind.INCOMPLETE_DISCOVERY)
+        catalog.modelIds
+    }
+
     /** Model discovery is informational. A listed model still needs an actual chat test. */
-    fun fetchModels(): Result<List<String>> = runCatching {
+    internal fun fetchModelCatalog(): Result<ProviderModelCatalog> = runCatching {
         val endpoint = buildModelsUrl(baseUrl)
         val conn = openProviderConnection(endpoint)
         try {
@@ -270,14 +287,7 @@ class CloudApiClient(
             if (apiKey.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
             val code = conn.responseCode
             if (code !in 200..299) throw providerHttpFailure(code)
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readBoundedText(MAX_JSON_CHARS) }
-            val root = parseProviderJson(body)
-            val data = root["data"] as? JsonArray ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
-            if (data.size > MAX_DISCOVERED_MODELS) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
-            data.mapNotNull { item ->
-                ((item as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-                    ?.takeIf { it.isNotBlank() && it.length <= 512 && it.none { char -> char.isISOControl() } }
-            }.distinct().sorted()
+            readModelCatalog(conn.inputStream)
         } finally {
             runCatching { conn.disconnect() }
         }
@@ -377,6 +387,99 @@ class CloudApiClient(
         private const val MAX_SSE_LINE_CHARS = 512 * 1024
         private const val MAX_SSE_SPECULATIVE_CHARS = 4 * MAX_RESPONSE_CHARS
         private const val MAX_DISCOVERED_MODELS = 20_000
+
+        /** Discovery uses strict UTF-8: replacement characters must not
+         * silently change a model ID before the explicit test. */
+        internal fun readModelCatalog(stream: InputStream): ProviderModelCatalog {
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            val body = try {
+                InputStreamReader(stream, decoder).buffered().use { it.readBoundedText(MAX_JSON_CHARS) }
+            } catch (_: CharacterCodingException) {
+                throw ProviderFailure(ProviderFailureKind.INVALID_DISCOVERY)
+            } catch (failure: ProviderFailure) {
+                if (failure.kind == ProviderFailureKind.INVALID_RESPONSE) {
+                    throw ProviderFailure(ProviderFailureKind.INVALID_DISCOVERY)
+                }
+                throw failure
+            }
+            return parseModelCatalog(body)
+        }
+
+        private fun safeCatalogId(id: String): Boolean {
+            if (id.isBlank() || id.length > 512 || id != id.trim()) return false
+            var offset = 0
+            while (offset < id.length) {
+                val point = Character.codePointAt(id, offset)
+                if (point in 0xD800..0xDFFF || Character.isISOControl(point) ||
+                    Character.getType(point) == Character.FORMAT.toInt()) return false
+                offset += Character.charCount(point)
+            }
+            return true
+        }
+
+        /**
+         * Validate a bounded single catalog response. A malformed row is not
+         * silently discarded. Unknown provider metadata remains compatible.
+         * OpenAI has_more and OpenRouter total_count / links.next are informational only:
+         * no cursor/URL is retained, followed or sent to another origin.
+         */
+        internal fun parseModelCatalog(text: String): ProviderModelCatalog {
+            fun invalid(): Nothing = throw ProviderFailure(ProviderFailureKind.INVALID_DISCOVERY)
+            if (text.length > MAX_JSON_CHARS) invalid()
+            val root = try {
+                parseProviderJson(text)
+            } catch (_: ProviderFailure) {
+                invalid()
+            }
+            if (!hasUniqueJsonKeys(text) || root.containsKey("error")) invalid()
+            val data = root["data"] as? JsonArray ?: invalid()
+            if (data.size > MAX_DISCOVERED_MODELS) invalid()
+            val ids = linkedSetOf<String>()
+            for (item in data) {
+                val id = ((item as? JsonObject)?.get("id") as? JsonPrimitive)
+                    ?.takeIf { it.isString }?.contentOrNull ?: invalid()
+                if (!safeCatalogId(id) || !ids.add(id)) invalid()
+            }
+            val countMore = when (val count = root["total_count"]) {
+                null -> false
+                is JsonPrimitive -> {
+                    if (count.isString || !Regex("0|[1-9][0-9]*").matches(count.content)) invalid()
+                    val total = count.content.toLongOrNull() ?: invalid()
+                    if (total < data.size.toLong()) invalid()
+                    total > data.size.toLong()
+                }
+                else -> invalid()
+            }
+            val cursorMore = when (val more = root["has_more"]) {
+                null -> false
+                is JsonPrimitive -> {
+                    if (more.isString) invalid()
+                    when (more.content) {
+                        "true" -> true
+                        "false" -> false
+                        else -> invalid()
+                    }
+                }
+                else -> invalid()
+            }
+            val linkMore = when (val links = root["links"]) {
+                null, JsonNull -> false
+                is JsonObject -> when (val next = links["next"]) {
+                    null, JsonNull -> false
+                    is JsonPrimitive -> {
+                        val value = next.takeIf { it.isString }?.contentOrNull ?: invalid()
+                        if (value.isBlank() || value.length > 4096 || value != value.trim() ||
+                            value.any { it.isISOControl() }) invalid()
+                        true
+                    }
+                    else -> invalid()
+                }
+                else -> invalid()
+            }
+            return ProviderModelCatalog(ids.sorted(), countMore || cursorMore || linkMore)
+        }
 
         private fun parseProviderJson(text: String): JsonObject =
             runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
