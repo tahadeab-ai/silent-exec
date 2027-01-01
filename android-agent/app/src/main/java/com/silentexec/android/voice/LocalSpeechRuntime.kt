@@ -7,6 +7,10 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import java.util.Locale
 
+/** Add an engine here only when its actual local runtime is integrated and qualified.
+ * Android owns its installed speech model; this app cannot select individual weights. */
+internal enum class LocalAsrEngine { SYSTEM_ON_DEVICE }
+
 internal enum class LocalRecognitionAvailability { UNSUPPORTED_ANDROID, PROVIDER_UNAVAILABLE, AVAILABLE }
 
 /** Local speech is capability-gated, never substituted with a network recognizer. */

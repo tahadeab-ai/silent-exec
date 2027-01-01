@@ -14,15 +14,19 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -61,9 +65,13 @@ import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.silentexec.android.ui.components.VoiceModeOverlay
+import com.silentexec.android.ui.components.VoicePrimaryActionButton
 import com.silentexec.android.ui.theme.SilentExecTheme
 import com.silentexec.android.voice.LocalRecognitionAvailability
+import com.silentexec.android.voice.VoiceActionKind
+import com.silentexec.android.voice.VoiceCaptureFence
 import com.silentexec.android.voice.VoiceController
+import com.silentexec.android.voice.VoiceUiState
 import com.silentexec.android.voice.VoicePhase
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -94,23 +102,28 @@ class VoiceOverlayUiTest {
                     val controller = VoiceController(activity) { error("Unexpected voice transcript") }
                     fixtureController = controller
                     controller.state.recognitionAvailability = LocalRecognitionAvailability.AVAILABLE
+                    controller.state.isOverlayOpen = true
                     controller.state.phase = VoicePhase.LISTENING
                     controller.state.liveTranscript = transcript
                     activity.setContent {
                         if (!closed.value) {
                             SilentExecTheme(ThemeMode.DARK, arabic.value) {
                                 Box(Modifier.fillMaxWidth().height(400.dp)) {
-                                    VoiceModeOverlay(controller, arabic.value) { closed.value = true }
+                                    VoiceModeOverlay(controller, arabic.value) {
+                                        controller.state.isOverlayOpen = false
+                                        closed.value = true
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 val minPx = 48 * activity.resources.displayMetrics.density
-                fun action(label: String): AccessibilityNodeInfo {
-                    // The redesigned fixed Stop button exposes visible text; the
-                    // central and close icons expose content descriptions.
-                    val named = awaitText(inst, context.packageName, label, waitForIdle = false, exactLabel = true)
+                fun action(label: String, footer: Boolean = false): AccessibilityNodeInfo {
+                    // Central and footer controls now share the same action label.
+                    // Disambiguate the icon description from the fixed footer text.
+                    val named = awaitText(inst, context.packageName, label, waitForIdle = false,
+                        exactLabel = true, exactLabelDescription = !footer)
                     val target = generateSequence(named) { it.parent }.firstOrNull {
                         it.packageName?.toString() == context.packageName && it.isVisibleToUser && it.isClickable && it.isEnabled
                     } ?: error("No enabled visible voice action: $label")
@@ -121,14 +134,14 @@ class VoiceOverlayUiTest {
                 }
                 Log.i("VoiceOverlayFixture", "find EN actions")
                 action("Finish recording")
-                action("Stop")
+                action("Finish recording", footer = true)
                 action("Close")
                 awaitText(inst, context.packageName, "Synthetic voice transcript.", waitForIdle = false)
                 Log.i("VoiceOverlayFixture", "find AR actions")
                 inst.runOnMainSync { arabic.value = true }
                 val central = action("أنهِ التسجيل")
                 val closeBounds = Rect().also(action("إغلاق")::getBoundsInScreen)
-                val stopBounds = Rect().also(action("إيقاف")::getBoundsInScreen)
+                val stopBounds = Rect().also(action("أنهِ التسجيل", footer = true)::getBoundsInScreen)
                 // Inspect the same clickable semantics node before/after scroll.
                 // A raw content-description icon may have smaller bounds than its
                 // parent button, so comparing those two different nodes is invalid.
@@ -145,9 +158,9 @@ class VoiceOverlayUiTest {
                     }
                     return result
                 }
-                fun findActionNow(label: String): AccessibilityNodeInfo? =
+                fun findActionNow(label: String, footer: Boolean = false): AccessibilityNodeInfo? =
                     visibleNodes().asSequence().filter {
-                        it.text?.toString() == label || it.contentDescription?.toString() == label
+                        if (footer) it.text?.toString() == label else it.contentDescription?.toString() == label
                     }.mapNotNull { named ->
                         generateSequence(named) { it.parent }.firstOrNull {
                             it.packageName?.toString() == context.packageName && it.isVisibleToUser && it.isClickable && it.isEnabled
@@ -201,7 +214,7 @@ class VoiceOverlayUiTest {
                 fun movedForward(): Boolean {
                     // Exclude transient off-window or uncomposed accessibility trees.
                     val pinnedClose = findActionNow("إغلاق")?.let { Rect().also(it::getBoundsInScreen) }
-                    val pinnedStop = findActionNow("إيقاف")?.let { Rect().also(it::getBoundsInScreen) }
+                    val pinnedStop = findActionNow("أنهِ التسجيل", footer = true)?.let { Rect().also(it::getBoundsInScreen) }
                     if (pinnedClose != closeBounds || pinnedStop != stopBounds) return false
                     val current = findActionNow("أنهِ التسجيل")
                     val bounds = current?.let { Rect().also(it::getBoundsInScreen) }
@@ -230,28 +243,24 @@ class VoiceOverlayUiTest {
                 assertTrue("Overflowing voice body did not move after scroll action/gesture (semanticAccepted=$semanticAccepted)",
                     moved)
                 assertEquals(closeBounds, Rect().also(action("إغلاق")::getBoundsInScreen))
-                assertEquals(stopBounds, Rect().also(action("إيقاف")::getBoundsInScreen))
+                assertEquals(stopBounds, Rect().also(action("أنهِ التسجيل", footer = true)::getBoundsInScreen))
                 inst.runOnMainSync {
                     assertEquals(transcript, checkNotNull(fixtureController).state.liveTranscript)
                     assertEquals(VoicePhase.LISTENING, checkNotNull(fixtureController).state.phase)
                 }
-                Log.i("VoiceOverlayFixture", "tap Stop")
-                tap(inst, action("إيقاف"), sync = false)
-                // After stopping, the fixed Speak control must be enabled even
-                // if the central Start speaking icon is above the scroll viewport.
-                action("تحدث")
-                // Return to the beginning and retain the original central icon
-                // assertion as well as the always-reachable fixed footer.
+                // This layout fixture does not own a platform capture token;
+                // it must not claim Finish/terminal-recognition behavior.
+                // Scroll back and retain both the central and fixed footer controls.
                 repeat(6) {
-                    if (findActionNow("ابدأ التحدث") != null) return@repeat
+                    if (findActionNow("أنهِ التسجيل") != null) return@repeat
                     val (backwardId, backwardNode) = scrollAction(forward = false)
                     if (backwardNode?.performAction(backwardId) != true) swipeBody(forward = false)
                     SystemClock.sleep(400)
                 }
-                action("ابدأ التحدث")
+                action("أنهِ التسجيل")
+                action("أنهِ التسجيل", footer = true)
                 inst.runOnMainSync {
-                    assertEquals("Stop must end the synthetic listening state",
-                        VoicePhase.IDLE, checkNotNull(fixtureController).state.phase)
+                    assertEquals(VoicePhase.LISTENING, checkNotNull(fixtureController).state.phase)
                 }
                 Log.i("VoiceOverlayFixture", "tap Close")
                 tap(inst, action("إغلاق"), sync = false)
@@ -260,6 +269,12 @@ class VoiceOverlayUiTest {
                     SystemClock.sleep(50)
                 }
                 assertTrue("Closing the overlay should remain possible", closed.value)
+                inst.runOnMainSync {
+                    val state = checkNotNull(fixtureController).state
+                    assertEquals(false, state.isOverlayOpen)
+                    assertEquals(VoicePhase.IDLE, state.phase)
+                    assertEquals("", state.liveTranscript)
+                }
                 Log.i("VoiceOverlayFixture", "controls verified")
             } finally {
                 inst.runOnMainSync {
@@ -281,6 +296,7 @@ class VoiceOverlayUiTest {
             inst.runOnMainSync {
                 val controller = VoiceController(activity) { error("Unexpected voice transcript") }
                 fixtureController = controller
+                controller.state.isOverlayOpen = true
                 controller.state.recognitionAvailability = LocalRecognitionAvailability.PROVIDER_UNAVAILABLE
                 activity.setContent {
                     SilentExecTheme(ThemeMode.DARK, arabic.value) {
@@ -295,7 +311,8 @@ class VoiceOverlayUiTest {
             awaitTextButton(inst, context.packageName, "Open voice input settings")
             awaitText(inst, context.packageName, "Recheck offline recognizer", waitForIdle = false, scrollForward = true)
             awaitTextButton(inst, context.packageName, "Recheck offline recognizer")
-            val mic = awaitText(inst, context.packageName, "Speak", waitForIdle = false, exactLabel = true)
+            val mic = awaitText(inst, context.packageName, "Start speaking", waitForIdle = false,
+                exactLabel = true, exactLabelDescription = false)
             assertTrue("Unavailable provider must not expose an enabled microphone action",
                 generateSequence(mic) { it.parent }.none { it.isClickable && it.isEnabled })
             inst.runOnMainSync { arabic.value = true }
@@ -303,7 +320,8 @@ class VoiceOverlayUiTest {
             awaitTextButton(inst, context.packageName, "فتح إعدادات الإدخال الصوتي")
             awaitText(inst, context.packageName, "إعادة التحقق", waitForIdle = false, scrollForward = true)
             awaitTextButton(inst, context.packageName, "إعادة التحقق")
-            val micAr = awaitText(inst, context.packageName, "تحدث", waitForIdle = false, exactLabel = true)
+            val micAr = awaitText(inst, context.packageName, "ابدأ التحدث", waitForIdle = false,
+                exactLabel = true, exactLabelDescription = false)
             assertTrue(generateSequence(micAr) { it.parent }.none { it.isClickable && it.isEnabled })
             inst.runOnMainSync { assertEquals(VoicePhase.IDLE, checkNotNull(fixtureController).state.phase) }
         } finally {
@@ -314,6 +332,126 @@ class VoiceOverlayUiTest {
         }
     }
 
+}
+
+/** Actual Material pointer dispatch across recomposition. No recognizer or speech request. */
+class VoiceActionGestureUiTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun centralActionDoesNotRetargetAnInProgressGesture() = verifyAction(compact = true)
+
+    @Test fun footerActionDoesNotRetargetAnInProgressGesture() = verifyAction(compact = false)
+
+    private fun verifyAction(compact: Boolean) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+        val state = VoiceUiState()
+        val capture = VoiceCaptureFence()
+        val invocations = mutableListOf<VoiceActionKind>()
+        val tag = "voice-action-gesture-fixture"
+        lateinit var initial: Any
+        lateinit var replacement: Any
+        try {
+            awaitUiFixtureOwner(inst, activity)
+            inst.runOnMainSync {
+                state.isOverlayOpen = true
+                initial = capture.start()
+                state.phase = VoicePhase.LISTENING
+                activity.setContent {
+                    MaterialTheme {
+                        // Read RMS in the same composition that obtains a new
+                        // ticket object. A stable action identity must retain
+                        // the node even when this unrelated field recomposes.
+                        val amplitude = state.rmsAmplitude
+                        val ticket = state.renderedAction(capture.activeToken())
+                        Column(Modifier.fillMaxSize().statusBarsPadding().padding(24.dp)) {
+                            Text("RMS $amplitude")
+                            VoicePrimaryActionButton(
+                                ticket = ticket,
+                                enabled = ticket.kind == VoiceActionKind.FINISH ||
+                                    ticket.kind == VoiceActionKind.CANCEL,
+                                isArabic = false,
+                                compact = compact,
+                                modifier = (if (compact) Modifier.size(56.dp)
+                                    else Modifier.fillMaxWidth().height(48.dp)).testTag(tag),
+                                onAction = { dispatched ->
+                                    // Record delivery itself, not only admission.
+                                    invocations += dispatched.kind
+                                    if (state.acceptsRenderedAction(dispatched, capture.activeToken())) {
+                                        when (dispatched.kind) {
+                                            VoiceActionKind.FINISH -> {
+                                                check(capture.beginFinalization(checkNotNull(capture.activeToken())))
+                                                state.phase = VoicePhase.FINALIZING
+                                            }
+                                            VoiceActionKind.CANCEL -> {
+                                                capture.cancel()
+                                                state.phase = VoicePhase.IDLE
+                                            }
+                                            else -> error("Unexpected fixture action")
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            fun action(label: String) = compose.onNode(hasTestTag(tag) and
+                (if (compact) hasContentDescription(label) else hasText(label)))
+            val finish = action("Finish recording").assertIsDisplayed().assertIsEnabled()
+            val before = finish.getBoundsInRoot()
+            finish.performTouchInput { down(center) }
+            compose.runOnIdle {
+                assertTrue(invocations.isEmpty())
+                // Synthetic platform end-of-speech, not a touch or real mic.
+                assertTrue(capture.beginFinalization(initial))
+                state.phase = VoicePhase.FINALIZING
+            }
+            val cancel = action("Cancel dictation").assertIsDisplayed().assertIsEnabled()
+            assertEquals(before, cancel.getBoundsInRoot())
+            // Complete the original gesture only after observing recomposition.
+            // The same screen coordinates are deliberately retained.
+            cancel.performTouchInput { up() }
+            compose.runOnIdle {
+                assertTrue("Old press must not dispatch the newly rendered action", invocations.isEmpty())
+                assertTrue(capture.isFinalizing(initial))
+            }
+            action("Cancel dictation").performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals(listOf(VoiceActionKind.CANCEL), invocations)
+                assertEquals(VoicePhase.IDLE, state.phase)
+                assertTrue(!capture.isCurrent(initial))
+                replacement = capture.start()
+                state.phase = VoicePhase.LISTENING
+            }
+
+            val stableFinish = action("Finish recording").assertIsDisplayed().assertIsEnabled()
+            val stableBounds = stableFinish.getBoundsInRoot()
+            stableFinish.performTouchInput { down(center) }
+            compose.runOnIdle {
+                state.rmsAmplitude = 0.75f
+            }
+            compose.onNode(hasText("RMS 0.75")).assertIsDisplayed()
+            val recomposedFinish = action("Finish recording").assertIsDisplayed().assertIsEnabled()
+            assertEquals(stableBounds, recomposedFinish.getBoundsInRoot())
+            recomposedFinish.performTouchInput { up() }
+            compose.runOnIdle {
+                assertEquals(listOf(VoiceActionKind.CANCEL, VoiceActionKind.FINISH), invocations)
+                assertTrue(capture.isFinalizing(replacement))
+                assertEquals(VoicePhase.FINALIZING, state.phase)
+                assertTrue(capture.finish(replacement))
+                state.phase = VoicePhase.IDLE
+            }
+        } finally {
+            inst.runOnMainSync {
+                capture.cancel()
+                state.isOverlayOpen = false
+                activity.finish()
+            }
+        }
+    }
 }
 
 class ChatMarkdownUiTest {
@@ -4285,7 +4423,8 @@ private fun awaitText(
     exactAction: Boolean = false,
     waitForIdle: Boolean = !exactAction,
     scrollForward: Boolean = false,
-    exactLabel: Boolean = false
+    exactLabel: Boolean = false,
+    exactLabelDescription: Boolean? = null
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
@@ -4311,7 +4450,11 @@ private fun awaitText(
                     val matches = if (exactAction) {
                         node.isClickable && node.isEnabled && description == expected
                     } else if (exactLabel) {
-                        node.text?.toString() == expected || description == expected
+                        when (exactLabelDescription) {
+                            true -> description == expected
+                            false -> node.text?.toString() == expected
+                            null -> node.text?.toString() == expected || description == expected
+                        }
                     } else {
                         node.text?.toString()?.contains(expected) == true || description?.contains(expected) == true
                     }

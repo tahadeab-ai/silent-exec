@@ -20,7 +20,9 @@ import java.util.Locale
 
 enum class VoicePhase {
     IDLE,
+    STARTING,
     LISTENING,
+    FINALIZING,
     PAUSED_GENERATING,
     SPEAKING
 }
@@ -28,8 +30,37 @@ enum class VoicePhase {
 private data class VoiceError(val message: String, val recognitionLanguageSpecific: Boolean)
 
 class VoiceUiState {
-    var isOverlayOpen by mutableStateOf(false)
-    var phase by mutableStateOf(VoicePhase.IDLE)
+    private var overlayOpen by mutableStateOf(false)
+    private var currentPhase by mutableStateOf(VoicePhase.IDLE)
+    private var actionGeneration by mutableStateOf(Any())
+
+    var isOverlayOpen: Boolean
+        get() = overlayOpen
+        set(value) {
+            if (overlayOpen == value) return
+            invalidateRenderedActions()
+            overlayOpen = value
+        }
+    var phase: VoicePhase
+        get() = currentPhase
+        set(value) {
+            if (currentPhase == value) return
+            invalidateRenderedActions()
+            currentPhase = value
+        }
+
+    internal fun invalidateRenderedActions() { actionGeneration = Any() }
+    private fun currentAction(): VoiceActionKind = when (phase) {
+        VoicePhase.STARTING, VoicePhase.FINALIZING -> VoiceActionKind.CANCEL
+        VoicePhase.LISTENING -> VoiceActionKind.FINISH
+        VoicePhase.SPEAKING -> VoiceActionKind.STOP_PLAYBACK
+        VoicePhase.IDLE -> VoiceActionKind.START
+        VoicePhase.PAUSED_GENERATING -> VoiceActionKind.NONE
+    }
+    internal fun renderedAction(captureToken: Any?): VoiceActionTicket =
+        VoiceActionTicket(currentAction(), actionGeneration, captureToken)
+    internal fun acceptsRenderedAction(ticket: VoiceActionTicket, captureToken: Any?): Boolean =
+        ticket.matches(currentAction(), actionGeneration, captureToken, isOverlayOpen)
     var rmsAmplitude by mutableStateOf(0f)
     var liveTranscript by mutableStateOf("")
     var autoSpeakEnabled by mutableStateOf(true)
@@ -40,6 +71,7 @@ class VoiceUiState {
         get() = voiceError?.message
         set(value) { voiceError = value?.let { VoiceError(it, false) } }
     internal var recognitionAvailability by mutableStateOf<LocalRecognitionAvailability?>(null)
+    internal val recognitionEngine = LocalAsrEngine.SYSTEM_ON_DEVICE
     var requestedArabic by mutableStateOf<Boolean?>(null)
         private set
     val languageUnavailable: Boolean
@@ -55,14 +87,15 @@ class VoiceUiState {
 
     internal fun selectRecognitionLanguage(arabic: Boolean, preferArabic: Boolean) {
         if (arabic == (requestedArabic ?: preferArabic)) return
+        invalidateRenderedActions()
         requestedArabic = arabic
         clearRecognitionLanguageError()
     }
 }
 
 /**
- * Full-duplex Voice Controller handling Android SpeechRecognizer (with live RMS amplitude
- * and partial transcripts) and bilingual Arabic/English TextToSpeech output.
+ * Turn-based local dictation and bilingual Arabic/English text-to-speech.
+ * Capture and playback are mutually exclusive; no full-duplex audio session.
  */
 class VoiceController(
     private val context: Context,
@@ -75,6 +108,8 @@ class VoiceController(
     private val playback = LocalPlaybackSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
+    private var captureTimeout: Runnable? = null
+    private var destroyed = false
     init {
         try {
             tts = TextToSpeech(context.applicationContext) { status ->
@@ -113,6 +148,31 @@ class VoiceController(
         }
     }
 
+    /** Snapshot the actual rendered action, overlay generation, and current capture identity. */
+    internal fun renderedAction(): VoiceActionTicket = state.renderedAction(capture.activeToken())
+
+    internal fun isRenderedActionCurrent(ticket: VoiceActionTicket): Boolean =
+        !destroyed && state.acceptsRenderedAction(ticket, capture.activeToken())
+
+    internal fun performRenderedAction(ticket: VoiceActionTicket, preferArabic: Boolean) {
+        if (!isRenderedActionCurrent(ticket)) return
+        when (ticket.kind) {
+            VoiceActionKind.START -> if (state.recognitionAvailability == LocalRecognitionAvailability.AVAILABLE &&
+                !state.languageUnavailable) startListening(preferArabic) else Unit
+            VoiceActionKind.FINISH -> stopListening()
+            VoiceActionKind.CANCEL -> cancelListening()
+            VoiceActionKind.STOP_PLAYBACK -> stopSpeaking()
+            VoiceActionKind.NONE -> Unit
+        }
+    }
+
+    internal fun closeRenderedOverlay(ticket: VoiceActionTicket, onClose: () -> Unit) {
+        if (!isRenderedActionCurrent(ticket)) return
+        cancelListening()
+        stopSpeaking()
+        onClose()
+    }
+
     /** Explicit language selection; discard any unfinished prior-language capture without starting another. */
     fun selectRecognitionLanguage(arabic: Boolean, preferArabic: Boolean) {
         if (arabic == (state.requestedArabic ?: preferArabic)) return
@@ -121,15 +181,15 @@ class VoiceController(
     }
 
     fun startListening(preferArabic: Boolean) {
+        // Do not discard an in-flight or final-pending transcript on a second tap.
+        if (destroyed || capture.hasActiveCapture()) return
         stopSpeaking()
-        cancelListening()
         state.clearRecognitionLanguageError()
         if (!refreshRecognitionAvailability(preferArabic)) return
         state.errorMessage = null
         state.liveTranscript = ""
         state.rmsAmplitude = 0f
-        state.phase = VoicePhase.LISTENING
-
+        state.phase = VoicePhase.STARTING
 
         capture.launch(
             startPlatformCapture = { token -> startPlatformListening(preferArabic, token) },
@@ -143,10 +203,15 @@ class VoiceController(
 
     /** Explicit retry only: this probe never opens the microphone or uses a network recognizer. */
     fun refreshRecognitionAvailability(preferArabic: Boolean): Boolean {
+        if (destroyed || capture.hasActiveCapture()) return false
+        state.invalidateRenderedActions()
         val availability = LocalSpeechRuntime.availability(context)
         state.recognitionAvailability = availability
         if (availability == LocalRecognitionAvailability.AVAILABLE) {
-            if (!state.languageUnavailable) state.errorMessage = null
+            // Provider readiness only; allow a new explicit language attempt after
+            // installation/recheck without claiming that the language pack works.
+            state.clearRecognitionLanguageError()
+            state.errorMessage = null
             return true
         }
         state.phase = VoicePhase.IDLE
@@ -155,8 +220,8 @@ class VoiceController(
                 "يتطلب التعرف الصوتي المحلي من النظام Android 12 أو أحدث. استخدم الكتابة." else
                 "System offline speech recognition requires Android 12 or newer. Type instead."
             else -> if (preferArabic)
-                "لا يتوفر محرك تعرف محلي متوافق. راجع إعدادات الإدخال الصوتي وحزم اللغات ثم أعد التحقق. لن يُرسل الصوت إلى الإنترنت." else
-                "No compatible on-device recognizer is available. Check voice input and offline language packs, then recheck. Audio will not be sent online."
+                "لا يتوفر محرك تعرف محلي متوافق. راجع إعدادات الإدخال الصوتي وحزم اللغات ثم أعد التحقق. لا يستخدم التطبيق محركًا صوتيًا عبر الإنترنت." else
+                "No compatible on-device recognizer is available. Check voice input and offline language packs, then recheck. The app does not use an online recognizer."
         }
         return false
     }
@@ -174,24 +239,22 @@ class VoiceController(
         val recognizer = LocalSpeechRuntime.createRecognizer(context)
         speechRecognizer = recognizer
         recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
+            override fun onReadyForSpeech(params: Bundle?) = markListening(captureToken)
+            override fun onBeginningOfSpeech() = markListening(captureToken)
             override fun onRmsChanged(rmsdB: Float) {
-                if (!capture.isCurrent(captureToken)) return
+                if (!capture.isCurrent(captureToken) || capture.isFinalizing(captureToken)) return
                 state.rmsAmplitude = normalizeRmsAmplitude(rmsdB)
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
-                if (!capture.isCurrent(captureToken)) return
-                state.rmsAmplitude = 0f
+                beginFinalizing(captureToken)
             }
 
             override fun onError(error: Int) {
                 if (!capture.finish(captureToken, ::destroyRecognizer)) return
                 state.rmsAmplitude = 0f
-                if (state.phase == VoicePhase.LISTENING) {
-                    state.phase = VoicePhase.IDLE
-                }
+                state.liveTranscript = ""
+                if (isCapturePhase()) state.phase = VoicePhase.IDLE
                 val languageUnavailable = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
                     error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
                 val message = when (error) {
@@ -200,6 +263,12 @@ class VoiceController(
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
                         if (preferArabic) "اللغة غير متاحة محليًا. ثبّت حزمة اللغة أو استخدم الكتابة."
                         else "This language is unavailable offline. Install its language pack or type."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> if (preferArabic)
+                        "إذن الميكروفون غير متاح. راجع أذونات التطبيق." else "Microphone permission is unavailable. Check app permissions."
+                    SpeechRecognizer.ERROR_AUDIO -> if (preferArabic)
+                        "تعذّر تسجيل الصوت. تحقق من الميكروفون." else "Audio recording failed. Check the microphone."
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> if (preferArabic)
+                        "محرك التعرف الصوتي مشغول. أعد المحاولة بعد قليل." else "The local recognizer is busy. Try again shortly."
                     else -> if (preferArabic) "خطأ في التعرف الصوتي المحلي ($error)" else "Local speech error ($error)"
                 }
                 if (languageUnavailable) state.recordRecognitionLanguageUnavailable(message)
@@ -211,11 +280,15 @@ class VoiceController(
                 state.rmsAmplitude = 0f
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
-                    state.liveTranscript = text
+                    // Delivered only to the editable draft; the overlay preview
+                    // is for partial text, never a second copy of final content.
+                    state.liveTranscript = ""
                     state.phase = VoicePhase.IDLE
                     onFinalTranscript(text)
                 } else {
+                    state.liveTranscript = ""
                     state.phase = VoicePhase.IDLE
+                    state.errorMessage = if (preferArabic) "لم يتم التعرف على كلام." else "No speech was recognized."
                 }
             }
 
@@ -239,14 +312,63 @@ class VoiceController(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
+        scheduleCaptureTimeout(captureToken, START_TIMEOUT_MS, false)
         recognizer.startListening(intent)
     }
 
-    fun stopListening() {
-        runCatching { speechRecognizer?.stopListening() }
+    private fun isCapturePhase(): Boolean =
+        state.phase == VoicePhase.STARTING || state.phase == VoicePhase.LISTENING ||
+            state.phase == VoicePhase.FINALIZING
+
+    private fun markListening(token: Any) {
+        if (!capture.markReady(token)) return
+        clearCaptureTimeout()
+        state.phase = VoicePhase.LISTENING
+    }
+
+    private fun clearCaptureTimeout() {
+        captureTimeout?.let(mainHandler::removeCallbacks)
+        captureTimeout = null
+    }
+
+    private fun scheduleCaptureTimeout(token: Any, timeoutMs: Long, finalizing: Boolean) {
+        clearCaptureTimeout()
+        val callback = Runnable {
+            // Exact token and phase: an old timeout may never cancel a newer capture.
+            capture.expirePending(token, finalizing) {
+                cancelListening()
+                state.errorMessage = if (isArabicUi()) {
+                    if (finalizing) "لم يصل النص النهائي من محرك الإملاء. أعد التسجيل أو اكتب." else
+                        "لم يبدأ الميكروفون. تحقق من المحرك المحلي ثم أعد المحاولة."
+                } else {
+                    if (finalizing) "The recognizer did not return a final transcript. Record again or type." else
+                        "The microphone did not start. Check the local recognizer and try again."
+                }
+            }
+        }
+        captureTimeout = callback
+        mainHandler.postDelayed(callback, timeoutMs)
+    }
+
+    private fun beginFinalizing(token: Any): Boolean {
+        if (!capture.beginFinalization(token)) return false
         state.rmsAmplitude = 0f
-        if (state.phase == VoicePhase.LISTENING) {
-            state.phase = VoicePhase.IDLE
+        state.phase = VoicePhase.FINALIZING
+        scheduleCaptureTimeout(token, FINAL_TIMEOUT_MS, true)
+        return true
+    }
+
+    fun stopListening() {
+        val token = capture.activeToken() ?: return
+        if (!beginFinalizing(token)) return
+        // The final callback still owns this exact recognizer. A second finish
+        // request cannot dispatch another platform stop or erase its transcript.
+        runCatching { requireNotNull(speechRecognizer).stopListening() }.onFailure {
+            if (capture.isCurrent(token)) {
+                cancelListening()
+                state.errorMessage = if (isArabicUi()) "تعذّر إنهاء التسجيل. أعد المحاولة." else
+                    "Could not finish recording. Try again."
+            }
         }
     }
 
@@ -256,11 +378,11 @@ class VoiceController(
         destroyRecognizer()
         state.liveTranscript = ""
         state.rmsAmplitude = 0f
-        if (state.phase == VoicePhase.LISTENING) state.phase = VoicePhase.IDLE
+        if (isCapturePhase()) state.phase = VoicePhase.IDLE
     }
 
     fun setPausedForGeneration() {
-        stopListening()
+        cancelListening()
         state.phase = VoicePhase.PAUSED_GENERATING
     }
 
@@ -270,7 +392,15 @@ class VoiceController(
     }
 
     fun speak(rawText: String) {
-        stopListening()
+        if (destroyed) return
+        // Explicit playback also must not compete with active/final-pending ASR.
+        if (capture.hasActiveCapture()) {
+            val message = if (isArabicUi()) "أنهِ الإملاء أو ألغِه قبل قراءة النص." else
+                "Finish or cancel dictation before reading aloud."
+            state.errorMessage = message
+            if (!state.isOverlayOpen) Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+            return
+        }
         val clean = stripMarkdownForSpeech(rawText)
         if (clean.isBlank()) {
             if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
@@ -314,7 +444,12 @@ class VoiceController(
             speak = { id -> engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS },
         )
         if (failure != null) failPlayback(failure)
-        else state.phase = VoicePhase.SPEAKING
+        else {
+            // A replacement utterance can keep SPEAKING unchanged. Invalidate
+            // any still-rendered Stop control belonging to the previous one.
+            state.invalidateRenderedActions()
+            state.phase = VoicePhase.SPEAKING
+        }
     }
 
     private fun failPlayback(failure: LocalPlaybackSession.Failure) {
@@ -361,6 +496,7 @@ class VoiceController(
     }
 
     private fun destroyRecognizer() {
+        clearCaptureTimeout()
         capture.cancel()
         val recognizer = speechRecognizer
         speechRecognizer = null
@@ -368,7 +504,8 @@ class VoiceController(
     }
 
     fun destroy() {
-        destroyRecognizer()
+        destroyed = true
+        cancelListening()
         stopSpeaking()
         playback.destroy()
         runCatching { tts?.shutdown() }
@@ -376,6 +513,8 @@ class VoiceController(
     }
 
     companion object {
+        private const val START_TIMEOUT_MS = 10_000L
+        private const val FINAL_TIMEOUT_MS = 8_000L
         private val ARABIC_REGEX = Regex("[\\u0600-\\u06FF]")
 
         fun normalizeRmsAmplitude(rmsdB: Float): Float {

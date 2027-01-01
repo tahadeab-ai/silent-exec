@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,7 +54,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.silentexec.android.voice.LocalAsrEngine
 import com.silentexec.android.voice.LocalRecognitionAvailability
+import com.silentexec.android.voice.VoiceActionKind
+import com.silentexec.android.voice.VoiceActionTicket
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.voice.VoicePhase
 
@@ -70,28 +74,22 @@ fun VoiceModeOverlay(
     val canListen = state.recognitionAvailability == LocalRecognitionAvailability.AVAILABLE
     val requestedArabic = state.requestedArabic ?: isArabic
     val showSetup = state.recognitionAvailability == LocalRecognitionAvailability.PROVIDER_UNAVAILABLE || state.languageUnavailable
-    val isActive = state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.SPEAKING
-    val canStart = state.phase == VoicePhase.IDLE && canListen
+    val canStart = state.phase == VoicePhase.IDLE && canListen && !state.languageUnavailable
     val statusText = when (state.phase) {
+        VoicePhase.STARTING -> if (isArabic) "جارٍ تشغيل الميكروفون المحلي…" else "Starting local microphone…"
         VoicePhase.LISTENING -> if (isArabic) "أستمع إليك..." else "Listening..."
+        VoicePhase.FINALIZING -> if (isArabic) "جارٍ انتظار النص النهائي…" else "Waiting for final transcript…"
         VoicePhase.PAUSED_GENERATING -> if (isArabic) "متوقف مؤقتاً أثناء التوليد..." else "Paused while generating..."
         VoicePhase.SPEAKING -> if (isArabic) "يتحدث..." else "Speaking..."
-        VoicePhase.IDLE -> if (!canListen) {
+        VoicePhase.IDLE -> if (!canListen || state.languageUnavailable) {
             if (isArabic) "الإملاء المحلي غير متاح" else "Offline dictation unavailable"
         } else if (isArabic) "اضغط على الميكروفون للتحدث" else "Tap the microphone to speak"
     }
-    val actionLabel = when (state.phase) {
-        VoicePhase.LISTENING -> if (isArabic) "أنهِ التسجيل" else "Finish recording"
-        VoicePhase.SPEAKING -> if (isArabic) "أوقف القراءة الصوتية" else "Stop reading aloud"
-        else -> if (isArabic) "ابدأ التحدث" else "Start speaking"
-    }
-    val onVoiceAction: () -> Unit = {
-        when (state.phase) {
-            VoicePhase.LISTENING -> voiceController.stopListening()
-            VoicePhase.SPEAKING -> voiceController.stopSpeaking()
-            VoicePhase.IDLE -> if (canListen) voiceController.startListening(isArabic) else Unit
-            VoicePhase.PAUSED_GENERATING -> Unit
-        }
+    val renderedAction = voiceController.renderedAction()
+    val actionEnabled = canStart || renderedAction.kind == VoiceActionKind.FINISH ||
+        renderedAction.kind == VoiceActionKind.CANCEL || renderedAction.kind == VoiceActionKind.STOP_PLAYBACK
+    val onVoiceAction: (VoiceActionTicket) -> Unit = { ticket ->
+        voiceController.performRenderedAction(ticket, isArabic)
     }
 
     // Solid, theme-aware surface rather than a painted translucent full-screen orb.
@@ -107,15 +105,21 @@ fun VoiceModeOverlay(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
-                onClick = { showVoiceSettings = true },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    Icons.Default.Tune,
-                    contentDescription = if (isArabic) "إعدادات الصوت" else "Voice Settings",
-                    modifier = Modifier.size(22.dp)
-                )
+            key(renderedAction.kind, renderedAction.generation, renderedAction.captureToken) {
+                IconButton(
+                    onClick = {
+                        if (allowSettingsSheet && renderedAction.kind == VoiceActionKind.START &&
+                            voiceController.isRenderedActionCurrent(renderedAction)) showVoiceSettings = true
+                    },
+                    enabled = allowSettingsSheet && state.phase == VoicePhase.IDLE,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Tune,
+                        contentDescription = if (isArabic) "إعدادات الصوت" else "Voice Settings",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
             Text(
                 text = if (isArabic) "وضع الصوت التفاعلي" else "Voice Mode",
@@ -123,19 +127,17 @@ fun VoiceModeOverlay(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
             )
-            IconButton(
-                onClick = {
-                    voiceController.cancelListening()
-                    voiceController.stopSpeaking()
-                    onClose()
-                },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    Icons.Default.Close,
-                    contentDescription = if (isArabic) "إغلاق" else "Close",
-                    modifier = Modifier.size(22.dp)
-                )
+            key(renderedAction.kind, renderedAction.generation, renderedAction.captureToken) {
+                IconButton(
+                    onClick = { voiceController.closeRenderedOverlay(renderedAction, onClose) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = if (isArabic) "إغلاق" else "Close",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
 
@@ -156,23 +158,14 @@ fun VoiceModeOverlay(
                 modifier = Modifier.size(80.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    FilledIconButton(
-                        onClick = onVoiceAction,
-                        enabled = canStart || isActive,
+                    VoicePrimaryActionButton(
+                        ticket = renderedAction,
+                        enabled = actionEnabled,
+                        isArabic = isArabic,
+                        compact = true,
                         modifier = Modifier.size(56.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (isActive) MaterialTheme.colorScheme.errorContainer
-                            else MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = if (isActive) MaterialTheme.colorScheme.onErrorContainer
-                            else MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    ) {
-                        Icon(
-                            imageVector = if (isActive) Icons.Default.Stop else Icons.Default.Mic,
-                            contentDescription = actionLabel,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                        onAction = onVoiceAction
+                    )
                 }
             }
             Text(
@@ -189,26 +182,33 @@ fun VoiceModeOverlay(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(true to "العربية", false to "English").forEach { (arabic, label) ->
-                        val selected = requestedArabic == arabic
-                        Row(
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = { if (!selected) voiceController.selectRecognitionLanguage(arabic, isArabic) }
-                            ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
-                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                key(renderedAction.kind, renderedAction.generation, renderedAction.captureToken) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(true to "العربية", false to "English").forEach { (arabic, label) ->
+                            val selected = requestedArabic == arabic
+                            Row(
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        if (!selected && voiceController.isRenderedActionCurrent(renderedAction))
+                                            voiceController.selectRecognitionLanguage(arabic, isArabic)
+                                    }
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                RadioButton(selected = selected, onClick = null)
+                                Text(label, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
             }
 
-            if (state.liveTranscript.isNotBlank()) {
+            if (state.liveTranscript.isNotBlank() &&
+                (state.phase == VoicePhase.STARTING || state.phase == VoicePhase.LISTENING ||
+                    state.phase == VoicePhase.FINALIZING)) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -216,7 +216,7 @@ fun VoiceModeOverlay(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(if (isArabic) "النص الملتقط" else "Transcript", style = MaterialTheme.typography.labelMedium,
+                        Text(if (isArabic) "نص مؤقت (بانتظار النتيجة النهائية)" else "Partial transcript (not final)", style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(state.liveTranscript, style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface)
@@ -238,47 +238,38 @@ fun VoiceModeOverlay(
                 }
             }
             if (showSetup && state.phase == VoicePhase.IDLE) {
-                OutlinedButton(
-                    onClick = { voiceController.openVoiceInputSettings(isArabic) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    Text(if (isArabic) "فتح إعدادات الإدخال الصوتي" else "Open voice input settings")
-                }
-                TextButton(
-                    onClick = { voiceController.refreshRecognitionAvailability(isArabic) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    Text(if (isArabic) "إعادة التحقق" else "Recheck offline recognizer")
+                key(renderedAction.kind, renderedAction.generation, renderedAction.captureToken) {
+                    OutlinedButton(
+                        onClick = {
+                            if (voiceController.isRenderedActionCurrent(renderedAction))
+                                voiceController.openVoiceInputSettings(isArabic)
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text(if (isArabic) "فتح إعدادات الإدخال الصوتي" else "Open voice input settings")
+                    }
+                    TextButton(
+                        onClick = {
+                            if (voiceController.isRenderedActionCurrent(renderedAction))
+                                voiceController.refreshRecognitionAvailability(isArabic)
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text(if (isArabic) "إعادة التحقق" else "Recheck offline recognizer")
+                    }
                 }
             }
         }
 
         // Keep a clearly labelled primary action within reach even when content is scrolled.
-        Button(
-            onClick = if (isActive) {
-                { voiceController.stopListening(); voiceController.stopSpeaking() }
-            } else {
-                onVoiceAction
-            },
-            enabled = canStart || isActive,
-            colors = if (isActive) ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer
-            ) else ButtonDefaults.buttonColors(),
+        VoicePrimaryActionButton(
+            ticket = renderedAction,
+            enabled = actionEnabled,
+            isArabic = isArabic,
+            compact = false,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(
-                if (isActive) Icons.Default.Stop else Icons.Default.Mic,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                if (isActive) { if (isArabic) "إيقاف" else "Stop" }
-                else { if (isArabic) "تحدث" else "Speak" },
-                modifier = Modifier.padding(start = 8.dp)
-            )
-        }
+            onAction = onVoiceAction
+        )
     }
 
     if (showVoiceSettings && allowSettingsSheet) {
@@ -298,6 +289,27 @@ fun VoiceModeOverlay(
                     text = if (isArabic) "إعدادات الصوت" else "Voice Settings",
                     style = MaterialTheme.typography.titleMedium
                 )
+                Text(if (isArabic) "محرك تحويل الصوت إلى نص" else "Speech recognition engine",
+                    style = MaterialTheme.typography.labelMedium)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(when (state.recognitionEngine) {
+                            LocalAsrEngine.SYSTEM_ON_DEVICE -> if (isArabic) "محرك Android المحلي" else "Android on-device recognizer"
+                        }, style = MaterialTheme.typography.titleSmall)
+                        Text(if (canListen) {
+                            if (isArabic) "المحرك متاح؛ توفر اللغة يعتمد على حزمة النظام." else
+                                "Recognizer available; language availability depends on its system pack."
+                        } else if (isArabic) "المحرك غير متاح أو لم يتم التحقق منه." else
+                            "Recognizer unavailable or not checked.", style = MaterialTheme.typography.bodySmall)
+                        Text(if (isArabic) "يختار النظام النموذج الداخلي. لا تتوفر نماذج صوتية أخرى في التطبيق حاليًا." else
+                            "Android manages the underlying model. No other speech recognition model is integrated yet.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -329,7 +341,7 @@ fun VoiceModeOverlay(
 
                 if (voices.isNotEmpty()) {
                     Text(
-                        text = if (isArabic) "اختيار الصوت" else "Voice Picker",
+                        text = if (isArabic) "صوت قراءة النص (TTS)" else "Text-to-speech voice (TTS)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -355,6 +367,69 @@ fun VoiceModeOverlay(
                     }
                 }
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Bind the actual click node to an action generation, not merely its callback.
+ * A press begun on Finish is cancelled if the node changes to Cancel before
+ * pointer-up. RMS and partial text updates do not change the generation.
+ */
+@Composable
+internal fun VoicePrimaryActionButton(
+    ticket: VoiceActionTicket,
+    enabled: Boolean,
+    isArabic: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    onAction: (VoiceActionTicket) -> Unit
+) {
+    val active = ticket.kind == VoiceActionKind.FINISH || ticket.kind == VoiceActionKind.CANCEL ||
+        ticket.kind == VoiceActionKind.STOP_PLAYBACK
+    val label = when (ticket.kind) {
+        VoiceActionKind.CANCEL -> if (isArabic) "إلغاء الإملاء" else "Cancel dictation"
+        VoiceActionKind.FINISH -> if (isArabic) "أنهِ التسجيل" else "Finish recording"
+        VoiceActionKind.STOP_PLAYBACK -> if (isArabic) "أوقف القراءة الصوتية" else "Stop reading aloud"
+        else -> if (isArabic) "ابدأ التحدث" else "Start speaking"
+    }
+    key(ticket.kind, ticket.generation, ticket.captureToken) {
+        if (compact) {
+            FilledIconButton(
+                onClick = { onAction(ticket) },
+                enabled = enabled,
+                modifier = modifier,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (active) MaterialTheme.colorScheme.errorContainer
+                    else MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = if (active) MaterialTheme.colorScheme.onErrorContainer
+                    else MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            ) {
+                Icon(
+                    imageVector = if (active) Icons.Default.Stop else Icons.Default.Mic,
+                    contentDescription = label,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        } else {
+            Button(
+                onClick = { onAction(ticket) },
+                enabled = enabled,
+                colors = if (active) ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ) else ButtonDefaults.buttonColors(),
+                modifier = modifier,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    if (active) Icons.Default.Stop else Icons.Default.Mic,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(label, modifier = Modifier.padding(start = 8.dp))
             }
         }
     }
