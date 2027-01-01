@@ -396,7 +396,14 @@ class MainActivity : AppCompatActivity() {
     ) { granted ->
         uiState.microphoneEnabled = granted
         if (granted) {
-            onVoiceButtonClicked()
+            // Granting access (including from Settings) is not consent to
+            // capture audio. A fresh explicit microphone tap starts dictation.
+            Toast.makeText(
+                this,
+                if (uiState.isArabic) "تم منح إذن الميكروفون. اضغط زر الميكروفون لبدء الإدخال الصوتي."
+                else "Microphone permission granted. Tap the microphone to start voice input.",
+                Toast.LENGTH_LONG
+            ).show()
         } else {
             uiState.traceItems.add(
                 TraceItem.Error(

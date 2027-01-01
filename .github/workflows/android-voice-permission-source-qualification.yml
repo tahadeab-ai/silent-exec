@@ -1,0 +1,99 @@
+name: Android microphone permission source contract qualification
+on:
+  push:
+    branches: ['qual/voice-permission-7f7089e2-v1']
+    paths: ['.github/workflows/android-voice-permission-source-qualification.yml']
+permissions:
+  contents: read
+concurrency:
+  group: voice-permission-7f7089e2-v1
+  cancel-in-progress: false
+jobs:
+  source-contract:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/voice-permission-7f7089e2-v1' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require exact direct-parent source and first owner push
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -I - <<'PY'
+          import json,os,subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          def need(ok):
+              if not ok: raise RuntimeError("Voice permission exact source HOLD")
+          base="7f7089e2adf74798d2eb608f8f5da163216790a2"
+          branch="refs/heads/qual/voice-permission-7f7089e2-v1"
+          workflow=".github/workflows/android-voice-permission-source-qualification.yml"
+          head=git("rev-parse","HEAD")
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==f"{head} {base}")
+          need(event.get("before")=="0"*40 and event.get("after")==head and event.get("created") is True and event.get("deleted") is False and event.get("ref")==branch)
+          need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
+          need(os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]=="tahadeab-ai/silent-exec/"+workflow+"@"+branch)
+          delta={"android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"M","android-agent/app/src/test/java/com/silentexec/android/MicrophonePermissionSourceContractTest.kt":"A",".github/workflows/android-voice-permission-source-qualification.yml":"A"}
+          before={"android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424"}
+          after={"android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"c1a0ccba24f2155ddf06a2e2a794d659a42c1aec","android-agent/app/src/test/java/com/silentexec/android/MicrophonePermissionSourceContractTest.kt":"e0a11cc239f96fd32117f20ade0714f5991ff946"}
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt":"6427b4b454a5de6d3ec803dee5149c0995e6f7cf","android-agent/app/src/main/java/com/silentexec/android/voice/LocalSpeechRuntime.kt":"314b50fbff25817681e225c8551b79fa379574ee","android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt":"bfa06c86ca86e3a8626f93935231ed6c84bf05b6","android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt":"64dc0b4da2ff9ddad470882477e0c2b9f01cc9ce","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189","android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt":"f1701af926f2f456a33b79fc5bce4d2c6503252b","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt":"38cccee15130bd13181732b04c6f3c83179bfbfd","android-agent/app/src/main/java/com/silentexec/android/voice/LocalPlaybackSession.kt":"3a55680a65a8cbcd642a93aa03c1b895a493b889"}
+          need(len(delta)==3 and len(before)==1 and len(after)==2 and len(pins)==15)
+          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
+          for path,status in delta.items():
+              if status=="A": need(not git("ls-tree",base,"--",path))
+              else: need(git("rev-parse",base+":"+path)==before[path])
+          for path,digest in pins.items(): need(git("rev-parse",base+":"+path)==digest)
+          for path,digest in {**after,**pins}.items():
+              p=Path(path)
+              need(p.is_file() and not p.is_symlink() and git("rev-parse",head+":"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          need(Path(workflow).is_file() and not Path(workflow).is_symlink() and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
+          need(not git("status","--porcelain"))
+          print("VOICE_PERMISSION_EXACT_SOURCE_PASS delta=3 pins=17")
+          PY
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-read-only: true
+      - name: Run only the two source contract JVM tests
+        shell: bash
+        working-directory: android-agent
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${ANDROID_KEYSTORE_PATH:-}"
+          test ! -e app/build/test-results/testDebugUnitTest
+          test ! -d app/build/outputs/apk
+          timeout --signal=TERM --kill-after=30s 720s bash ./gradlew :app:testDebugUnitTest --tests 'com.silentexec.android.MicrophonePermissionSourceContractTest' --no-daemon --console=plain
+          python3 -B -I - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          cls="com.silentexec.android.MicrophonePermissionSourceContractTest"
+          expected=["grantAndDenialCallbackOnlyUpdatePermissionAndReportFeedback","settingsRequestDoesNotStartVoiceAndFreshMicTapStillRequiresActualPermission"]
+          directory=Path("app/build/test-results/testDebugUnitTest")
+          path=directory/("TEST-"+cls+".xml")
+          assert directory.is_dir() and not directory.is_symlink()
+          assert sorted(directory.glob("TEST-*.xml"))==[path]
+          assert path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=65536
+          suite=ET.parse(path).getroot()
+          assert suite.tag=="testsuite" and suite.attrib["name"]==cls
+          assert suite.attrib["tests"]=="2" and all(suite.attrib.get(k)=="0" for k in ("failures","errors","skipped"))
+          cases=suite.findall("testcase")
+          assert len(cases)==2 and len(set(expected))==2
+          assert sorted(c.attrib["name"] for c in cases)==sorted(expected)
+          assert all(c.attrib["classname"]==cls and len(c)==0 for c in cases)
+          assert not any(Path("app/build").rglob("*.apk"))
+          for name in expected: print("VOICE_PERMISSION_SOURCE_TEST_PASS "+name)
+          print("VOICE_PERMISSION_TWO_ACTUAL_JVM_SOURCE_CONTRACTS_PASS")
+          PY
+          git diff --exit-code
+          git diff --cached --exit-code
