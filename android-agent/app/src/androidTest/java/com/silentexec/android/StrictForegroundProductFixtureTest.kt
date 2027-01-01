@@ -372,6 +372,75 @@ class StrictForegroundProductFixtureTest {
         ARMED_NO_EFFECT
     }
 
+    private enum class PostConsentPhase {
+        LAUNCHER_SWITCH,
+        LAUNCHER_RETURN,
+        LAUNCHER_VERIFY,
+        RECENTS_PREPARE,
+        RECENTS_SWITCH,
+        RECENTS_RETURN,
+        RECENTS_VERIFY,
+        NEW_WORK_PREPARE,
+        NEW_WORK_SWITCH,
+        NEW_WORK_INTENT,
+        NEW_WORK_REVIEW,
+        EARLY_PREPARE,
+        EARLY_SWITCH,
+        EARLY_RETURN,
+        EARLY_VERIFY,
+        FINAL
+    }
+
+    private enum class PostConsentStage {
+        PREPARE_ENTRY,
+        TARGET_START,
+        HOST_PAUSE,
+        WORKER_FINISH,
+        WORKER_RECORD_STATE,
+        TARGET_CONTROLS,
+        EARLY_OUTSTANDING,
+        TARGET_ROOT,
+        HOME_KEY,
+        HOME_ROOT,
+        HOME_ICON_LOOKUP,
+        HOME_DRAWER_LOOKUP,
+        HOME_DRAWER_CLICK,
+        HOME_DRAWER_WAIT,
+        HOME_ICON_RELOOKUP,
+        HOME_ICON_CLICK,
+        HOST_RETURN,
+        RECENTS_KEY,
+        RECENTS_ROOT,
+        RECENTS_TASK_WAIT,
+        RECENTS_TASK_LOOKUP,
+        RECENTS_TASK_CLICK,
+        COUNT_VISIBLE,
+        COUNT_COPY,
+        COUNT_VALUE,
+        COUNT_STATE,
+        RESERVATION_EFFECT,
+        CLOSE,
+        CLOSED_DRAIN,
+        CLOSED_NO_EFFECT,
+        RECENTS_INTENT,
+        NEW_INTENT_REQUEST,
+        NEW_REVOKED_REVIEW,
+        NEW_INTENT_STATE,
+        NEW_DRAFT,
+        NEW_DIALOG_ROOT,
+        NEW_REVIEW_TITLE,
+        NEW_IGNORE_LOOKUP,
+        NEW_IGNORE_CLICK,
+        NEW_REVIEW_CLEARED,
+        NEW_NO_COUNT,
+        EARLY_INTENT_STATE,
+        EARLY_UNAVAILABLE,
+        EARLY_NO_COUNT,
+        EARLY_RETURN_STATE,
+        EARLY_SCOPE_COUNT,
+        FINAL_MARKER
+    }
+
     @Test fun actualLauncherRecentsNewWorkAndEarlyReturn() {
         inst = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
@@ -397,8 +466,22 @@ class StrictForegroundProductFixtureTest {
         val oldUiFlags = requireNotNull(ui.serviceInfo).flags
         var host: MainActivity? = null
         var preConsentStage: PreConsentStage? = null
+        var postConsentPhase: PostConsentPhase? = null
+        var postConsentStage: String? = null
         fun trackPreConsent(stage: PreConsentStage) {
             if (preConsentStage != null) preConsentStage = stage
+            else if (postConsentPhase == PostConsentPhase.RECENTS_PREPARE ||
+                postConsentPhase == PostConsentPhase.NEW_WORK_PREPARE ||
+                postConsentPhase == PostConsentPhase.EARLY_PREPARE) {
+                postConsentStage = stage.name
+            }
+        }
+        fun beginPostConsent(phase: PostConsentPhase, stage: PostConsentStage) {
+            postConsentPhase = phase
+            postConsentStage = stage.name
+        }
+        fun trackPostConsent(stage: PostConsentStage) {
+            if (postConsentPhase != null) postConsentStage = stage.name
         }
         try {
             assertEquals("", shell("settings put secure enabled_accessibility_services $flattened"))
@@ -633,73 +716,101 @@ class StrictForegroundProductFixtureTest {
             }
 
             fun assertClosed(scope: ArmedScope) {
+                trackPostConsent(PostConsentStage.CLOSED_DRAIN)
                 assertTrue("Revoked scope and both actual jobs drained", await(5_000L) {
                     !scope.session.isOpen() && scope.work.isCompleted && scope.reservation.isCompleted &&
                         !vm.agentModelWork.hasOutstandingWork()
                 })
+                trackPostConsent(PostConsentStage.CLOSED_NO_EFFECT)
                 noEffect()
             }
 
             fun switchAndWait(scope: ArmedScope, target: String, repeatedAlpha: Boolean = false, recorded: Boolean) {
+                trackPostConsent(PostConsentStage.TARGET_START)
                 startOwnedTarget(target, signer, repeatedAlpha)
+                trackPostConsent(PostConsentStage.HOST_PAUSE)
                 assertTrue("Original host genuinely left foreground", await(5_000L) {
                     main { MainActivity.activeInstance === activity && !activity.hasWindowFocus() &&
                         activity.lifecycle.currentState != Lifecycle.State.RESUMED }
                 })
                 if (recorded) {
+                    trackPostConsent(PostConsentStage.WORKER_FINISH)
                     assertTrue("Actual recorded worker finished", await(30_000L) { scope.work.isCompleted })
+                    trackPostConsent(PostConsentStage.WORKER_RECORD_STATE)
                     val diagnostic = scope.session.diagnosticSnapshot()
                     assertTrue(diagnostic.worker.phase == StrictCapturePhase.RECORD &&
                         diagnostic.worker.reason == StrictCaptureReason.RECORDED)
+                    trackPostConsent(PostConsentStage.TARGET_CONTROLS)
                     unchangedControls(target)
                 } else {
+                    trackPostConsent(PostConsentStage.EARLY_OUTSTANDING)
                     assertTrue("Early return still has outstanding worker", scope.work.isActive && !scope.work.isCompleted)
                 }
+                trackPostConsent(PostConsentStage.TARGET_ROOT)
                 assertTrue(exactRoot(target) != null)
             }
 
             fun launcherReturn(early: Boolean = false, beforeClick: () -> Unit = {}) {
+                trackPostConsent(PostConsentStage.HOME_KEY)
                 navigationKey(KeyEvent.KEYCODE_HOME)
+                trackPostConsent(PostConsentStage.HOME_ROOT)
                 assertTrue("Resolved system Home foreground", await(5_000L) { exactRoot(homePackage) != null })
+                trackPostConsent(PostConsentStage.HOME_ICON_LOOKUP)
                 var icon = uniqueAction(homePackage, appLabel)
                 if (icon == null) {
                     // Only an actual, uniquely identified All apps control;
                     // never swipe blind, launch directly or probe other apps.
+                    trackPostConsent(PostConsentStage.HOME_DRAWER_LOOKUP)
                     val drawer = requireNotNull(uniqueAction(homePackage,"All apps")) { "Launcher icon unavailable" }
+                    trackPostConsent(PostConsentStage.HOME_DRAWER_CLICK)
                     clickVerified(homePackage, drawer, "All apps")
+                    trackPostConsent(PostConsentStage.HOME_DRAWER_WAIT)
                     assertTrue("Own launcher icon visible in drawer", await(5_000L) {
                         uniqueAction(homePackage,appLabel) != null
                     })
+                    trackPostConsent(PostConsentStage.HOME_ICON_RELOOKUP)
                     icon = uniqueAction(homePackage,appLabel)
                 }
+                trackPostConsent(PostConsentStage.HOME_ICON_CLICK)
                 clickVerified(homePackage, requireNotNull(icon), appLabel, beforeAction = beforeClick)
                 marker(if (early) "actual_early_launcher_icon_clicked" else "actual_launcher_icon_clicked")
+                trackPostConsent(PostConsentStage.HOST_RETURN)
                 awaitHostReturn()
             }
 
             fun recentsReturn() {
+                trackPostConsent(PostConsentStage.RECENTS_KEY)
                 navigationKey(KeyEvent.KEYCODE_APP_SWITCH)
+                trackPostConsent(PostConsentStage.RECENTS_ROOT)
                 assertTrue("Resolved system overview foreground", await(5_000L) { exactRoot(homePackage) != null })
                 val taskResource = "$homePackage:id/task_view"
+                trackPostConsent(PostConsentStage.RECENTS_TASK_WAIT)
                 assertTrue("One exact labelled existing task card", await(5_000L) {
                     uniqueAction(homePackage,appLabel,taskResource) != null
                 })
+                trackPostConsent(PostConsentStage.RECENTS_TASK_LOOKUP)
                 val task = requireNotNull(uniqueAction(homePackage,appLabel,taskResource))
+                trackPostConsent(PostConsentStage.RECENTS_TASK_CLICK)
                 clickVerified(homePackage,task,appLabel,taskResource)
                 marker("actual_recents_task_clicked")
+                trackPostConsent(PostConsentStage.HOST_RETURN)
                 awaitHostReturn()
             }
 
             var priorCount: Int? = null
             fun verifyCountAndClose(scope: ArmedScope, launcher: Boolean) {
                 try {
+                    trackPostConsent(PostConsentStage.COUNT_VISIBLE)
                     compose.waitUntil(8_000L) {
                         compose.onAllNodesWithText("Offered controls observed:", substring = true).fetchSemanticsNodes().size == 1
                     }
+                    trackPostConsent(PostConsentStage.COUNT_COPY)
                     compose.onNodeWithText("The selected app was observed in two matching local frames.", substring = true).assertIsDisplayed()
+                    trackPostConsent(PostConsentStage.COUNT_VALUE)
                     val count = readOfferedCount(ctx.packageName)
                     assertTrue(count in 2..128 && (priorCount == null || priorCount == count))
                     priorCount = count
+                    trackPostConsent(PostConsentStage.COUNT_STATE)
                     val completed = scope.session.diagnosticSnapshot()
                     assertTrue(completed.worker.phase == StrictCapturePhase.RECORD &&
                         completed.worker.reason == StrictCaptureReason.RECORDED &&
@@ -712,8 +823,10 @@ class StrictForegroundProductFixtureTest {
                     runCatching { reportCaptureFailure(scope.session) }
                     throw failure
                 }
+                trackPostConsent(PostConsentStage.RESERVATION_EFFECT)
                 assertTrue(scope.reservation.isActive && vm.agentModelWork.hasOutstandingWork())
                 noEffect(requireIdle = false)
+                trackPostConsent(PostConsentStage.CLOSE)
                 touch("Close")
                 assertClosed(scope)
             }
@@ -721,23 +834,33 @@ class StrictForegroundProductFixtureTest {
             val launcher = prepare()
             marker("actual_launcher_visible_consent")
             preConsentStage = null
+            beginPostConsent(PostConsentPhase.LAUNCHER_SWITCH, PostConsentStage.TARGET_START)
             switchAndWait(launcher,alpha,recorded = true)
+            beginPostConsent(PostConsentPhase.LAUNCHER_RETURN, PostConsentStage.HOME_KEY)
             launcherReturn()
+            beginPostConsent(PostConsentPhase.LAUNCHER_VERIFY, PostConsentStage.COUNT_VISIBLE)
             verifyCountAndClose(launcher,launcher = true)
             marker("actual_launcher_intent_count_closed")
 
+            beginPostConsent(PostConsentPhase.RECENTS_PREPARE, PostConsentStage.PREPARE_ENTRY)
             val recent = prepare()
             marker("actual_recents_visible_consent")
+            beginPostConsent(PostConsentPhase.RECENTS_SWITCH, PostConsentStage.TARGET_START)
             switchAndWait(recent,alpha,repeatedAlpha = true,recorded = true)
+            beginPostConsent(PostConsentPhase.RECENTS_RETURN, PostConsentStage.RECENTS_KEY)
             recentsReturn()
+            beginPostConsent(PostConsentPhase.RECENTS_VERIFY, PostConsentStage.RECENTS_INTENT)
             val recentIntent = recent.session.diagnosticSnapshot().intent
             verifyCountAndClose(recent,launcher = false)
             marker(if (recentIntent == StrictCaptureIntentDiagnostic.PLAIN_LAUNCHER_RETURN)
                 "actual_recents_plain_intent_count_closed" else "actual_recents_no_intent_count_closed")
 
+            beginPostConsent(PostConsentPhase.NEW_WORK_PREPARE, PostConsentStage.PREPARE_ENTRY)
             val newWork = prepare()
             marker("actual_new_work_visible_consent")
+            beginPostConsent(PostConsentPhase.NEW_WORK_SWITCH, PostConsentStage.TARGET_START)
             switchAndWait(newWork,alpha,repeatedAlpha = true,recorded = true)
+            beginPostConsent(PostConsentPhase.NEW_WORK_INTENT, PostConsentStage.NEW_INTENT_REQUEST)
             // Fixed synthetic non-launcher share. This explicit Intent is
             // only the negative new-work fixture, never a positive return.
             val incoming = Intent(ctx,MainActivity::class.java).setAction(Intent.ACTION_SEND)
@@ -745,50 +868,72 @@ class StrictForegroundProductFixtureTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(incoming)
             marker("actual_new_work_intent_requested")
+            beginPostConsent(PostConsentPhase.NEW_WORK_REVIEW, PostConsentStage.NEW_REVOKED_REVIEW)
             assertTrue("New work revoked exact prior session and surfaced review", await(8_000L) {
                 main {
                     MainActivity.activeInstance === activity && activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
                         !newWork.session.isOpen() && vm.pendingIncomingDraft.review?.text == "Fixture new share"
                 } && exactRoot(ctx.packageName) != null
             })
+            trackPostConsent(PostConsentStage.NEW_INTENT_STATE)
             assertEquals(StrictCaptureIntentDiagnostic.OTHER_INTENT_REVOKED,newWork.session.diagnosticSnapshot().intent)
+            trackPostConsent(PostConsentStage.NEW_DRAFT)
             assertTrue("Existing draft preserved before review", main { vm.chatState.composerText == initialDraft })
+            trackPostConsent(PostConsentStage.NEW_DIALOG_ROOT)
             val dialog = requireNotNull(exactRoot(ctx.packageName))
+            trackPostConsent(PostConsentStage.NEW_REVIEW_TITLE)
             val reviewTitles = dialog.findAccessibilityNodeInfosByText("Shared text from another app")
             assertTrue(reviewTitles.size <= 64 && reviewTitles.count {
                 it.packageName?.toString() == ctx.packageName && it.windowId == dialog.windowId &&
                     it.isVisibleToUser && it.text?.toString() == "Shared text from another app"
             } == 1)
+            trackPostConsent(PostConsentStage.NEW_IGNORE_LOOKUP)
             val ignore = requireNotNull(uniqueAction(ctx.packageName,"Ignore")) { "Exact synthetic review Ignore unavailable" }
+            trackPostConsent(PostConsentStage.NEW_IGNORE_CLICK)
             clickVerified(ctx.packageName,ignore,"Ignore")
+            trackPostConsent(PostConsentStage.HOST_RETURN)
             awaitHostReturn()
+            trackPostConsent(PostConsentStage.NEW_REVIEW_CLEARED)
             assertTrue(main { vm.pendingIncomingDraft.review == null })
+            trackPostConsent(PostConsentStage.NEW_NO_COUNT)
             compose.onAllNodesWithText("Offered controls observed:", substring = true).assertCountEquals(0)
             assertClosed(newWork)
             marker("actual_new_work_intent_revoked_review_ignored")
 
+            beginPostConsent(PostConsentPhase.EARLY_PREPARE, PostConsentStage.PREPARE_ENTRY)
             val early = prepare()
             marker("actual_early_launcher_visible_consent")
+            beginPostConsent(PostConsentPhase.EARLY_SWITCH, PostConsentStage.TARGET_START)
             switchAndWait(early,beta,recorded = false)
+            beginPostConsent(PostConsentPhase.EARLY_RETURN, PostConsentStage.HOME_KEY)
             launcherReturn(early = true) {
                 assertTrue("Actual early launcher selection still has outstanding worker",
                     early.work.isActive && !early.work.isCompleted)
             }
+            beginPostConsent(PostConsentPhase.EARLY_VERIFY, PostConsentStage.EARLY_INTENT_STATE)
             assertEquals(StrictCaptureIntentDiagnostic.PLAIN_LAUNCHER_RETURN,early.session.diagnosticSnapshot().intent)
+            trackPostConsent(PostConsentStage.EARLY_UNAVAILABLE)
             compose.waitUntil(8_000L) {
                 compose.onAllNodesWithText("Inspection was unavailable or stopped.", substring = true).fetchSemanticsNodes().size == 1
             }
+            trackPostConsent(PostConsentStage.EARLY_NO_COUNT)
             compose.onAllNodesWithText("Offered controls observed:", substring = true).assertCountEquals(0)
+            trackPostConsent(PostConsentStage.EARLY_RETURN_STATE)
             val earlyDiagnostic = early.session.diagnosticSnapshot()
             assertTrue("Early synchronous return rejected count and late recording",
                 earlyDiagnostic.lifecycle == StrictCaptureLifecycleDiagnostic.RETURN_NO_COUNT &&
                     earlyDiagnostic.worker.reason != StrictCaptureReason.RECORDED &&
                     earlyDiagnostic.clear == StrictCaptureClearDiagnostic.NONE)
+            trackPostConsent(PostConsentStage.CLOSE)
             touch("Close")
             assertClosed(early)
+            trackPostConsent(PostConsentStage.EARLY_SCOPE_COUNT)
             assertEquals(4,seenScopes.size)
             marker("actual_early_launcher_intent_no_count_closed")
+            beginPostConsent(PostConsentPhase.FINAL, PostConsentStage.FINAL_MARKER)
             marker("actual_read_only_state_unchanged")
+            postConsentPhase = null
+            postConsentStage = null
         } catch (failure: Throwable) {
             val stage = preConsentStage
             if (stage != null) {
@@ -798,6 +943,16 @@ class StrictForegroundProductFixtureTest {
                     inst.sendStatus(2, Bundle().apply {
                         putString("launcher_preconsent_stage", stage.name)
                     })
+                }
+            } else {
+                val phase = postConsentPhase
+                val postStage = postConsentStage
+                if (phase != null && postStage != null) {
+                    runCatching {
+                        inst.sendStatus(2, Bundle().apply {
+                            putString("launcher_postconsent_stage", phase.name + ":" + postStage)
+                        })
+                    }
                 }
             }
             throw failure

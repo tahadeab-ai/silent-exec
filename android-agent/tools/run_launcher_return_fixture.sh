@@ -391,7 +391,7 @@ status_prefix="INSTRUMENTATION_STATUS: "
 code_prefix="INSTRUMENTATION_STATUS_CODE: "
 result_prefix="INSTRUMENTATION_RESULT: "
 terminal_prefix="INSTRUMENTATION_CODE: "
-allowed_status={"class","test","numtests","current","id","stream","stack","scoped_reader_fixture","foreground_capture_redacted","launcher_preconsent_stage"}
+allowed_status={"class","test","numtests","current","id","stream","stack","scoped_reader_fixture","foreground_capture_redacted","launcher_preconsent_stage","launcher_postconsent_stage"}
 grouped=[]
 group={}
 stream=[]
@@ -472,6 +472,8 @@ expected=[
 marks=[]
 redacted=False
 preconsent_stage=None
+postconsent_stage=None
+capture_redacted=False
 allowed_preconsent={
     "SETTINGS",
     "FRESH_CHECKPOINT",
@@ -506,6 +508,154 @@ allowed_preconsent={
     "ARMED_SCOPE",
     "ARMED_NO_EFFECT",
 }
+allowed_postconsent={
+    "LAUNCHER_SWITCH:TARGET_START":2,
+    "LAUNCHER_SWITCH:HOST_PAUSE":2,
+    "LAUNCHER_SWITCH:WORKER_FINISH":2,
+    "LAUNCHER_SWITCH:WORKER_RECORD_STATE":2,
+    "LAUNCHER_SWITCH:TARGET_CONTROLS":2,
+    "LAUNCHER_SWITCH:TARGET_ROOT":2,
+    "LAUNCHER_RETURN:HOME_KEY":2,
+    "LAUNCHER_RETURN:HOME_ROOT":2,
+    "LAUNCHER_RETURN:HOME_ICON_LOOKUP":2,
+    "LAUNCHER_RETURN:HOME_DRAWER_LOOKUP":2,
+    "LAUNCHER_RETURN:HOME_DRAWER_CLICK":2,
+    "LAUNCHER_RETURN:HOME_DRAWER_WAIT":2,
+    "LAUNCHER_RETURN:HOME_ICON_RELOOKUP":2,
+    "LAUNCHER_RETURN:HOME_ICON_CLICK":2,
+    "LAUNCHER_RETURN:HOST_RETURN":3,
+    "LAUNCHER_VERIFY:COUNT_VISIBLE":3,
+    "LAUNCHER_VERIFY:COUNT_COPY":3,
+    "LAUNCHER_VERIFY:COUNT_VALUE":3,
+    "LAUNCHER_VERIFY:COUNT_STATE":3,
+    "LAUNCHER_VERIFY:RESERVATION_EFFECT":3,
+    "LAUNCHER_VERIFY:CLOSE":3,
+    "LAUNCHER_VERIFY:CLOSED_DRAIN":3,
+    "LAUNCHER_VERIFY:CLOSED_NO_EFFECT":3,
+    "RECENTS_PREPARE:PREPARE_ENTRY":4,
+    "RECENTS_PREPARE:CAPTURE_HOST_READY":4,
+    "RECENTS_PREPARE:CAPTURE_OPEN_UI":4,
+    "RECENTS_PREPARE:CAPTURE_RESERVATION":4,
+    "RECENTS_PREPARE:COMPETING_ADMISSION":4,
+    "RECENTS_PREPARE:PRECONSENT_NO_EFFECT":4,
+    "RECENTS_PREPARE:APP_QUERY_EDIT":4,
+    "RECENTS_PREPARE:QUERY_IME":4,
+    "RECENTS_PREPARE:REVIEW_APP":4,
+    "RECENTS_PREPARE:REVIEW_IDENTITY":4,
+    "RECENTS_PREPARE:REVIEW_COPY":4,
+    "RECENTS_PREPARE:START_INSPECTION":4,
+    "RECENTS_PREPARE:ARMED_COPY":4,
+    "RECENTS_PREPARE:ARMED_WORKER":4,
+    "RECENTS_PREPARE:ARMED_HOST_ROOT":4,
+    "RECENTS_PREPARE:ARMED_SCOPE":4,
+    "RECENTS_PREPARE:ARMED_NO_EFFECT":4,
+    "RECENTS_SWITCH:TARGET_START":5,
+    "RECENTS_SWITCH:HOST_PAUSE":5,
+    "RECENTS_SWITCH:WORKER_FINISH":5,
+    "RECENTS_SWITCH:WORKER_RECORD_STATE":5,
+    "RECENTS_SWITCH:TARGET_CONTROLS":5,
+    "RECENTS_SWITCH:TARGET_ROOT":5,
+    "RECENTS_RETURN:RECENTS_KEY":5,
+    "RECENTS_RETURN:RECENTS_ROOT":5,
+    "RECENTS_RETURN:RECENTS_TASK_WAIT":5,
+    "RECENTS_RETURN:RECENTS_TASK_LOOKUP":5,
+    "RECENTS_RETURN:RECENTS_TASK_CLICK":5,
+    "RECENTS_RETURN:HOST_RETURN":6,
+    "RECENTS_VERIFY:RECENTS_INTENT":6,
+    "RECENTS_VERIFY:COUNT_VISIBLE":6,
+    "RECENTS_VERIFY:COUNT_COPY":6,
+    "RECENTS_VERIFY:COUNT_VALUE":6,
+    "RECENTS_VERIFY:COUNT_STATE":6,
+    "RECENTS_VERIFY:RESERVATION_EFFECT":6,
+    "RECENTS_VERIFY:CLOSE":6,
+    "RECENTS_VERIFY:CLOSED_DRAIN":6,
+    "RECENTS_VERIFY:CLOSED_NO_EFFECT":6,
+    "NEW_WORK_PREPARE:PREPARE_ENTRY":7,
+    "NEW_WORK_PREPARE:CAPTURE_HOST_READY":7,
+    "NEW_WORK_PREPARE:CAPTURE_OPEN_UI":7,
+    "NEW_WORK_PREPARE:CAPTURE_RESERVATION":7,
+    "NEW_WORK_PREPARE:COMPETING_ADMISSION":7,
+    "NEW_WORK_PREPARE:PRECONSENT_NO_EFFECT":7,
+    "NEW_WORK_PREPARE:APP_QUERY_EDIT":7,
+    "NEW_WORK_PREPARE:QUERY_IME":7,
+    "NEW_WORK_PREPARE:REVIEW_APP":7,
+    "NEW_WORK_PREPARE:REVIEW_IDENTITY":7,
+    "NEW_WORK_PREPARE:REVIEW_COPY":7,
+    "NEW_WORK_PREPARE:START_INSPECTION":7,
+    "NEW_WORK_PREPARE:ARMED_COPY":7,
+    "NEW_WORK_PREPARE:ARMED_WORKER":7,
+    "NEW_WORK_PREPARE:ARMED_HOST_ROOT":7,
+    "NEW_WORK_PREPARE:ARMED_SCOPE":7,
+    "NEW_WORK_PREPARE:ARMED_NO_EFFECT":7,
+    "NEW_WORK_SWITCH:TARGET_START":8,
+    "NEW_WORK_SWITCH:HOST_PAUSE":8,
+    "NEW_WORK_SWITCH:WORKER_FINISH":8,
+    "NEW_WORK_SWITCH:WORKER_RECORD_STATE":8,
+    "NEW_WORK_SWITCH:TARGET_CONTROLS":8,
+    "NEW_WORK_SWITCH:TARGET_ROOT":8,
+    "NEW_WORK_INTENT:NEW_INTENT_REQUEST":8,
+    "NEW_WORK_REVIEW:NEW_REVOKED_REVIEW":9,
+    "NEW_WORK_REVIEW:NEW_INTENT_STATE":9,
+    "NEW_WORK_REVIEW:NEW_DRAFT":9,
+    "NEW_WORK_REVIEW:NEW_DIALOG_ROOT":9,
+    "NEW_WORK_REVIEW:NEW_REVIEW_TITLE":9,
+    "NEW_WORK_REVIEW:NEW_IGNORE_LOOKUP":9,
+    "NEW_WORK_REVIEW:NEW_IGNORE_CLICK":9,
+    "NEW_WORK_REVIEW:HOST_RETURN":9,
+    "NEW_WORK_REVIEW:NEW_REVIEW_CLEARED":9,
+    "NEW_WORK_REVIEW:NEW_NO_COUNT":9,
+    "NEW_WORK_REVIEW:CLOSED_DRAIN":9,
+    "NEW_WORK_REVIEW:CLOSED_NO_EFFECT":9,
+    "EARLY_PREPARE:PREPARE_ENTRY":10,
+    "EARLY_PREPARE:CAPTURE_HOST_READY":10,
+    "EARLY_PREPARE:CAPTURE_OPEN_UI":10,
+    "EARLY_PREPARE:CAPTURE_RESERVATION":10,
+    "EARLY_PREPARE:COMPETING_ADMISSION":10,
+    "EARLY_PREPARE:PRECONSENT_NO_EFFECT":10,
+    "EARLY_PREPARE:APP_QUERY_EDIT":10,
+    "EARLY_PREPARE:QUERY_IME":10,
+    "EARLY_PREPARE:REVIEW_APP":10,
+    "EARLY_PREPARE:REVIEW_IDENTITY":10,
+    "EARLY_PREPARE:REVIEW_COPY":10,
+    "EARLY_PREPARE:START_INSPECTION":10,
+    "EARLY_PREPARE:ARMED_COPY":10,
+    "EARLY_PREPARE:ARMED_WORKER":10,
+    "EARLY_PREPARE:ARMED_HOST_ROOT":10,
+    "EARLY_PREPARE:ARMED_SCOPE":10,
+    "EARLY_PREPARE:ARMED_NO_EFFECT":10,
+    "EARLY_SWITCH:TARGET_START":11,
+    "EARLY_SWITCH:HOST_PAUSE":11,
+    "EARLY_SWITCH:EARLY_OUTSTANDING":11,
+    "EARLY_SWITCH:TARGET_ROOT":11,
+    "EARLY_RETURN:HOME_KEY":11,
+    "EARLY_RETURN:HOME_ROOT":11,
+    "EARLY_RETURN:HOME_ICON_LOOKUP":11,
+    "EARLY_RETURN:HOME_DRAWER_LOOKUP":11,
+    "EARLY_RETURN:HOME_DRAWER_CLICK":11,
+    "EARLY_RETURN:HOME_DRAWER_WAIT":11,
+    "EARLY_RETURN:HOME_ICON_RELOOKUP":11,
+    "EARLY_RETURN:HOME_ICON_CLICK":11,
+    "EARLY_RETURN:HOST_RETURN":12,
+    "EARLY_VERIFY:EARLY_INTENT_STATE":12,
+    "EARLY_VERIFY:EARLY_UNAVAILABLE":12,
+    "EARLY_VERIFY:EARLY_NO_COUNT":12,
+    "EARLY_VERIFY:EARLY_RETURN_STATE":12,
+    "EARLY_VERIFY:CLOSE":12,
+    "EARLY_VERIFY:CLOSED_DRAIN":12,
+    "EARLY_VERIFY:CLOSED_NO_EFFECT":12,
+    "EARLY_VERIFY:EARLY_SCOPE_COUNT":12,
+    "FINAL:FINAL_MARKER":13,
+}
+allowed_capture_postconsent={
+    "LAUNCHER_VERIFY:COUNT_VISIBLE",
+    "LAUNCHER_VERIFY:COUNT_COPY",
+    "LAUNCHER_VERIFY:COUNT_VALUE",
+    "LAUNCHER_VERIFY:COUNT_STATE",
+    "RECENTS_VERIFY:COUNT_VISIBLE",
+    "RECENTS_VERIFY:COUNT_COPY",
+    "RECENTS_VERIFY:COUNT_VALUE",
+    "RECENTS_VERIFY:COUNT_STATE",
+}
 for code,fields,stream,stack in grouped[1:-1]:
     if code!="2" or stream or stack: reject("MARKER_CODE")
     if set(fields)=={"scoped_reader_fixture"} and not redacted:
@@ -517,10 +667,20 @@ for code,fields,stream,stack in grouped[1:-1]:
             reject("PRECONSENT_DIAGNOSTIC_SCHEMA")
         preconsent_stage=fields["launcher_preconsent_stage"]
         redacted=True
+    elif held and set(fields)=={"launcher_postconsent_stage"} and postconsent_stage is None and preconsent_stage is None:
+        phase_stage=fields["launcher_postconsent_stage"]
+        if allowed_postconsent.get(phase_stage)!=len(marks):
+            reject("POSTCONSENT_DIAGNOSTIC_SCHEMA")
+        if redacted and (not capture_redacted or phase_stage not in allowed_capture_postconsent):
+            reject("POSTCONSENT_CAPTURE_DIAGNOSTIC_ORDER")
+        postconsent_stage=phase_stage
+        redacted=True
     elif held and set(fields)=={"foreground_capture_redacted"} and not redacted:
+        if len(marks) not in (3,6): reject("CAPTURE_DIAGNOSTIC_PREFIX")
         diag=fields["foreground_capture_redacted"]
         if not re.fullmatch(r"phase=[A-Z_]+;reason=[A-Z_]+;denial=[A-Z_]+;stage=[A-Z_]+;platform_phase=[A-Z_]+;platform_reason=[A-Z_]+;lifecycle=[A-Z_]+;clear=[A-Z_]+;visible=[A-Z_]+",diag) or len(diag)>512:
             reject("DIAGNOSTIC_SCHEMA")
+        capture_redacted=True
         redacted=True
     else: reject("MARKER_GROUP")
 def elapsed(row): return re.fullmatch(r"Time: [0-9]+(?:\.[0-9]+)?",row) is not None
@@ -557,10 +717,15 @@ else:
         reject("PASS_RESULT_STREAM")
 if held and marks==["actual_service_connected"] and preconsent_stage is None:
     reject("PRECONSENT_DIAGNOSTIC_REQUIRED")
+if held and 2<=len(marks)<len(expected) and postconsent_stage is None:
+    reject("POSTCONSENT_DIAGNOSTIC_REQUIRED")
 for mark in marks: print("SCOPED_READER_LAUNCHER_ACTUAL_"+mark)
 if held:
     if preconsent_stage is not None:
         print("SCOPED_READER_LAUNCHER_PRECONSENT_HOLD_STAGE_"+preconsent_stage)
+    if postconsent_stage is not None:
+        phase,stage=postconsent_stage.split(":")
+        print("SCOPED_READER_LAUNCHER_POSTCONSENT_HOLD_PHASE_"+phase+"_STAGE_"+stage)
     print("SCOPED_READER_LAUNCHER_ACTUAL_HOLD_NO_FALLBACK")
     raise SystemExit(1)
 print("SCOPED_READER_LAUNCHER_EXACT_TEST_RECEIPT_PASS")
