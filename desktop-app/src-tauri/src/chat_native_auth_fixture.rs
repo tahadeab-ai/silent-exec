@@ -360,3 +360,6 @@ fn synthetic_auth_fixed_root_two_generations_and_partial_quarantine() -> Result<
     // deterministic root/partial file remain; this is not durable recovery.
     result
 }
+
+#[path = "chat_native_auth_journal.rs"]
+mod auth_journal;
