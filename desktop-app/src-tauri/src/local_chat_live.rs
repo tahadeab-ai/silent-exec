@@ -579,19 +579,68 @@ mod tests {
     use std::{io::{BufRead, BufReader}, net::{TcpListener, TcpStream}, sync::{mpsc, Arc}, thread};
     const MODEL: &str = "fixture:latest";
     const MARKER: &str = "fixture-only-7621";
+    static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
     struct FixtureDir(PathBuf);
     impl FixtureDir {
         fn new() -> Self {
-            let name = format!("silentexec-live-chat-fixture-{}-{}", std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-            let p = std::env::temp_dir().join(name);
-            fs::create_dir(&p).unwrap();
-            Self(p)
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            Self::create_in(&std::env::temp_dir(), stamp, &FIXTURE_SEQUENCE)
+        }
+        fn name(stamp: u128, serial: u64) -> String {
+            format!("silentexec-live-chat-fixture-{}-{stamp}-{serial}", std::process::id())
+        }
+        fn create_in(parent: &Path, stamp: u128, sequence: &AtomicU64) -> Self {
+            // Windows clock resolution can give parallel tests the same stamp.
+            // The process-local sequence separates them; only the successful
+            // atomic create owns a path. Never adopt or remove an occupied one.
+            for _ in 0..64 {
+                let serial = sequence.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                    .expect("fixture sequence exhausted");
+                let path = parent.join(Self::name(stamp, serial));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("fixture directory creation failed: {e}"),
+                }
+            }
+            panic!("fixture directory collision limit reached");
         }
         fn path(&self) -> PathBuf { self.0.join("history.json") }
     }
     impl Drop for FixtureDir {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    #[test]
+    fn fixture_dirs_with_same_stamp_are_unique_and_preserve_occupied_path() {
+        let parent = FixtureDir::new();
+        let stamp = 7;
+        let sequence = AtomicU64::new(0);
+        let occupied = parent.0.join(FixtureDir::name(stamp, 0));
+        fs::create_dir(&occupied).unwrap();
+        fs::write(occupied.join("sentinel"), b"prior fixture").unwrap();
+
+        let first = FixtureDir::create_in(&parent.0, stamp, &sequence);
+        assert_eq!(first.0, parent.0.join(FixtureDir::name(stamp, 1)));
+        let peers = thread::scope(|scope| {
+            let handles: Vec<_> = (0..8).map(|_| {
+                let root = &parent.0;
+                let sequence = &sequence;
+                scope.spawn(move || FixtureDir::create_in(root, stamp, sequence))
+            }).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        });
+        let mut paths = std::collections::HashSet::new();
+        assert!(paths.insert(first.0.clone()));
+        for peer in &peers {
+            assert!(paths.insert(peer.0.clone()));
+            assert!(peer.0.is_dir());
+            assert_ne!(peer.0, occupied);
+        }
+        assert_eq!(paths.len(), 9);
+        drop(peers);
+        drop(first);
+        assert!(paths.iter().all(|path| !path.exists()));
+        assert_eq!(fs::read(occupied.join("sentinel")).unwrap().as_slice(), b"prior fixture");
     }
     fn accept(listener: &TcpListener, route: &str) -> (TcpStream, Value) {
         let deadline = WallInstant::now() + Duration::from_secs(15);
