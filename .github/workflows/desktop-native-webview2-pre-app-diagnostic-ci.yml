@@ -1,0 +1,228 @@
+name: Desktop WebView2 pre-app boundary diagnostic
+
+on:
+  push:
+    branches: ['qual/desktop-native-webview2-pre-app-8bb70b4-v2']
+    paths: ['.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  native-webview2-pre-app:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-webview2-pre-app-8bb70b4-v2' && github.event.sender.login == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 12
+    concurrency:
+      group: silentexec-native-webview2-pre-app-8bb70b4-v2
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact candidate
+        id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify direct parent and exact reviewed paths
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          $base = '8bb70b4d4aa5c3be45cf41b65d5073f4d4289ef1'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact checkout head required' }
+          # Only the first creation push of the exact audited branch is admitted.
+          # Use raw event fields rather than branch-name or attempt alone.
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+          if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
+              $event['created'] -isnot [bool] -or !$event['created'] -or
+              $event['deleted'] -isnot [bool] -or $event['deleted'] -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-webview2-pre-app-8bb70b4-v2' -or
+              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-webview2-pre-app-8bb70b4-v2' -or
+              $env:GITHUB_SHA -cne $head -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_WORKFLOW_SHA -cne $head -or
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml@refs/heads/qual/desktop-native-webview2-pre-app-8bb70b4-v2') {
+            throw 'Exact first branch creation and workflow admission HOLD'
+          }
+          $parent = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact direct parent required' }
+          $allowed = @(
+            "A`tdesktop-app/ui/tests/native_webview2_pre_app_diagnostic.py",
+            "A`t.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml"
+          )
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) {
+            throw 'Unexpected source change'
+          }
+          $expected = [ordered]@{
+            ".github/workflows/desktop-ci.yml" = "010fd42692fa1539f9c97290a6d9d44d22bb8ff4"
+            ".github/workflows/desktop-visual-ci.yml" = "b066ab57563a193722e07936c2d5a8c8e7c0fc8f"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            "core-rust/Cargo.toml" = "20a995bacbde7425bf9e1147a7be204d2e694138"
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/src-tauri/Cargo.toml" = "a31ac96f324c03eb769fd3f8162a8e6a975859bb"
+            "desktop-app/src-tauri/tauri.conf.json" = "59473b506418a7a7d62fd710178a99d9e8bbc9db"
+            "desktop-app/src-tauri/build.rs" = "261851f6b60e0ae6f244b5469289870facc8c997"
+            "desktop-app/src-tauri/src/main.rs" = "95fd69a96ba910284911b8d130c4b9ee56ff3031"
+            "desktop-app/src-tauri/src/local_chat.rs" = "d971dde5cb680f5958f7ae33e1d09efef9a641aa"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "61f9e883758fb53753edc0eed5ddde04834e68ab"
+            "desktop-app/src-tauri/src/chat_request_ticket.rs" = "d77c29f66352625a37a88c08063a9d81f888014d"
+            "desktop-app/src-tauri/src/chat_owned_transport.rs" = "a84117c4d3bee91aa7150d6419a54dc6cb46c07d"
+            "desktop-app/src-tauri/src/chat_stream_parser.rs" = "1cec3c8caec88dbad420589f47edf6dd9af405d0"
+            "desktop-app/src-tauri/src/agent_history.rs" = "00652ee1c1767f1c99601ba43a4a1a8660d99dfe"
+            "desktop-app/ui/package.json" = "0800ffc4ca7409a7110474703bffc93200aee668"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/ui/tsconfig.json" = "9387615bf9ecc3665d6ff2abfaa91fde52948612"
+            "desktop-app/ui/src/App.tsx" = "5d954d20590f6f2a2544e580b7616db58e54bf77"
+            "desktop-app/ui/src/views/ModelsView.tsx" = "1cf168e96820307fbcdcb0dbf43962e9d517cf7f"
+            "desktop-app/ui/src/views/ChatView.tsx" = "5d72a5987bbecd3e282425b2c2be51d76d20c0f7"
+            "desktop-app/ui/src/views/AgentView.tsx" = "f3b6698c8247f0d9ee2bce59cf3736b58bc5d315"
+            "desktop-app/ui/src/types/tauri.ts" = "39e7c2d22930d422db8320d7dd6bc373ff8c4c1c"
+            "desktop-app/ui/tests/visual-requirements.txt" = "fb43cfd36122eb4377fcd568f15eb83b3ca06c5c"
+            "desktop-app/ui/tests/ui_fixture.py" = "591993563c1ddb159f3c6a997de213d186b8d355"
+            "core-rust/crates/silent-exec-pc/src/config.rs" = "dab6255688170270b70f8f763036ddcd308ea46d"
+            "core-rust/crates/silent-exec-pc/src/mcp_hub.rs" = "3e41bd591211ef9f98515eb388dbe58a0dfc2978"
+            ".gitignore" = "0ec10d365e9851859624dbf3cdea3b996fd769e0"
+            "desktop-app/ui/tests/native_webview2_fixture.py" = "fdcafcca2f540a0eeabd799fb252d7d7a51865de"
+            "desktop-app/ui/tests/native-webview2-requirements.txt" = "6fb26bbdf220f51405eedd5340f295f666037326"
+            ".github/workflows/desktop-native-webview2-qualification-ci.yml" = "39c2fc1df110d78eb84227dd2e7c50dd530cee40"
+            "desktop-app/ui/tests/native_webview2_pre_app_diagnostic.py" = "ff029761eeeddb6fe96f98a046d2f572cd5dfe31"
+          }
+          if ($expected.Count -ne 32) { throw 'Exact pin count differs' }
+          foreach ($entry in $expected.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact source pin differs' }
+            $working = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $working -cne $entry.Value) { throw 'Exact working source differs' }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_EXACT_SOURCE_PASS'
+
+      - name: Set up Python with existing Playwright dependency versions
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Preflight installed WebView2 and visible window station
+        id: preflight
+        shell: pwsh
+        run: |
+          try {
+            $rows = @(& python -B -I desktop-app/ui/tests/native_webview2_fixture.py --preflight 2>&1)
+            $code = $LASTEXITCODE
+          } catch { throw 'Native WebView preflight HOLD' }
+          $lines = @($rows | ForEach-Object { $_.ToString() })
+          if ($code -ne 0 -or $lines.Count -ne 2 -or
+              $lines[0] -cne 'SILENTEXEC_NATIVE_WEBVIEW2_RUNTIME_AND_INTERACTIVE_PREFLIGHT_PASS' -or
+              $lines[1] -cnotmatch '^SILENTEXEC_NATIVE_WEBVIEW2_RUNTIME_VERSION [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Installed native WebView or interactive runner unavailable; no install or fallback'
+          }
+          $lines | Write-Output
+          $version = $lines[1].Split(' ')[1]
+          "runtime=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install existing Playwright versions with Windows wheel hashes
+        shell: pwsh
+        run: |
+          python -m pip --isolated install --no-cache-dir --disable-pip-version-check --require-hashes --only-binary=:all: --force-reinstall -r desktop-app/ui/tests/native-webview2-requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # CDP uses installed WebView2. Never install Chromium, EdgeDriver or WebView2.
+
+      - name: Exercise exact pre-app stages only
+        shell: pwsh
+        env:
+          EXACT_RUNTIME_VERSION: ${{ steps.preflight.outputs.runtime }}
+        run: |
+          $temp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction Stop
+          if (!$temp.PSIsContainer -or ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Native fixture temp unavailable' }
+          $root = Join-Path $temp.FullName 'silentexec-native-webview2-d75d5ac'
+          if (Test-Path -LiteralPath $root) { throw 'Fresh private fixture root required' }
+          $expected = @(
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_FIXTURE_EXACT_IMPORT_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_FIXTURE_EXACT_IMPORT_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_RUNTIME_AND_INTERACTIVE_PREFLIGHT_PASS',
+            "SILENTEXEC_NATIVE_WEBVIEW2_RUNTIME_VERSION $env:EXACT_RUNTIME_VERSION",
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_OUTER_JOB_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_FIXTURE_WATCHDOG_ARMED',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_OUTER_JOB_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_SANDBOX_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_SANDBOX_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_SYNTHETIC_HISTORY_READ_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_SYNTHETIC_HISTORY_READ_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_ENV_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_ENV_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PROVIDER_PORT_PRECHECK_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PROVIDER_PORT_PRECHECK_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PROVIDER_CONSTRUCT_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PROVIDER_CONSTRUCT_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PROVIDER_THREAD_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PROVIDER_THREAD_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_IMPORT_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_IMPORT_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_START_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_START_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_LAYOUT_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_LAYOUT_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_DIRECT_CHILD_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_DIRECT_CHILD_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_LIVE_HANDLE_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_LIVE_HANDLE_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_OUTER_JOB_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_OUTER_JOB_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_EXACT_IMAGE_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_EXACT_IMAGE_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_ORIGINAL_GATE_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_ORIGINAL_GATE_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_EPHEMERAL_CDP_RESERVATION_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_EPHEMERAL_CDP_RESERVATION_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_CONTEXT_EXIT_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_CONTEXT_EXIT_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_PROCESS_EXIT_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_DRIVER_PROCESS_EXIT_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PROVIDER_DRAIN_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PROVIDER_DRAIN_ZERO_CALLS_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_SYNTHETIC_HISTORY_UNCHANGED_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_SYNTHETIC_HISTORY_UNCHANGED_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_WATCHDOG_FINISH_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_FIXTURE_CHILDREN_DRAINED',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_WATCHDOG_FINISH_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PASS_PRE_APP_ONLY'
+          )
+          if ($expected.Count -ne 49) { throw 'Exact diagnostic marker count differs' }
+          try {
+            $rows = @(& python -B -I desktop-app/ui/tests/native_webview2_pre_app_diagnostic.py --root $root 2>&1)
+            $code = $LASTEXITCODE
+          } catch { throw 'Pre-app fixture HOLD' }
+          $lines = @($rows | ForEach-Object { $_.ToString() })
+          # On failure emit only fixed boundary names and HOLD, never paths,
+          # process/driver output, exceptions, ports, URLs or private data.
+          $lines | Where-Object { $_ -cin $expected -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' } | Select-Object -First 49 | Write-Output
+          if ($code -ne 0 -or $lines.Count -ne $expected.Count) { throw 'Pre-app diagnostic HOLD' }
+          for ($i=0; $i -lt $expected.Count; $i++) {
+            if ($lines[$i] -cne $expected[$i]) { throw 'Pre-app diagnostic order differs' }
+          }
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_EXACT_PRE_APP_ONLY_PASS'
+
+      - name: Verify tracked sources and locks unchanged
+        if: always() && steps.checkout.outcome == 'success'
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code 8bb70b4d4aa5c3be45cf41b65d5073f4d4289ef1 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
+          $trackedCache = @(git ls-files -- $cache)
+          if ($LASTEXITCODE -ne 0 -or $trackedCache.Count -ne 0) { throw 'Frontend cache must not be tracked' }
+          git check-ignore -q -- $cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_LOCKS_AND_TRACKED_SOURCE_UNCHANGED'
