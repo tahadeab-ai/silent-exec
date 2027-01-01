@@ -2,7 +2,7 @@ name: Desktop WebView2 pre-app boundary diagnostic
 
 on:
   push:
-    branches: ['qual/desktop-native-webview2-pre-app-42d6349-v3']
+    branches: ['qual/desktop-native-webview2-pre-app-3fc15d4-v5']
     paths: ['.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml']
 
 permissions:
@@ -10,11 +10,11 @@ permissions:
 
 jobs:
   native-webview2-pre-app:
-    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-webview2-pre-app-42d6349-v3' && github.event.sender.login == github.repository_owner
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-webview2-pre-app-3fc15d4-v5' && github.event.sender.login == github.repository_owner
     runs-on: windows-2022
     timeout-minutes: 12
     concurrency:
-      group: silentexec-native-webview2-pre-app-42d6349-v3
+      group: silentexec-native-webview2-pre-app-3fc15d4-v5
       cancel-in-progress: false
     steps:
       - name: Checkout exact candidate
@@ -30,7 +30,7 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.sha }}
         run: |
-          $base = '42d6349ce77c435aa8f60f49e826fba3b1729e76'
+          $base = '3fc15d4060069048747c47155d66e52bf25db597'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact checkout head required' }
           # Only the first creation push of the exact audited branch is admitted.
@@ -39,18 +39,18 @@ jobs:
           if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
               $event['created'] -isnot [bool] -or !$event['created'] -or
               $event['deleted'] -isnot [bool] -or $event['deleted'] -or
-              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-webview2-pre-app-42d6349-v3' -or
-              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-webview2-pre-app-42d6349-v3' -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-webview2-pre-app-3fc15d4-v5' -or
+              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-webview2-pre-app-3fc15d4-v5' -or
               $env:GITHUB_SHA -cne $head -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_WORKFLOW_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml@refs/heads/qual/desktop-native-webview2-pre-app-42d6349-v3') {
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml@refs/heads/qual/desktop-native-webview2-pre-app-3fc15d4-v5') {
             throw 'Exact first branch creation and workflow admission HOLD'
           }
           $parent = (git rev-list --parents -n 1 HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact direct parent required' }
           $workflowPath = '.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml'
           $preimage = (git rev-parse --verify "${base}:$workflowPath").Trim()
-          if ($LASTEXITCODE -ne 0 -or $preimage -cne '1d46eb63dd402c2c4d9bdd6bab1fb1227f2854fd') { throw 'Exact prior workflow required' }
+          if ($LASTEXITCODE -ne 0 -or $preimage -cne '4f1027c0d2735372cab6b8c6df3fc35909da7ec8') { throw 'Exact prior workflow required' }
           $allowed = @(
             "M`t.github/workflows/desktop-native-webview2-pre-app-diagnostic-ci.yml"
           )
@@ -198,41 +198,150 @@ jobs:
             'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_PASS_PRE_APP_ONLY'
           )
           if ($expected.Count -ne 49) { throw 'Exact diagnostic marker count differs' }
+          # Separate raw pipes; keep the exact diagnostic script and never print raw contents.
+          $pythonPath = Join-Path $env:pythonLocation 'python.exe'
+          $python = Get-Item -LiteralPath $pythonPath -Force -ErrorAction Stop
+          $command = Get-Command python -CommandType Application -ErrorAction Stop
+          if ($python.PSIsContainer -or ($python.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              ![string]::Equals($command.Source,$python.FullName,[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Exact setup-python executable required'
+          }
           try {
-            $rows = @(& python -B -I desktop-app/ui/tests/native_webview2_pre_app_diagnostic.py --root $root 2>&1)
-            $code = $LASTEXITCODE
-          } catch { throw 'Pre-app fixture HOLD' }
-          $lines = @($rows | ForEach-Object { $_.ToString() })
-          # On failure emit only fixed boundary names and HOLD, never paths,
-          # process/driver output, exceptions, ports, URLs or private data.
-          $lines | Where-Object { $_ -cin $expected -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' } | Select-Object -First 49 | Write-Output
-          # Report only fixed categorical/count evidence about the original
-          # raw merged output and unmodified native exit status. Never echo
-          # an unknown row, even if one resembles a known diagnostic.
-          if (($code -isnot [int] -and $code -isnot [long] -and $code -isnot [uint32]) -or
-              [long]$code -lt -2147483648L -or [long]$code -gt 4294967295L) {
-            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_RECEIPT_EXIT_TYPE_HOLD'
-            throw 'Pre-app diagnostic exit type HOLD'
-          }
-          if ($lines.Count -gt 4096) {
-            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_RECEIPT_COUNT_BOUND_HOLD'
-            throw 'Pre-app diagnostic output bound HOLD'
-          }
-          $holds = @($lines | Where-Object { $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' }).Count
-          $unknown = @($lines | Where-Object { $_ -cnotin $expected -and $_ -cne 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -and $_ -cne 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' }).Count
-          $order = 'MATCH'
-          if ($lines.Count -ne $expected.Count) { $order = 'DIFF' }
-          else {
-            for ($i=0; $i -lt $expected.Count; $i++) {
-              if ($lines[$i] -cne $expected[$i]) { $order = 'DIFF'; break }
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.IO;
+          using System.Diagnostics;
+          using System.Threading.Tasks;
+          public static class SilentExecPrivateCapture {
+            const int Cap = 65536;
+            public sealed class Pipe {
+              public byte[] Bytes;
+              public bool Overflow;
+            }
+            public sealed class Result {
+              public int ExitCode;
+              public Pipe Out;
+              public Pipe Err;
+            }
+            static async Task<Pipe> Drain(Stream stream) {
+              using (var stored = new MemoryStream()) {
+                byte[] buffer = new byte[4096];
+                bool overflow = false;
+                for (;;) {
+                  int n = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+                  if (n == 0) break;
+                  int keep = Math.Min(n, Cap - (int)stored.Length);
+                  if (keep > 0) stored.Write(buffer, 0, keep);
+                  if (keep != n) overflow = true;
+                }
+                return new Pipe { Bytes = stored.ToArray(), Overflow = overflow };
+              }
+            }
+            public static Result Run(string executable, string directory, string[] args) {
+              var start = new ProcessStartInfo(executable);
+              start.WorkingDirectory = directory;
+              start.UseShellExecute = false;
+              start.RedirectStandardOutput = true;
+              start.RedirectStandardError = true;
+              foreach (var arg in args) start.ArgumentList.Add(arg);
+              using (var child = new Process()) {
+                child.StartInfo = start;
+                if (!child.Start()) throw new InvalidOperationException("Fixture start HOLD");
+                var outStream = child.StandardOutput.BaseStream;
+                var errStream = child.StandardError.BaseStream;
+                // Schedule both drains independently before waiting on the
+                // process; a continuously ready pipe cannot starve the other.
+                var output = Task.Run(() => Drain(outStream));
+                var error = Task.Run(() => Drain(errStream));
+                // The exact diagnostic retains its 300s self-owned Job watchdog.
+                // Never look up or terminate arbitrary processes here.
+                if (!child.WaitForExit(330000)) throw new TimeoutException("Fixture exit HOLD");
+                if (!Task.WaitAll(new Task[] { output, error }, 5000))
+                  throw new TimeoutException("Fixture pipe drainage HOLD");
+                return new Result { ExitCode = child.ExitCode,
+                  Out = output.GetAwaiter().GetResult(), Err = error.GetAwaiter().GetResult() };
+              }
             }
           }
-          Write-Output "SILENTEXEC_NATIVE_WEBVIEW2_DIAG_RECEIPT EXIT=$([long]$code) ROWS=$($lines.Count) UNKNOWN=$unknown HOLDS=$holds ORDER=$order"
-          # Exactly the same success conditions as V2; no line filtering or
-          # status normalization is used for the actual admission decision.
-          if ($code -ne 0 -or $lines.Count -ne $expected.Count) { throw 'Pre-app diagnostic HOLD' }
+          '@ -ErrorAction Stop
+            $repo = (Resolve-Path -LiteralPath '.').Path
+            $arguments = [string[]]@('-B','-I','desktop-app/ui/tests/native_webview2_pre_app_diagnostic.py','--root',$root)
+            $capture = [SilentExecPrivateCapture]::Run($python.FullName,$repo,$arguments)
+          } catch {
+            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_STREAM_CAPTURE_HOLD'
+            throw 'Pre-app private stream capture HOLD'
+          }
+          if ($capture.Out.Overflow -or $capture.Err.Overflow) {
+            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_STREAM_BYTE_BOUND_HOLD'
+            throw 'Pre-app private stream byte bound HOLD'
+          }
+          function Get-ExactLines([byte[]] $bytes) {
+            if ($bytes.Length -eq 0) { return }
+            $text = [Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+            # Nonempty streams must end in LF (possibly preceded by CR).
+            # Reject bare CR anywhere, missing final LF, and all other
+            # normalization. Preserve interior empty lines as actual rows.
+            if (!$text.EndsWith([string][char]10) -or [regex]::IsMatch($text,'\r(?!\n)')) {
+              throw 'Exact line termination HOLD'
+            }
+            if ($text.EndsWith(([string][char]13 + [char]10))) {
+              $text = $text.Substring(0,$text.Length-2)
+            } else {
+              $text = $text.Substring(0,$text.Length-1)
+            }
+            [regex]::Split($text,'\r\n|\n')
+          }
+          try {
+            $stdout = @(Get-ExactLines $capture.Out.Bytes)
+            $stderr = @(Get-ExactLines $capture.Err.Bytes)
+          } catch {
+            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_STREAM_ENCODING_OR_LINE_END_HOLD'
+            throw 'Pre-app private stream encoding or line termination HOLD'
+          }
+          if ($stdout.Count -gt 4096 -or $stderr.Count -gt 4096) {
+            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_STREAM_ROW_BOUND_HOLD'
+            throw 'Pre-app private stream row bound HOLD'
+          }
+          $stdout | Where-Object { $_ -cin $expected -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' } | Select-Object -First 49 | Write-Output
+          # Exact fixed formats only. Categories describe matched syntax,
+          # not an inference about source or causal mechanism.
+          function Get-LineClass([string] $line) {
+            if ($line -ceq '') { return 'EMPTY' }
+            if ($line -ceq 'Traceback (most recent call last):') { return 'PY_TRACEBACK_HEADER' }
+            if ($line -ceq 'RuntimeError: Event loop is closed') { return 'PY_EVENT_LOOP_CLOSED_TEXT' }
+            if ($line -ceq 'ValueError: I/O operation on closed pipe') { return 'PY_CLOSED_PIPE_TEXT' }
+            if ($line -cmatch '^Exception ignored in: <function (?:BaseSubprocessTransport|_ProactorBasePipeTransport|_ProactorReadPipeTransport|_ProactorWritePipeTransport|Popen)\.__del__ at 0x[0-9A-Fa-f]+>$') { return 'PY_IGNORED_DESTRUCTOR_FORMAT' }
+            if ($line -cmatch '^  File "[^"\r\n]{1,2048}", line [0-9]{1,8}, in (?:__del__|close|call_soon|_check_closed|_call_connection_lost)$') { return 'PY_TRACEBACK_FRAME_FORMAT' }
+            if ($line -cmatch '^\(node:[0-9]{1,10}\) \[DEP[0-9]{1,8}\] DeprecationWarning:[^\r\n]{0,2048}$') { return 'NODE_DEPRECATION_FORMAT' }
+            if ($line -cmatch '^\(Use \x60node --trace-deprecation \.\.\.\x60 to show where the warning was created\)$') { return 'NODE_TRACE_HINT_TEXT' }
+            return 'UNCLASSIFIED'
+          }
+          $classes = @('EMPTY','PY_TRACEBACK_HEADER','PY_EVENT_LOOP_CLOSED_TEXT','PY_CLOSED_PIPE_TEXT','PY_IGNORED_DESTRUCTOR_FORMAT','PY_TRACEBACK_FRAME_FORMAT','NODE_DEPRECATION_FORMAT','NODE_TRACE_HINT_TEXT','UNCLASSIFIED')
+          foreach ($stream in @('STDOUT','STDERR')) {
+            $selected = if ($stream -ceq 'STDOUT') { @($stdout | Where-Object { $_ -cnotin $expected -and $_ -cne 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -and $_ -cne 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' }) } else { @($stderr) }
+            $counts = @{}
+            foreach ($line in $selected) { $category = Get-LineClass $line; $counts[$category] = 1 + [int]$counts[$category] }
+            foreach ($category in $classes) {
+              if ([int]$counts[$category] -gt 0) {
+                Write-Output "SILENTEXEC_NATIVE_WEBVIEW2_DIAG_STREAM_CLASS STREAM=$stream CLASS=$category COUNT=$($counts[$category])"
+              }
+            }
+          }
+          $order = 'MATCH'
+          if ($stdout.Count -ne $expected.Count) { $order = 'DIFF' }
+          else {
+            for ($i=0; $i -lt $expected.Count; $i++) {
+              if ($stdout[$i] -cne $expected[$i]) { $order = 'DIFF'; break }
+            }
+          }
+          $unknown = @($stdout | Where-Object { $_ -cnotin $expected -and $_ -cne 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -and $_ -cne 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' }).Count
+          $holds = @($stdout | Where-Object { $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_HOLD' -or $_ -ceq 'SILENTEXEC_NATIVE_WEBVIEW2_HOLD' }).Count
+          Write-Output "SILENTEXEC_NATIVE_WEBVIEW2_DIAG_STREAM_RECEIPT EXIT=$($capture.ExitCode) STDOUT_ROWS=$($stdout.Count) STDERR_ROWS=$($stderr.Count) STDOUT_UNKNOWN=$unknown STDOUT_HOLDS=$holds ORDER=$order"
+          # Exactly 49 stdout markers, zero stderr bytes, native exit zero.
+          # Categorized extra output still fails; no line is ignored.
+          if ($capture.ExitCode -ne 0 -or $stdout.Count -ne $expected.Count -or $capture.Err.Bytes.Length -ne 0) { throw 'Pre-app diagnostic HOLD' }
           for ($i=0; $i -lt $expected.Count; $i++) {
-            if ($lines[$i] -cne $expected[$i]) { throw 'Pre-app diagnostic order differs' }
+            if ($stdout[$i] -cne $expected[$i]) { throw 'Pre-app diagnostic order differs' }
           }
           Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_DIAG_EXACT_PRE_APP_ONLY_PASS'
 
@@ -244,7 +353,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --cached --exit-code
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code 42d6349ce77c435aa8f60f49e826fba3b1729e76 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          git diff --exit-code 3fc15d4060069048747c47155d66e52bf25db597 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
           $trackedCache = @(git ls-files -- $cache)
