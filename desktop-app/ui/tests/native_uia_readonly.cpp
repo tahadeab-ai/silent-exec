@@ -66,17 +66,29 @@ static std::wstring final_path(HANDLE h){
 static std::wstring process_path(HANDLE h){
  std::wstring v(32768,L'\0');DWORD n=DWORD(v.size());req(QueryFullProcessImageNameW(h,0,v.data(),&n)&&n>0&&n<v.size());v.resize(n);return v;
 }
-struct FileProof { FILE_ID_INFO id{};LARGE_INTEGER size{};std::array<unsigned char,32> sha{}; };
-static bool same_proof(const FileProof&a,const FileProof&b){
- return a.id.VolumeSerialNumber==b.id.VolumeSerialNumber&&!memcmp(a.id.FileId.Identifier,b.id.FileId.Identifier,16)&&a.size.QuadPart==b.size.QuadPart&&a.sha==b.sha;
+struct FileProof { FILE_ID_INFO id{};LARGE_INTEGER size{};DWORD links=0;std::array<unsigned char,32> sha{}; };
+static bool same_id(const FILE_ID_INFO&a,const FILE_ID_INFO&b){
+ return a.VolumeSerialNumber==b.VolumeSerialNumber&&!memcmp(a.FileId.Identifier,b.FileId.Identifier,16);
 }
-static FileProof file_proof(HANDLE h,const fs::path&p){
+static bool same_proof(const FileProof&a,const FileProof&b){
+ return same_id(a.id,b.id)&&a.size.QuadPart==b.size.QuadPart&&a.links==b.links&&a.sha==b.sha;
+}
+static FileProof file_proof(HANDLE h,const fs::path&p,bool single=true,bool sourceTrace=false){
  FILE_ATTRIBUTE_TAG_INFO tag{};BY_HANDLE_FILE_INFORMATION info{};FileProof proof{};
+ if(sourceTrace)mark("SOURCE_REGULAR_BEGIN");
  req(GetFileInformationByHandleEx(h,FileAttributeTagInfo,&tag,sizeof(tag))&&!(tag.FileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)));
- req(GetFileInformationByHandle(h,&info)&&info.nNumberOfLinks==1);
- req(GetFileInformationByHandleEx(h,FileIdInfo,&proof.id,sizeof(proof.id))&&GetFileSizeEx(h,&proof.size)&&proof.size.QuadPart>0&&proof.size.QuadPart<=1024LL*1024*1024);
+ if(sourceTrace)mark("SOURCE_REGULAR_PASS");
+ req(GetFileInformationByHandle(h,&info)&&info.nNumberOfLinks>=1&&(!single||info.nNumberOfLinks==1));
+ proof.links=info.nNumberOfLinks;
+ if(sourceTrace)mark(proof.links==1?"SOURCE_LINK_SINGLE":"SOURCE_LINK_MULTIPLE_READ_ONLY");
+ req(GetFileInformationByHandleEx(h,FileIdInfo,&proof.id,sizeof(proof.id)));
+ if(sourceTrace)mark("SOURCE_FILE_ID_PASS");
+ req(GetFileSizeEx(h,&proof.size)&&proof.size.QuadPart>0&&proof.size.QuadPart<=1024LL*1024*1024);
+ if(sourceTrace)mark("SOURCE_SIZE_PASS");
  req(same_path(final_path(h),p.wstring()));
+ if(sourceTrace)mark("SOURCE_PATH_PASS");
  LARGE_INTEGER zero{};req(SetFilePointerEx(h,zero,nullptr,FILE_BEGIN));
+ if(sourceTrace)mark("SOURCE_HASH_BEGIN");
  BCRYPT_ALG_HANDLE alg=nullptr;BCRYPT_HASH_HANDLE hash=nullptr;DWORD length=0,bytes=0;
  // Keep the object backing buffer alive even on a failed hash operation.
  std::vector<unsigned char> obj,buf(65536);
@@ -85,13 +97,15 @@ static FileProof file_proof(HANDLE h,const fs::path&p){
   req(BCryptGetProperty(alg,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&length),sizeof(length),&bytes,0)>=0&&bytes==sizeof(length)&&length>0&&length<=65536);
   obj.resize(length);
   req(BCryptCreateHash(alg,&hash,obj.data(),length,nullptr,0,0)>=0);
-  LONGLONG total=0;
-  for(;;){DWORD n=0;req(ReadFile(h,buf.data(),DWORD(buf.size()),&n,nullptr));if(!n)break;
+  LONGLONG total=0;auto deadline=steady_clock::now()+seconds(45);
+  for(;;){req(steady_clock::now()<deadline);DWORD n=0;req(ReadFile(h,buf.data(),DWORD(buf.size()),&n,nullptr));if(!n)break;
    total+=n;req(total<=proof.size.QuadPart);req(BCryptHashData(hash,buf.data(),n,0)>=0);}
   req(total==proof.size.QuadPart&&BCryptFinishHash(hash,proof.sha.data(),DWORD(proof.sha.size()),0)>=0);
   auto destroyed=BCryptDestroyHash(hash);hash=nullptr;req(destroyed>=0);
  }catch(...){if(hash)BCryptDestroyHash(hash);BCryptCloseAlgorithmProvider(alg,0);throw;}
- req(BCryptCloseAlgorithmProvider(alg,0)>=0);return proof;
+ req(BCryptCloseAlgorithmProvider(alg,0)>=0);
+ if(sourceTrace)mark("SOURCE_HASH_PASS");
+ return proof;
 }
 static std::wstring hex(const std::array<unsigned char,32>&s){
  const wchar_t* d=L"0123456789abcdef";std::wstring out;for(auto v:s){out+=d[v>>4];out+=d[v&15];}return out;
@@ -100,6 +114,28 @@ static Handle open_file(const fs::path&p){
  no_reparse(p,false);return Handle(CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
 }
 static void new_dir(const fs::path&p){req(CreateDirectoryW(p.c_str(),nullptr));no_reparse(p,true);}
+static FileProof copy_staged(HANDLE source,const fs::path&sourcePath,const FileProof&original,const fs::path&destination){
+ mark("STAGE_CREATE_BEGIN");
+ // Original is a held read-only build artifact, possibly a Cargo hard link.
+ // Only a fresh single-link private copy can ever become an executable image.
+ Handle file(CreateFileW(destination.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+ FILE_ATTRIBUTE_TAG_INFO tag{};BY_HANDLE_FILE_INFORMATION info{};FILE_ID_INFO created{};LARGE_INTEGER initial{};
+ req(GetFileInformationByHandleEx(file.get(),FileAttributeTagInfo,&tag,sizeof(tag))&&!(tag.FileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)));
+ req(GetFileInformationByHandle(file.get(),&info)&&info.nNumberOfLinks==1);
+ req(GetFileInformationByHandleEx(file.get(),FileIdInfo,&created,sizeof(created))&&!same_id(created,original.id)&&GetFileSizeEx(file.get(),&initial)&&initial.QuadPart==0);
+ req(same_path(final_path(file.get()),destination.wstring()));mark("STAGE_CREATE_SINGLE_LINK_PASS");
+ LARGE_INTEGER zero{};req(SetFilePointerEx(source,zero,nullptr,FILE_BEGIN));
+ std::vector<unsigned char> buf(65536);LONGLONG total=0;auto deadline=steady_clock::now()+seconds(45);mark("STAGE_COPY_BEGIN");
+ for(;;){req(steady_clock::now()<deadline);DWORD n=0;req(ReadFile(source,buf.data(),DWORD(buf.size()),&n,nullptr));if(!n)break;
+  total+=n;req(total<=original.size.QuadPart);DWORD written=0;req(WriteFile(file.get(),buf.data(),n,&written,nullptr)&&written==n);}
+ req(total==original.size.QuadPart&&FlushFileBuffers(file.get()));mark("STAGE_COPY_FLUSH_PASS");
+ auto staged=file_proof(file.get(),destination);
+ req(same_id(created,staged.id)&&staged.links==1&&staged.size.QuadPart==original.size.QuadPart&&staged.sha==original.sha);
+ req(same_proof(original,file_proof(source,sourcePath,false)));mark("STAGE_CREATION_HANDLE_HASH_SOURCE_REPROOF_PASS");
+ // Close the exact creation handle before independently re-opening read-only.
+ // FileID/hash/link/name must then match; no path overwrite or cleanup fallback.
+ return staged;
+}
 static void seed(const fs::path&p,const char* data){
  Handle h(CreateFileW(p.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
  DWORD n=DWORD(strlen(data)),written=0;req(WriteFile(h.get(),data,n,&written,nullptr)&&written==n&&FlushFileBuffers(h.get()));
@@ -247,23 +283,56 @@ static void inspect_ui(const Owner&o,HWND root,const fs::path&exe,const fs::path
  }
  throw std::runtime_error("UIA selected workspace unavailable");
 }
+static void verify_blocked_open(const fs::path&p,DWORD access){
+ HANDLE h=CreateFileW(p.c_str(),access,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+ DWORD error=GetLastError();
+ if(h!=INVALID_HANDLE_VALUE){CloseHandle(h);throw std::runtime_error("Source alias unexpectedly writable");}
+ req(error==ERROR_SHARING_VIOLATION);
+}
+static int stage_fixture(const fs::path&root){
+ req(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted");
+ req(root.is_absolute()&&root.lexically_normal()==root&&same_path(root.parent_path().wstring(),env(L"RUNNER_TEMP"))&&root.filename()==L"silentexec-native-uia-stage-fixture");
+ ancestors(root.parent_path());new_dir(root);new_dir(root/L"stage");
+ auto source=root/L"synthetic-source";auto alias=root/L"synthetic-alias";auto dest=root/L"stage"/L"silent-exec-desktop.exe";
+ seed(source,"fixture-stage-source-v1");req(CreateHardLinkW(alias.c_str(),source.c_str(),nullptr));mark("FIXTURE_ACTUAL_HARDLINK_CREATED");
+ mark("SOURCE_OPEN_BEGIN");auto input=open_file(source);mark("SOURCE_OPEN_PASS");
+ auto original=file_proof(input.get(),source,false,true);req(original.links==2&&hex(original.sha)==L"776aec80ab455521a672385b282ece2b309e0a4e7a157cf5947a7886bd6a0454");mark("HELD_SOURCE_IMAGE_DIGEST_PASS");
+ auto same=open_file(alias);req(same_proof(original,file_proof(same.get(),alias,false)));
+ verify_blocked_open(alias,GENERIC_WRITE);verify_blocked_open(alias,DELETE);mark("FIXTURE_ALIAS_WRITE_DELETE_BLOCKED_PASS");
+ auto created=copy_staged(input.get(),source,original,dest);
+ mark("STAGE_REOPEN_BEGIN");auto staged=open_file(dest);
+ req(same_proof(created,file_proof(staged.get(),dest))&&created.links==1&&!same_id(created.id,original.id)&&created.sha==original.sha);
+ req(same_proof(original,file_proof(input.get(),source,false))&&same_proof(original,file_proof(same.get(),alias,false)));
+ mark("FIXTURE_STAGE_SINGLE_LINK_SOURCE_ALIAS_UNCHANGED_PASS");
+ mark("PASS_SYNTHETIC_STAGE_NO_APP");return 0;
+}
 static int run(int argc,wchar_t**argv){
  req(argc==4&&env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted");
  fs::path exe=argv[1],root=argv[2];std::wstring expected=argv[3];req(expected.size()==64&&std::all_of(expected.begin(),expected.end(),[](wchar_t c){return(c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f');}));
  req(exe.is_absolute()&&exe.filename()==L"silent-exec-desktop.exe"&&exe.lexically_normal()==exe&&root.is_absolute()&&root.lexically_normal()==root);
  req(same_path(root.parent_path().wstring(),env(L"RUNNER_TEMP"))&&root.filename()==L"silentexec-native-uia-0729cf9");
  ancestors(exe.parent_path());ancestors(root.parent_path());interactive();auto runtime=machine_runtime();mark("MACHINE_WEBVIEW2_INTERACTIVE_PASS");
- auto image=open_file(exe);auto orig=file_proof(image.get(),exe);req(hex(orig.sha)==expected);mark("HELD_APP_IMAGE_PASS");
- new_dir(root);for(auto n:{L"home",L"local",L"roaming",L"temp",L"work",L"wv"})new_dir(root/n);
+ mark("SOURCE_OPEN_BEGIN");auto image=open_file(exe);mark("SOURCE_OPEN_PASS");
+ auto orig=file_proof(image.get(),exe,false,true);req(hex(orig.sha)==expected);mark("HELD_SOURCE_IMAGE_DIGEST_PASS");
+ new_dir(root);for(auto n:{L"home",L"local",L"roaming",L"temp",L"work",L"wv",L"stage"})new_dir(root/n);
+ auto stagedPath=root/L"stage"/L"silent-exec-desktop.exe";
+ auto stageProof=copy_staged(image.get(),exe,orig,stagedPath);
+ mark("STAGE_REOPEN_BEGIN");auto staged=open_file(stagedPath);
+ req(same_proof(stageProof,file_proof(staged.get(),stagedPath))&&same_proof(orig,file_proof(image.get(),exe,false)));
+ mark("HELD_APP_IMAGE_PASS");
  auto config=root/L"local"/L"silent-exec";new_dir(config);
  seed(config/L"config.json",R"({"language":"en","mode":"dry_run","backend":"ollama","ollama_url":"https://fixture-agent.invalid","ollama_model":"fixture-chat:1b","safe_mode":true,"fast_router_enabled":true})");
  seed(config/L"local-chat-history.json",R"({"next_id":2,"sessions":[{"id":1,"title":"Fixture unrelated conversation","messages":[{"role":"user","content":"Fixture unrelated question"},{"role":"assistant","content":"Fixture unrelated answer 9201"}]},{"id":2,"title":"Fixture current conversation","messages":[{"role":"user","content":"Fixture selected question"},{"role":"assistant","content":"Fixture selected answer 3817"}]}]})");
  seed(config/L"agent-task-summaries.json",R"({"next_id":0,"records":[]})");
  std::map<fs::path,FileProof> seedproof;for(auto n:{L"config.json",L"local-chat-history.json",L"agent-task-summaries.json"}){auto p=config/n;auto h=open_file(p);seedproof.emplace(p,file_proof(h.get(),p));}
  mark("PRIVATE_SYNTHETIC_HISTORY_PASS");
- Owner owner;owner.start(exe,root);
- {Watchdog watchdog(owner);owner.resume();mark("OWNED_JOB_RESUME_PASS");auto hwnd=find_window(owner,exe);mark("OWNED_THREAD_WINDOW_PASS");inspect_ui(owner,hwnd,exe,runtime);owner.finish();mark("OWNED_APP_JOB_EXIT_PASS");}
- auto reopen=open_file(exe);req(same_proof(orig,file_proof(image.get(),exe))&&same_proof(orig,file_proof(reopen.get(),exe)));mark("HELD_APP_IMAGE_REPROOF_PASS");
+ req(same_proof(stageProof,file_proof(staged.get(),stagedPath))&&same_proof(orig,file_proof(image.get(),exe,false)));
+ Owner owner;owner.start(stagedPath,root);
+ {Watchdog watchdog(owner);owner.resume();mark("OWNED_JOB_RESUME_PASS");auto hwnd=find_window(owner,stagedPath);mark("OWNED_THREAD_WINDOW_PASS");inspect_ui(owner,hwnd,stagedPath,runtime);owner.finish();mark("OWNED_APP_JOB_EXIT_PASS");}
+ auto sourceReopen=open_file(exe);auto stageReopen=open_file(stagedPath);
+ req(same_proof(orig,file_proof(image.get(),exe,false))&&same_proof(orig,file_proof(sourceReopen.get(),exe,false)));
+ req(same_proof(stageProof,file_proof(staged.get(),stagedPath))&&same_proof(stageProof,file_proof(stageReopen.get(),stagedPath)));
+ mark("HELD_APP_IMAGE_REPROOF_PASS");
  for(const auto&[p,before]:seedproof){auto h=open_file(p);req(same_proof(before,file_proof(h.get(),p)));}
  mark("SYNTHETIC_HISTORY_CONFIG_AGENT_UNCHANGED_PASS");mark("PASS_NATIVE_UIA_READ_ONLY_NO_PROVIDER_PROOF");return 0;
 }
@@ -276,5 +345,6 @@ int wmain(int argc,wchar_t**argv){try{
   hr(uia2->put_ConnectionTimeout(1000));hr(uia2->put_TransactionTimeout(3000));
   mark("PREFLIGHT_INSTALLED_SDK_UIA_RUNTIME_PASS");return 0;
  }
+ if(argc==3&&std::wstring(argv[1])==L"--stage-fixture")return stage_fixture(argv[2]);
  return run(argc,argv);
 }catch(...){mark("HOLD");return 1;}}
