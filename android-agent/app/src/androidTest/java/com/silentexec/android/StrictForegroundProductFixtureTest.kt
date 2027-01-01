@@ -337,6 +337,38 @@ class StrictForegroundProductFixtureTest {
             node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK.id))
     }
 
+    private enum class PreConsentStage {
+        SETTINGS,
+        FRESH_CHECKPOINT,
+        HOST_LAUNCH,
+        HOST_VIEWMODEL,
+        HOST_READY_AND_ROOT,
+        AGENT_NAVIGATION,
+        DRAFT_EDIT,
+        DRAFT_IME,
+        DRAFT_VERIFY,
+        SYSTEM_HOME_IDENTITY,
+        LAUNCHER_LABEL,
+        LAUNCHER_IDENTITY,
+        BASELINE_STATE,
+        CAPTURE_HOST_READY,
+        CAPTURE_OPEN_UI,
+        CAPTURE_RESERVATION,
+        COMPETING_ADMISSION,
+        PRECONSENT_NO_EFFECT,
+        APP_QUERY_EDIT,
+        QUERY_IME,
+        REVIEW_APP,
+        REVIEW_IDENTITY,
+        REVIEW_COPY,
+        START_INSPECTION,
+        ARMED_COPY,
+        ARMED_WORKER,
+        ARMED_HOST_ROOT,
+        ARMED_SCOPE,
+        ARMED_NO_EFFECT
+    }
+
     @Test fun actualLauncherRecentsNewWorkAndEarlyReturn() {
         inst = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
@@ -361,6 +393,10 @@ class StrictForegroundProductFixtureTest {
         assertEquals("com.silentexec.android.debug/com.silentexec.android.exec.SilentExecAccessibilityService", flattened)
         val oldUiFlags = requireNotNull(ui.serviceInfo).flags
         var host: MainActivity? = null
+        var preConsentStage: PreConsentStage? = null
+        fun trackPreConsent(stage: PreConsentStage) {
+            if (preConsentStage != null) preConsentStage = stage
+        }
         try {
             assertEquals("", shell("settings put secure enabled_accessibility_services $flattened"))
             assertEquals("", shell("settings put secure accessibility_enabled 1"))
@@ -385,6 +421,7 @@ class StrictForegroundProductFixtureTest {
             })
             val service = requireNotNull(SilentExecAccessibilityService.get())
             marker("actual_service_connected")
+            preConsentStage = PreConsentStage.SETTINGS
 
             val settings = AppSettings(ctx)
             settings.inferenceSource = InferenceSource.OFFLINE
@@ -393,15 +430,19 @@ class StrictForegroundProductFixtureTest {
             settings.activeModelFile = ""
             settings.onboardingReadinessShown = true
             settings.setLanguageAndApply("en")
+            trackPreConsent(PreConsentStage.FRESH_CHECKPOINT)
             assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+            trackPreConsent(PreConsentStage.HOST_LAUNCH)
             val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
             host = activity
+            trackPreConsent(PreConsentStage.HOST_VIEWMODEL)
             val vm = main {
                 ViewModelProvider(activity)[SilentExecSessionViewModel::class.java].also {
                     it.uiState.showPermissionsHub = false
                 }
             }
+            trackPreConsent(PreConsentStage.HOST_READY_AND_ROOT)
             assertTrue("Exact own activity foreground and owner ready", await(15_000L) {
                 main {
                     MainActivity.activeInstance === activity && activity.hasWindowFocus() &&
@@ -409,25 +450,32 @@ class StrictForegroundProductFixtureTest {
                         vm.hasRuntimeAdmission() && vm.chatState.historyLoaded
                 } && exactRoot(ctx.packageName) != null
             })
+            trackPreConsent(PreConsentStage.AGENT_NAVIGATION)
             compose.onNodeWithTag("silentexec_nav_agent").assertIsDisplayed().assertIsEnabled()
                 .performTouchInput { click() }
             assertTrue("Actual Agent destination", await(8_000L) {
                 main { vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.isAgentMode }
             })
+            trackPreConsent(PreConsentStage.DRAFT_EDIT)
             val editableDraft = compose.onNode(hasSetTextAction())
             editableDraft.assertIsDisplayed().performTextReplacement("Fixture retained draft")
             compose.waitForIdle()
+            trackPreConsent(PreConsentStage.DRAFT_IME)
             if (main { activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
                 back()
                 assertTrue(await(5_000L) { main {
                     activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false
                 } })
             }
+            trackPreConsent(PreConsentStage.DRAFT_VERIFY)
             assertEquals("Fixture retained draft", main { vm.chatState.composerText })
+            trackPreConsent(PreConsentStage.SYSTEM_HOME_IDENTITY)
             val homePackage = systemHomePackage()
+            trackPreConsent(PreConsentStage.LAUNCHER_LABEL)
             @Suppress("DEPRECATION")
             val appLabel = ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(ctx.packageName,0)).toString()
             assertTrue("Bounded exact own app label", appLabel.isNotBlank() && appLabel.length <= 80)
+            trackPreConsent(PreConsentStage.LAUNCHER_IDENTITY)
             @Suppress("DEPRECATION")
             val launcherMatches = ctx.packageManager.queryIntentActivities(
                 Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
@@ -436,6 +484,7 @@ class StrictForegroundProductFixtureTest {
             assertTrue("Exact unique own installed launcher label",
                 hostLauncher.packageName == ctx.packageName && hostLauncher.name == MainActivity::class.java.name &&
                     hostLauncher.enabled && hostLauncher.exported && hostLauncher.applicationInfo.enabled)
+            trackPreConsent(PreConsentStage.BASELINE_STATE)
             CrashDiagnosticStore.clearEvents()
             val initialModelLoad = PerformanceMetrics.modelLoadMs
             val initialToken = PerformanceMetrics.lastFirstTokenMs
@@ -486,26 +535,33 @@ class StrictForegroundProductFixtureTest {
             }
 
             fun prepare(): ArmedScope {
+                trackPreConsent(PreConsentStage.CAPTURE_HOST_READY)
                 assertTrue("Exact original host ready", await(8_000L) { hostFocused() })
+                trackPreConsent(PreConsentStage.CAPTURE_OPEN_UI)
                 touch("Inspect an app (read-only)")
                 compose.onNodeWithText("Read-only screen inspection").assertIsDisplayed()
+                trackPreConsent(PreConsentStage.CAPTURE_RESERVATION)
                 val reservation = ownedJob(activity, "captureReservation")
                 val session = currentCaptureSession()
                 assertTrue("Fresh open capture scope", session.isOpen() &&
                     seenScopes.none { it.session === session || it.reservation === reservation || it.work === reservation })
                 assertTrue("Whole-page owner blocks competing runtime work",
                     vm.agentModelWork.hasOutstandingWork() && reservation.isActive)
+                trackPreConsent(PreConsentStage.COMPETING_ADMISSION)
                 val probe = MainActivity::class.java.getDeclaredMethod("submitAgentUiGoal",
                     String::class.java, Boolean::class.javaPrimitiveType!!).apply { isAccessible = true }
                 // Test-only invocation of the actual ordinary admission wrapper.
                 // No fast routes, model file, launch phrase, target or action command.
                 assertEquals(false, main { probe.invoke(activity, "Fixture admission probe 742", true) })
+                trackPreConsent(PreConsentStage.PRECONSENT_NO_EFFECT)
                 noEffect(requireIdle = false)
+                trackPreConsent(PreConsentStage.APP_QUERY_EDIT)
                 val editable = compose.onNode(hasSetTextAction() and
                     (hasText("Exact app name or package") or hasAnyDescendant(hasText("Exact app name or package"))))
                 editable.assertIsDisplayed().performTouchInput { click() }
                 editable.performTextReplacement(alpha)
                 compose.waitForIdle()
+                trackPreConsent(PreConsentStage.QUERY_IME)
                 // Back closes an actual visible IME only; never blind Back.
                 if (main { activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
                     back()
@@ -513,25 +569,34 @@ class StrictForegroundProductFixtureTest {
                         main { activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false }
                     })
                 }
+                trackPreConsent(PreConsentStage.REVIEW_APP)
                 touch("Review app")
                 compose.waitUntil(10_000L) {
                     compose.onAllNodesWithText("Scoped Reader Fixture alpha", substring = false).fetchSemanticsNodes().size == 1
                 }
+                trackPreConsent(PreConsentStage.REVIEW_IDENTITY)
                 compose.onNodeWithText("Scoped Reader Fixture alpha", substring = false).assertIsDisplayed()
                 compose.onNodeWithText(alpha, substring = false).assertIsDisplayed()
                 compose.onNodeWithText("Allow one local inspection of this app?", substring = true).assertIsDisplayed()
+                trackPreConsent(PreConsentStage.REVIEW_COPY)
                 compose.onNodeWithText("Both matching screen observations must finish within 30 seconds of Start.", substring = true).assertIsDisplayed()
                 compose.onNodeWithText("Return here within 60 seconds of Start to see the count.", substring = true).assertIsDisplayed()
+                trackPreConsent(PreConsentStage.START_INSPECTION)
                 touch("Start read-only inspection")
+                trackPreConsent(PreConsentStage.ARMED_COPY)
                 compose.onNodeWithText("Switch to the selected app yourself now.", substring = true).assertIsDisplayed()
                 compose.onNodeWithText("Both observations must finish within 30 seconds of Start.", substring = true).assertIsDisplayed()
                 compose.onNodeWithText("Return here within 60 seconds of Start.", substring = true).assertIsDisplayed()
+                trackPreConsent(PreConsentStage.ARMED_WORKER)
                 val work = ownedJob(activity, "captureWork")
                 assertTrue("Capture is armed but not started while host is visible", !work.isActive && !work.isCompleted)
+                trackPreConsent(PreConsentStage.ARMED_HOST_ROOT)
                 assertTrue(hostFocused())
+                trackPreConsent(PreConsentStage.ARMED_SCOPE)
                 assertTrue("Same explicitly armed session and independently fresh worker",
                     currentCaptureSession() === session && session.isOpen() && work !== reservation &&
                         seenScopes.none { it.work === work || it.reservation === work })
+                trackPreConsent(PreConsentStage.ARMED_NO_EFFECT)
                 noEffect(requireIdle = false)
                 return ArmedScope(work, reservation, session).also { seenScopes.add(it) }
             }
@@ -628,6 +693,7 @@ class StrictForegroundProductFixtureTest {
 
             val launcher = prepare()
             marker("actual_launcher_visible_consent")
+            preConsentStage = null
             switchAndWait(launcher,alpha,recorded = true)
             launcherReturn()
             verifyCountAndClose(launcher,launcher = true)
@@ -696,6 +762,18 @@ class StrictForegroundProductFixtureTest {
             assertEquals(4,seenScopes.size)
             marker("actual_early_launcher_intent_no_count_closed")
             marker("actual_read_only_state_unchanged")
+        } catch (failure: Throwable) {
+            val stage = preConsentStage
+            if (stage != null) {
+                // Fixed failure-only enum; the original exception and strict
+                // receipt remain authoritative. No raw assertion or UI data.
+                runCatching {
+                    inst.sendStatus(2, Bundle().apply {
+                        putString("launcher_preconsent_stage", stage.name)
+                    })
+                }
+            }
+            throw failure
         } finally {
             host?.let { main { it.finish() } }
             val currentInfo = requireNotNull(ui.serviceInfo)

@@ -391,7 +391,7 @@ status_prefix="INSTRUMENTATION_STATUS: "
 code_prefix="INSTRUMENTATION_STATUS_CODE: "
 result_prefix="INSTRUMENTATION_RESULT: "
 terminal_prefix="INSTRUMENTATION_CODE: "
-allowed_status={"class","test","numtests","current","id","stream","stack","scoped_reader_fixture","foreground_capture_redacted"}
+allowed_status={"class","test","numtests","current","id","stream","stack","scoped_reader_fixture","foreground_capture_redacted","launcher_preconsent_stage"}
 grouped=[]
 group={}
 stream=[]
@@ -471,12 +471,49 @@ expected=[
     {"actual_read_only_state_unchanged"}]
 marks=[]
 redacted=False
+preconsent_stage=None
+allowed_preconsent={
+    "SETTINGS",
+    "FRESH_CHECKPOINT",
+    "HOST_LAUNCH",
+    "HOST_VIEWMODEL",
+    "HOST_READY_AND_ROOT",
+    "AGENT_NAVIGATION",
+    "DRAFT_EDIT",
+    "DRAFT_IME",
+    "DRAFT_VERIFY",
+    "SYSTEM_HOME_IDENTITY",
+    "LAUNCHER_LABEL",
+    "LAUNCHER_IDENTITY",
+    "BASELINE_STATE",
+    "CAPTURE_HOST_READY",
+    "CAPTURE_OPEN_UI",
+    "CAPTURE_RESERVATION",
+    "COMPETING_ADMISSION",
+    "PRECONSENT_NO_EFFECT",
+    "APP_QUERY_EDIT",
+    "QUERY_IME",
+    "REVIEW_APP",
+    "REVIEW_IDENTITY",
+    "REVIEW_COPY",
+    "START_INSPECTION",
+    "ARMED_COPY",
+    "ARMED_WORKER",
+    "ARMED_HOST_ROOT",
+    "ARMED_SCOPE",
+    "ARMED_NO_EFFECT",
+}
 for code,fields,stream,stack in grouped[1:-1]:
     if code!="2" or stream or stack: reject("MARKER_CODE")
     if set(fields)=={"scoped_reader_fixture"} and not redacted:
         mark=fields["scoped_reader_fixture"]
         if len(marks)>=len(expected) or mark not in expected[len(marks)]: reject("MARKER_ORDER")
         marks.append(mark)
+    elif held and set(fields)=={"launcher_preconsent_stage"} and not redacted:
+        if marks!=["actual_service_connected"] or fields["launcher_preconsent_stage"] not in allowed_preconsent:
+            reject("PRECONSENT_DIAGNOSTIC_SCHEMA")
+        preconsent_stage=fields["launcher_preconsent_stage"]
+        redacted=True
     elif held and set(fields)=={"foreground_capture_redacted"} and not redacted:
         diag=fields["foreground_capture_redacted"]
         if not re.fullmatch(r"phase=[A-Z_]+;reason=[A-Z_]+;denial=[A-Z_]+;stage=[A-Z_]+;platform_phase=[A-Z_]+;platform_reason=[A-Z_]+;lifecycle=[A-Z_]+;clear=[A-Z_]+;visible=[A-Z_]+",diag) or len(diag)>512:
@@ -515,8 +552,12 @@ else:
         reject("PASS_STATUS_STREAM")
     if len(result_lines)!=7 or not elapsed(result_lines[2]) or result_lines!=["","",result_lines[2],"","OK (1 test)","",""]:
         reject("PASS_RESULT_STREAM")
+if held and marks==["actual_service_connected"] and preconsent_stage is None:
+    reject("PRECONSENT_DIAGNOSTIC_REQUIRED")
 for mark in marks: print("SCOPED_READER_LAUNCHER_ACTUAL_"+mark)
 if held:
+    if preconsent_stage is not None:
+        print("SCOPED_READER_LAUNCHER_PRECONSENT_HOLD_STAGE_"+preconsent_stage)
     print("SCOPED_READER_LAUNCHER_ACTUAL_HOLD_NO_FALLBACK")
     raise SystemExit(1)
 print("SCOPED_READER_LAUNCHER_EXACT_TEST_RECEIPT_PASS")

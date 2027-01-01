@@ -3,7 +3,7 @@ name: Android strict launcher return lifecycle qualification
 on:
   push:
     branches:
-      - 'qual/pr93-launcher-return-7edc3adf-v1'
+      - 'qual/pr93-launcher-preconsent-cb974c93-v1'
     paths: ['.github/workflows/android-launcher-return-qualification.yml']
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   scoped-reader:
-    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/pr93-launcher-return-7edc3adf-v1' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/pr93-launcher-preconsent-cb974c93-v1' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -29,10 +29,10 @@ jobs:
           set -euo pipefail
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REPOSITORY" = tahadeab-ai/silent-exec
-          test "$GITHUB_REF" = refs/heads/qual/pr93-launcher-return-7edc3adf-v1
+          test "$GITHUB_REF" = refs/heads/qual/pr93-launcher-preconsent-cb974c93-v1
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          base=7edc3adf2fcea855819f7677d449d0b32e9c33ab
+          base=cb974c93d67c9c765da1867839a4f0428b0bcf6e
           test "$(git rev-parse HEAD^)" = "$base"
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
           test -z "$(git status --porcelain)"
@@ -41,16 +41,16 @@ jobs:
           from pathlib import Path
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
           head=os.environ["GITHUB_SHA"]
-          branch="refs/heads/qual/pr93-launcher-return-7edc3adf-v1"
+          branch="refs/heads/qual/pr93-launcher-preconsent-cb974c93-v1"
           assert event.get("before")=="0"*40 and event.get("after")==head and event.get("ref")==branch
           assert event.get("created") is True and event.get("deleted") is False
           assert os.environ["GITHUB_WORKFLOW_SHA"]==head
           assert os.environ["GITHUB_WORKFLOW_REF"]=="tahadeab-ai/silent-exec/.github/workflows/android-launcher-return-qualification.yml@"+branch
           PY
           cat > "$RUNNER_TEMP/foreground-expected-delta.txt" <<'EXACT'
-          A	.github/workflows/android-launcher-return-qualification.yml
-          A	android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
-          A	android-agent/tools/run_launcher_return_fixture.sh
+          M	.github/workflows/android-launcher-return-qualification.yml
+          M	android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
+          M	android-agent/tools/run_launcher_return_fixture.sh
           EXACT
           git diff --name-status --no-renames "$base" HEAD | LC_ALL=C sort > "$RUNNER_TEMP/foreground-actual-delta.txt"
           cmp "$RUNNER_TEMP/foreground-expected-delta.txt" "$RUNNER_TEMP/foreground-actual-delta.txt"
@@ -58,7 +58,7 @@ jobs:
           37b13f55d6bbbb4209914b1b2a027853a38db8ef .github/workflows/android-scoped-reader-regression.yml
           ae8baaf4661f091a0aa44b96165e75f233597e8c android-agent/app/build.gradle.kts
           ffcb4effddd939cfb4c8a6a1c3f328738a1b11c8 android-agent/app/src/androidTest/java/com/silentexec/android/ScopedStrictReaderFixtureTest.kt
-          ac3a8a3bd7cf212b7be8e7bca1f43cd546ed8d9c android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
+          0b38882f1bdbfc84f5955fd24dff6ea64c6d976d android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
           c23918038552d7be9b84f1e158e5f24c4ccd66f1 android-agent/app/src/main/AndroidManifest.xml
           684af3e4209de5ff2d08d9812b38708e9687c7e8 android-agent/app/src/main/java/com/silentexec/android/core/CrashDiagnosticStore.kt
           2fcc9c4473bf4a61d628b864d59fec8332e7e6b1 android-agent/app/src/main/java/com/silentexec/android/core/PerformanceMetrics.kt
@@ -90,7 +90,7 @@ jobs:
           c99f97449423e41b3d152e2af4cb576b580bb390 android-agent/gradle/wrapper/gradle-wrapper.properties
           d95bf6131dc41079a1665889f84d4cfec92a2bc1 android-agent/gradlew
           664989a80732192340bc0ffb24c53c41659b9356 android-agent/tools/build_scoped_reader_fixture_apks.sh
-          33bb91ceb987a964fc606ef25af992f23a98bd54 android-agent/tools/run_launcher_return_fixture.sh
+          aebd7d55df978f06d44e39098b1295d526a4c2a4 android-agent/tools/run_launcher_return_fixture.sh
           cab08b19870ac10db8902aa1c7e081cd844f29d0 android-agent/tools/run_scoped_reader_fixture.sh
           e4233c4e03a1f64b2a6bcda71fe1b80e373ad971 android-agent/tools/test_scoped_reader_cleanup.py
           EXACT
@@ -766,5 +766,5 @@ jobs:
           git diff --exit-code
           git diff --cached --exit-code
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD^)" = 7edc3adf2fcea855819f7677d449d0b32e9c33ab
+          test "$(git rev-parse HEAD^)" = cb974c93d67c9c765da1867839a4f0428b0bcf6e
           echo 'FOREGROUND_LAUNCHER_TRACKED_SOURCE_UNCHANGED'
