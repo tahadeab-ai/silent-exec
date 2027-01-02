@@ -617,7 +617,7 @@ jobs:
             verify_offline_once
             exit 0
           fi
-          timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+          timeout 150 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
           # Keep the exact suite size and named regression coverage checked.

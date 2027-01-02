@@ -100,6 +100,12 @@ import com.silentexec.android.exec.LocalLauncherLookupRequest
 import com.silentexec.android.exec.LocalLauncherReviewStamp
 import com.silentexec.android.exec.ConfirmedExplicitAppLaunch
 import com.silentexec.android.exec.AndroidExplicitAppLaunchDriver
+import com.silentexec.android.exec.AndroidStrictForegroundCapture
+import com.silentexec.android.exec.StrictForegroundCapturePermit
+import com.silentexec.android.exec.StrictCaptureOrigin
+import com.silentexec.android.exec.StrictCaptureSession
+import com.silentexec.android.exec.StrictCaptureLifecycleDiagnostic
+import com.silentexec.android.exec.StrictCaptureClearDiagnostic
 import com.silentexec.android.exec.AgentAdmissionDiagnostics
 import com.silentexec.android.exec.WhatsAppSearchPlanner
 import com.silentexec.android.exec.YouTubeSearchHarness
@@ -271,6 +277,16 @@ class MainActivity : AppCompatActivity() {
     private var localLaunchLookupWork: Job? = null
     private var activeExplicitLaunchConsent: AtomicBoolean? = null
     private var activeExplicitLaunchStop: AtomicBoolean? = null
+    private var capturePage by mutableStateOf<StrictCapturePage?>(null)
+    @Volatile private var captureSession: StrictCaptureSession? = null
+    private var captureReservation: Job? = null
+    private var captureStamp: LocalLauncherReviewStamp? = null
+    private var capturePermit: StrictForegroundCapturePermit? = null
+    private var captureService: SilentExecAccessibilityService? = null
+    private var captureInterruption = 0L
+    private var captureWork: Job? = null
+    private var captureExpiry: Job? = null
+    private var captureLookup: Job? = null
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
         return when {
@@ -510,8 +526,12 @@ class MainActivity : AppCompatActivity() {
             var observedRevision = initialRecoveryRevision
             TaskStateStore.checkpointRecoveryRevision.collect { revision ->
                 if (revision != observedRevision && ownedActivityInitialized && activeInstance === this@MainActivity &&
-                    !isDestroyed && sessionVm.hasRuntimeAdmission() && !uiState.isRunning) {
-                    reloadInterruptedTask()
+                    !isDestroyed && sessionVm.hasRuntimeAdmission()) {
+                    if (captureSession?.origin?.checkpointRevision != revision && captureSession != null) {
+                        captureSession?.noteClear(StrictCaptureClearDiagnostic.CHECKPOINT)
+                        clearStrictCapture()
+                    }
+                    if (!uiState.isRunning) reloadInterruptedTask()
                 }
                 observedRevision = revision
             }
@@ -530,8 +550,13 @@ class MainActivity : AppCompatActivity() {
                 themeMode = uiState.themeMode,
                 isArabic = uiState.isArabic
             ) {
-                SilentExecApp(
+                val capture = capturePage
+                if (capture != null) StrictCaptureScreen(
+                    page = capture, ar = uiState.isArabic, onReview = ::reviewStrictCaptureApp,
+                    onStart = ::armStrictCapture, onStop = ::clearStrictCapture
+                ) else SilentExecApp(
                     state = uiState,
+                    onOpenStrictCapture = ::openStrictCapture,
                     chatState = chatState,
                     showForegroundAgentApproval = foregroundAgentApprovalVisible,
                     onForegroundAgentDecision = ::resolveForegroundAgentDecision,
@@ -642,11 +667,11 @@ class MainActivity : AppCompatActivity() {
                         beforeLocalLaunchScopeMutation()
                         chatState.pendingAttachments.removeAll { it.id == id }
                     },
-                    onSetContextWindow = { nCtx -> beforeLocalLaunchScopeMutation(); updateContextWindow(nCtx) },
-                    onSetMaxOutputTokens = { maxTok -> beforeLocalLaunchScopeMutation(); updateMaxOutputTokens(maxTok) },
-                    onSetKvCacheQuant = { quant -> beforeLocalLaunchScopeMutation(); updateKvCacheQuant(quant) },
-                    onSetTemperature = { temp -> beforeLocalLaunchScopeMutation(); updateChatTemperature(temp) },
-                    onSetSystemPrompt = { sys -> beforeLocalLaunchScopeMutation(); updateChatSystemPrompt(sys) },
+                    onSetContextWindow = { nCtx -> if (capturePage == null) { beforeLocalLaunchScopeMutation(); updateContextWindow(nCtx) } },
+                    onSetMaxOutputTokens = { maxTok -> if (capturePage == null) { beforeLocalLaunchScopeMutation(); updateMaxOutputTokens(maxTok) } },
+                    onSetKvCacheQuant = { quant -> if (capturePage == null) { beforeLocalLaunchScopeMutation(); updateKvCacheQuant(quant) } },
+                    onSetTemperature = { temp -> if (capturePage == null) { beforeLocalLaunchScopeMutation(); updateChatTemperature(temp) } },
+                    onSetSystemPrompt = { sys -> if (capturePage == null) { beforeLocalLaunchScopeMutation(); updateChatSystemPrompt(sys) } },
                     onDownloadCustomModel = { release -> downloadCustomHuggingFaceModel(release) },
                     onImportLocalModel = { uri -> importLocalModelUri(uri) },
                     onSelectLocalEngine = onSelectLocalEngine@{
@@ -685,7 +710,8 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     checkpointCleanupRetryId = checkpointCleanupRetry?.id,
-                    onIsolateUnreadableCheckpoint = { shownId ->
+                    onIsolateUnreadableCheckpoint = isolate@{ shownId ->
+                        if (capturePage != null) return@isolate
                         beforeLocalLaunchScopeMutation()
                         if (ownedActivityInitialized && activeInstance === this && !isDestroyed &&
                             sessionVm.hasRuntimeAdmission() && !uiState.isRunning &&
@@ -713,7 +739,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     },
-                    onRetryCheckpointCleanup = { shownId ->
+                    onRetryCheckpointCleanup = retryCleanup@{ shownId ->
+                        if (capturePage != null) return@retryCleanup
                         beforeLocalLaunchScopeMutation()
                         if (ownedActivityInitialized && activeInstance === this && !isDestroyed &&
                             sessionVm.hasRuntimeAdmission() && !uiState.isRunning &&
@@ -729,7 +756,8 @@ class MainActivity : AppCompatActivity() {
                             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                         }
                     },
-                    onResumeInterruptedTask = { shown ->
+                    onResumeInterruptedTask = resumeTask@{ shown ->
+                        if (capturePage != null) return@resumeTask
                         beforeLocalLaunchScopeMutation()
                         if (!uiState.isRunning) {
                             reloadInterruptedTask()
@@ -744,6 +772,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     onDismissResumableTask = dismissTask@{ shown ->
+                        if (capturePage != null) return@dismissTask
                         if (shown.isStrictGenericReviewOnly()) {
                             // A stale presentation cannot retire a new run's
                             // checkpoint or dismiss one while its worker drains.
@@ -799,7 +828,7 @@ class MainActivity : AppCompatActivity() {
                         else if (appUpdateAutomatic) appUpdateJob?.cancel()
                     },
                     voiceController = voiceController,
-                    onReadAloud = { text -> voiceController?.speak(text) }
+                    onReadAloud = { text -> if (capturePage == null) voiceController?.speak(text) }
                 )
             }
         }
@@ -829,13 +858,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onResume() {
+        // Revoke read authority before doing foreground lifecycle work.
+        if (ownedActivityInitialized) returnStrictCapture()
         super.onResume()
-        if (ownedActivityInitialized) refreshOwnedForeground()
+        if (ownedActivityInitialized) {
+            refreshOwnedForeground()
+        }
     }
 
     override fun onPostResume() {
         super.onPostResume()
         incomingReviewForeground = true
+        publishStrictCaptureReturn()
         showIncomingReview()
     }
 
@@ -885,7 +919,14 @@ class MainActivity : AppCompatActivity() {
         super.onWindowFocusChanged(hasFocus)
         // Admission is not retained after leaving our actual host window.
         // A target launch may itself remove focus only after the core claim.
-        if (!hasFocus) invalidateExplicitLaunchConsent()
+        if (!hasFocus) {
+            invalidateExplicitLaunchConsent()
+            if (capturePage != null && capturePage !is StrictCapturePage.Armed &&
+                capturePage !is StrictCapturePage.Away) {
+                captureSession?.noteClear(StrictCaptureClearDiagnostic.FOCUS)
+                clearStrictCapture()
+            }
+        } else publishStrictCaptureReturn()
         pendingLocalLaunchReview?.let { review ->
             if (!review.focusFence.hostFocusChanged(hasFocus))
                 releaseLocalLaunchReview(review, cancelWork = true)
@@ -893,6 +934,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        leaveStrictCapture()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         // Remove only the foreground presentation; leaving the app does not decide the pending action.
@@ -913,6 +955,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        clearStrictCapture()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         super.onNewIntent(intent)
@@ -949,6 +992,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        clearStrictCapture()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
@@ -1140,6 +1184,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun submitAgentUiGoal(goal: String, freshComposerSend: Boolean): Boolean {
+        if (capturePage != null) return false
         // Keep Ara-Reason a chat-only model. A new explicit app launch must
         // never silently turn into a chat request/model fallback.
         val localExplicit = settings.inferenceSource == InferenceSource.OFFLINE &&
@@ -1151,7 +1196,7 @@ class MainActivity : AppCompatActivity() {
         return runAgentGoal(goal, freshComposerSend = freshComposerSend)
     }
 
-    private fun localLaunchScope(): LocalLauncherConfirmationScope {
+    private fun localLaunchScope(allowCaptureOwnedWork: Boolean = false): LocalLauncherConfirmationScope {
         val checkpoint = when (TaskStateStore.freshLocalLaunchAdmission(this)) {
             FreshLocalLaunchAdmission.EMPTY -> LocalLauncherConfirmationScope.Checkpoint.EMPTY
             FreshLocalLaunchAdmission.OCCUPIED -> LocalLauncherConfirmationScope.Checkpoint.OCCUPIED
@@ -1173,8 +1218,11 @@ class MainActivity : AppCompatActivity() {
             composerModeReviewed = !chatState.requiresComposerModeReview,
             attachmentsEmpty = chatState.pendingAttachments.isEmpty(),
             runtimeIdle = !uiState.isRunning && activeEngine == null &&
-                !sessionVm.agentModelWork.blocksRuntimeMutation(false,
-                    chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork) &&
+                !chatState.isStreaming && !chatState.isModelLoading &&
+                !sessionVm.chatModelWork.hasOutstandingWork() &&
+                !(if (allowCaptureOwnedWork) sessionVm.agentModelWork.hasOutstandingWorkExcept(
+                    captureReservation, captureLookup, captureWork)
+                else sessionVm.agentModelWork.hasOutstandingWork()) &&
                 sessionVm.pendingIncomingDraft.review == null &&
                 incomingReviewDialog?.isShowing != true && cloudAttachmentConfirmation?.isShowing != true &&
                 historyRecoveryConfirmation?.isShowing != true && appUpdateConsent?.isShowing != true &&
@@ -1184,6 +1232,237 @@ class MainActivity : AppCompatActivity() {
             serviceConnected = SilentExecAccessibilityService.get() != null,
             mutationRevision = localLaunchMutationRevision
         )
+    }
+
+    private fun strictCaptureOrigin(scope: LocalLauncherConfirmationScope) = StrictCaptureOrigin(
+        scope.sessionId, scope.mutationRevision, TaskStateStore.checkpointRecoveryRevision.value,
+        scope.source.name, scope.mode.name
+    )
+
+    // Main-thread scope only. The worker never reads Compose or settings.
+    private fun strictCaptureAdmission(session: StrictCaptureSession? = null,
+                                       requireForeground: Boolean = true): Boolean {
+        if (!ownedActivityInitialized || checkpointIsolationJob?.isCompleted == false ||
+            uiState.isTestingConnection || pendingLocalLaunchReview != null ||
+            localLaunchLookupWork?.isCompleted == false ||
+            activeExplicitLaunchConsent != null || activeExplicitLaunchStop != null ||
+            FloatingBubbleService.isRunning()) return false
+        if (requireForeground && !hasWindowFocus()) return false
+        val scope = localLaunchScope(allowCaptureOwnedWork = session != null)
+        return scope.currentOwner && (!requireForeground || scope.resumed) && scope.agentMode &&
+            scope.runtimeIdle && scope.historyReady && scope.composerModeReviewed && scope.attachmentsEmpty &&
+            scope.sessionId.isNotBlank() && scope.mutationRevision >= 0L &&
+            scope.mutationRevision < Long.MAX_VALUE &&
+            scope.source == InferenceSource.OFFLINE && scope.mode == ExecutionMode.INTERACTIVE &&
+            scope.checkpoint == LocalLauncherConfirmationScope.Checkpoint.EMPTY &&
+            scope.serviceConnected && uiState.activeTab == AgentTab.AGENT &&
+            (session == null || (captureSession === session && captureReservation?.isActive == true &&
+                session.matches(strictCaptureOrigin(scope))))
+    }
+
+    // Read-only storage check under the TaskStateStore monitor. Main publishes
+    // origin once and revokes before settings, session, or ownership changes.
+    private fun strictCaptureWorkerCurrent(session: StrictCaptureSession, vm: SilentExecSessionViewModel,
+                                           app: Context): Boolean =
+        session.isOpen() && vm.hasRuntimeAdmission() && activeInstance === this &&
+            synchronized(TaskStateStore) {
+                TaskStateStore.checkpointRecoveryRevision.value == session.origin.checkpointRevision &&
+                    TaskStateStore.freshLocalLaunchAdmission(app) == FreshLocalLaunchAdmission.EMPTY
+            } && session.isOpen()
+
+    private fun openStrictCapture() {
+        if (!strictCaptureAdmission()) {
+            localLaunchNotice("Read-only capture requires an idle, offline interactive Agent, screen access and a stopped floating bubble.",
+                "يتطلب الفحص وكيلًا محليًا تفاعليًا غير مشغول وصلاحية الشاشة وإيقاف الفقاعة العائمة.")
+            return
+        }
+        // Own the runtime from Select through Close, even after either real
+        // worker has drained. Each worker separately reserves its actual lifetime.
+        val session = StrictCaptureSession(strictCaptureOrigin(localLaunchScope()))
+        val reservation = Job()
+        if (!sessionVm.agentModelWork.track(reservation)) { reservation.cancel(); return }
+        captureReservation = reservation
+        captureSession = session
+        if (!strictCaptureAdmission(session)) { clearStrictCapture(); return }
+        capturePage = StrictCapturePage.Select
+    }
+
+    private fun reviewStrictCaptureApp(name: String) {
+        val session = captureSession ?: return
+        if (capturePage != StrictCapturePage.Select || !strictCaptureAdmission(session)) return
+        capturePage = StrictCapturePage.Reviewing
+        val app = applicationContext
+        val work = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            val reviewed = withContext(Dispatchers.IO) {
+                if (!AndroidStrictForegroundCapture.singleUnlockedProfile(app))
+                    null to true
+                else AndroidStrictForegroundCapture.review(app, name) to false
+            }
+            if (captureSession !== session || capturePage != StrictCapturePage.Reviewing) return@launch
+            if (!strictCaptureAdmission(session)) { clearStrictCapture(); return@launch }
+            val stamp = reviewed.first
+            if (stamp == null) capturePage = StrictCapturePage.Failed(reviewed.second)
+            else {
+                captureStamp = stamp
+                capturePage = StrictCapturePage.Review(stamp.displayedLabel, stamp.identity.packageName)
+            }
+        }
+        captureLookup = work
+        if (sessionVm.agentModelWork.track(work)) work.start()
+        else { work.cancel(); clearStrictCapture() }
+    }
+
+    private fun armStrictCapture() {
+        val session = captureSession ?: return
+        if (capturePage !is StrictCapturePage.Review || !strictCaptureAdmission(session)) return
+        val stamp = captureStamp ?: return
+        if (!AndroidStrictForegroundCapture.singleUnlockedProfile(applicationContext)) {
+            session.noteLifecycle(StrictCaptureLifecycleDiagnostic.ARM_PROFILE_DENIED)
+            failStrictCapture(true)
+            return
+        }
+        val service = SilentExecAccessibilityService.get() ?: return
+        val interruption = service.scopedCaptureInterruptionRevision()
+        val permit = StrictForegroundCapturePermit(session, SystemClock::elapsedRealtime)
+        val app = applicationContext
+        val vm = sessionVm
+        val work = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            val result = withContext(Dispatchers.IO) {
+                AndroidStrictForegroundCapture.capture(app, service, stamp, permit,
+                    interruption) { strictCaptureWorkerCurrent(session, vm, app) }
+            }
+            // No screen data or success publication while the host is away.
+            if (capturePermit === permit && !result) permit.stop()
+        }
+        if (!sessionVm.agentModelWork.track(work)) { work.cancel(); clearStrictCapture(); return }
+        capturePermit = permit
+        captureService = service
+        captureInterruption = interruption
+        captureWork = work
+        capturePage = StrictCapturePage.Armed
+        session.noteLifecycle(StrictCaptureLifecycleDiagnostic.ARMED)
+        captureExpiry = lifecycleScope.launch {
+            delay(StrictForegroundCapturePermit.CAPTURE_MS)
+            if (capturePermit === permit && capturePage == StrictCapturePage.Armed) {
+                session.noteClear(StrictCaptureClearDiagnostic.EXPIRY)
+                clearStrictCapture()
+            }
+            // Remaining time is only for manual return, never more screen reads.
+            delay(StrictForegroundCapturePermit.RETURN_MS - StrictForegroundCapturePermit.CAPTURE_MS)
+            if (capturePermit === permit) {
+                session.noteClear(StrictCaptureClearDiagnostic.EXPIRY)
+                clearStrictCapture()
+            }
+        }
+    }
+
+    private fun leaveStrictCapture() {
+        val permit = capturePermit
+        val session = captureSession
+        if (capturePage == StrictCapturePage.Armed && session != null &&
+            strictCaptureAdmission(session, requireForeground = false) && permit != null && permit.leave()) {
+            capturePage = StrictCapturePage.Away
+            session.noteLifecycle(StrictCaptureLifecycleDiagnostic.AWAY)
+            captureWork?.start()
+        } else if (capturePage != null) {
+            session?.noteLifecycle(StrictCaptureLifecycleDiagnostic.LEAVE_DENIED)
+            clearStrictCapture()
+        }
+    }
+
+    private fun returnStrictCapture() {
+        if (capturePage != StrictCapturePage.Away) return
+        val permit = capturePermit
+        // This is the first operation at host return. It revokes further reads
+        // even when the profile or service check subsequently blocks or fails.
+        val count = permit?.returned()
+        val profile = AndroidStrictForegroundCapture.singleUnlockedProfile(applicationContext)
+        val service = captureService
+        val session = captureSession
+        val safe = session != null && strictCaptureAdmission(session, requireForeground = false) &&
+            service != null && SilentExecAccessibilityService.get() === service &&
+            captureInterruption == service.scopedCaptureInterruptionRevision() && profile
+        if (!safe || count == null) {
+            session?.noteLifecycle(if (count == null) StrictCaptureLifecycleDiagnostic.RETURN_NO_COUNT
+                else StrictCaptureLifecycleDiagnostic.RETURN_SCOPE_OR_SERVICE_DENIED)
+            failStrictCapture(!profile)
+        } else {
+            capturePage = StrictCapturePage.Returning
+            session?.noteLifecycle(StrictCaptureLifecycleDiagnostic.RETURNING)
+        }
+    }
+
+    private fun publishStrictCaptureReturn() {
+        if (capturePage != StrictCapturePage.Returning) return
+        if (!hasWindowFocus() || lifecycle.currentState != Lifecycle.State.RESUMED) {
+            captureSession?.noteLifecycle(StrictCaptureLifecycleDiagnostic.PUBLICATION_WAIT_FOCUS)
+            return
+        }
+        val permit = capturePermit
+        val service = captureService
+        val count = permit?.returnedCount()
+        val session = captureSession
+        val profile = AndroidStrictForegroundCapture.singleUnlockedProfile(applicationContext)
+        if (count == null || session == null || !strictCaptureAdmission(session) ||
+            service == null || SilentExecAccessibilityService.get() !== service ||
+            captureInterruption != service.scopedCaptureInterruptionRevision() || !profile) {
+            session?.noteLifecycle(StrictCaptureLifecycleDiagnostic.PUBLICATION_SCOPE_DENIED)
+            failStrictCapture(!profile)
+        } else {
+            // Linearize this count-only publication against an external Stop.
+            // No Compose reads in the worker; the main-thread scope was just checked.
+            val scope = localLaunchScope(allowCaptureOwnedWork = true)
+            if (!scope.currentOwner || !scope.resumed || !scope.runtimeIdle ||
+                scope.checkpoint != LocalLauncherConfirmationScope.Checkpoint.EMPTY ||
+                !session.publishIfCurrent(
+                    strictCaptureOrigin(scope),
+                    checkpointMonitor = TaskStateStore,
+                    checkpointCurrent = {
+                        // Same monitor as checkpoint save/cleanup and recovery revision.
+                        // No store -> session lock acquisition anywhere in this feature.
+                        TaskStateStore.checkpointRecoveryRevision.value == session.origin.checkpointRevision &&
+                            TaskStateStore.freshLocalLaunchAdmission(applicationContext) == FreshLocalLaunchAdmission.EMPTY
+                    }
+                ) {
+                    if (permit?.returnedCount() != count) false
+                    else {
+                        captureStamp = null
+                        capturePage = StrictCapturePage.Result(count)
+                        true
+                    }
+                }) {
+                session.noteLifecycle(StrictCaptureLifecycleDiagnostic.PUBLICATION_FENCE_DENIED)
+                failStrictCapture(false)
+            } else session.noteLifecycle(StrictCaptureLifecycleDiagnostic.PUBLISHED)
+        }
+    }
+
+    // Failure keeps the page reservation until Close; no further reads.
+    private fun failStrictCapture(profiles: Boolean) {
+        capturePermit?.stop()
+        captureStamp = null
+        captureLookup?.cancel()
+        captureWork?.cancel()
+        capturePage = StrictCapturePage.Failed(profiles)
+    }
+
+    private fun clearStrictCapture() {
+        captureSession?.revoke()
+        captureSession?.noteClear(StrictCaptureClearDiagnostic.GENERIC)
+        captureSession = null
+        capturePermit?.stop()
+        capturePermit = null
+        captureService = null
+        captureStamp = null
+        captureLookup?.cancel()
+        captureLookup = null
+        captureWork?.cancel()
+        captureWork = null
+        captureExpiry?.cancel()
+        captureExpiry = null
+        capturePage = null
+        captureReservation?.cancel()
+        captureReservation = null
     }
 
     private fun invalidateExplicitLaunchConsent() {
@@ -1200,6 +1479,8 @@ class MainActivity : AppCompatActivity() {
     // than rely on a Compose snapshotFlow that may coalesce A -> B -> A.
     // Do not call for the intentional post-consent composer clear.
     private fun beforeLocalLaunchScopeMutation() {
+        captureSession?.noteClear(StrictCaptureClearDiagnostic.MUTATION)
+        clearStrictCapture()
         if (localLaunchMutationRevision < Long.MAX_VALUE) localLaunchMutationRevision++
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
@@ -1639,7 +1920,7 @@ class MainActivity : AppCompatActivity() {
         freshComposerSend: Boolean = false,
         confirmedLaunch: ConfirmedExplicitAppLaunch? = null
     ): Boolean {
-        if (!sessionVm.hasRuntimeAdmission()) return false
+        if (!sessionVm.hasRuntimeAdmission() || capturePage != null) return false
         // Do not admit a new Agent while this Activity is isolating its checkpoint.
         if (checkpointIsolationJob?.isCompleted == false) return false
         // Reserved internal recovery token is never a runnable composer goal.
@@ -2239,6 +2520,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun cancelAgentLoop() {
+        // External Stop may arrive off-main. Revoke immediately, then retire UI
+        // and its reservation on main; a stale owner does not grant new work.
+        captureSession?.revoke()
         postOwned { stopAgent() }
     }
 
@@ -2252,6 +2536,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopAgent(reason: String? = null) {
+        clearStrictCapture()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
@@ -2301,6 +2586,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVoiceButtonClicked() {
+        if (capturePage != null) return
         beforeLocalLaunchScopeMutation()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -2351,6 +2637,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun testCloudConnection() {
+        if (capturePage != null) return
         val revision = uiState.beginProviderTest() ?: return
         // Capture on the UI thread: a later settings edit does not change an
         // already dispatched request or what the connection receipt proves.
@@ -3418,6 +3705,7 @@ class MainActivity : AppCompatActivity() {
 
     @androidx.annotation.MainThread
     internal fun regenerateChatMessage(assistantMsgId: String) {
+        if (capturePage != null) return
         beforeLocalLaunchScopeMutation()
         if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
         if (!requireChatHistory()) return
@@ -3479,6 +3767,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendChatMessage(userText: String, confirmedCloudAttachments: Boolean = false) {
+        if (capturePage != null) return
         beforeLocalLaunchScopeMutation()
         if (activeInstance !== this || isDestroyed) return
         if (chatState.requiresComposerModeReview) {
@@ -3699,7 +3988,8 @@ class MainActivity : AppCompatActivity() {
         attachmentEvidence: ChatAttachmentEvidenceBatch? = null,
         freshAttachmentImages: Boolean = false
     ) {
-        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed || !chatState.historyLoaded) return
+        if (capturePage != null || !sessionVm.hasRuntimeAdmission() || activeInstance !== this ||
+            isDestroyed || !chatState.historyLoaded) return
         val requestCancelled = AtomicBoolean(false)
         chatCancelled = requestCancelled
         val assistantMsgId = UUID.randomUUID().toString()
@@ -4128,7 +4418,8 @@ private fun SilentExecApp(
     voiceController: VoiceController? = null,
     onReadAloud: (String) -> Unit = {},
     onSendComposerGoal: (String) -> Boolean = onSendGoal,
-    onBeforeScopeMutation: () -> Unit = {}
+    onBeforeScopeMutation: () -> Unit = {},
+    onOpenStrictCapture: () -> Unit = {}
 ) {
     val ar = state.isArabic
     val foregroundPrompt = state.activeTakeOverPrompt.takeIf { showForegroundAgentApproval && state.isRunning }
@@ -4166,6 +4457,12 @@ private fun SilentExecApp(
         modifier = Modifier.imePadding(),
         topBar = {
             if (state.isRunning && !stopInChatToolbar) CompactAgentStopBar(isArabic = ar, onStop = onStop)
+            else if (selectedTab == AgentTab.AGENT && !state.isRunning && !typing && !blockingModal) {
+                FilledTonalButton(onClick = onOpenStrictCapture, modifier = Modifier.statusBarsPadding()
+                    .fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(if (ar) "فحص تطبيق (قراءة فقط)" else "Inspect an app (read-only)")
+                }
+            }
         },
         bottomBar = {
             // The composer keeps its space when the IME is visible.
