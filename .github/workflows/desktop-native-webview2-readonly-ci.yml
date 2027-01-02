@@ -1,0 +1,649 @@
+name: Desktop native WebView2 read-only host qualification
+
+on:
+  push:
+    branches: ['qual/desktop-native-webview2-host-758d2457-v1']
+    paths: ['.github/workflows/desktop-native-webview2-readonly-ci.yml']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  native-webview2-readonly:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-native-webview2-host-758d2457-v1' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
+    runs-on: windows-2022
+    timeout-minutes: 40
+    concurrency:
+      group: silentexec-native-webview2-host-758d2457-v1
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact qualification candidate, no persisted credentials
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify direct parent and exact reviewed source paths
+        id: initial
+        shell: pwsh
+        run: |
+          $base = '758d24572727806ac15f16e12cba6ab51ed75376'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Exact checkout head required' }
+          $parent = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact direct parent required' }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+          if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
+              $event['created'] -isnot [bool] -or !$event['created'] -or
+              $event['deleted'] -isnot [bool] -or $event['deleted'] -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-webview2-host-758d2457-v1' -or
+              $event['sender']['login'] -cne 'tahadeab-ai' -or $event['sender']['id'] -ne 298242713 -or
+              $env:GITHUB_REPOSITORY -cne 'tahadeab-ai/silent-exec' -or
+              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-webview2-host-758d2457-v1' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_WORKFLOW_SHA -cne $head -or
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-webview2-readonly-ci.yml@refs/heads/qual/desktop-native-webview2-host-758d2457-v1') { throw 'Exact first owner branch creation HOLD' }
+          $mainPath = 'desktop-app/src-tauri/src/main.rs'
+          $mainPreimage = (git rev-parse --verify "${base}:$mainPath").Trim()
+          if ($LASTEXITCODE -ne 0 -or $mainPreimage -cne '9442074d1eb6f62b7b38d5188d277880488b7638') { throw 'Exact prior main required' }
+          $added = @('desktop-app/src-tauri/src/native_webview2_gate.rs','desktop-app/src-tauri/src/native_webview2_host.rs','desktop-app/ui/tests/native_webview2_readonly.cpp','.github/workflows/desktop-native-webview2-readonly-ci.yml')
+          foreach ($path in $added) {
+            $old = @(git ls-tree $base -- $path)
+            if ($LASTEXITCODE -ne 0 -or $old.Count -ne 0) { throw 'Exact new path required' }
+          }
+          $allowed = @("M`tdesktop-app/src-tauri/src/main.rs","A`tdesktop-app/src-tauri/src/native_webview2_gate.rs","A`tdesktop-app/src-tauri/src/native_webview2_host.rs","A`tdesktop-app/ui/tests/native_webview2_readonly.cpp","A`t.github/workflows/desktop-native-webview2-readonly-ci.yml")
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) { throw 'Unexpected source change' }
+          $unchanged = [ordered]@{
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/src-tauri/Cargo.toml" = "a31ac96f324c03eb769fd3f8162a8e6a975859bb"
+            "desktop-app/src-tauri/tauri.conf.json" = "59473b506418a7a7d62fd710178a99d9e8bbc9db"
+            "desktop-app/src-tauri/src/history_writer.rs" = "298a47300d314f6e88721bb022e5fdf34d97ff44"
+            "desktop-app/src-tauri/src/local_chat.rs" = "5bda66b601b2a0fc9f5a3f6415d274f7b082fe06"
+            "desktop-app/src-tauri/src/local_chat_attachment.rs" = "b0df24a4d59c52c48734c49aadc4f978ae99fc7d"
+            "desktop-app/ui/package.json" = "0800ffc4ca7409a7110474703bffc93200aee668"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/ui/src/App.tsx" = "5e1cf4e3bf4d9ebab59df89761f66b0a269dcd06"
+            "desktop-app/ui/src/components/Sidebar.tsx" = "02b698079028e8d22193ae01a7de6680479e8ed0"
+            "desktop-app/ui/src/views/ChatView.tsx" = "a525d9a2f3fe81fec4adcae2ed8b290df27a263d"
+            "core-rust/crates/silent-exec-pc/src/config.rs" = "dab6255688170270b70f8f763036ddcd308ea46d"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            ".github/workflows/desktop-ci.yml" = "ff1b93088382e3a8ec48fd1407e7b2e1ee1ff66b"
+            ".gitignore" = "0ec10d365e9851859624dbf3cdea3b996fd769e0"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "735887ffed573f74ee7e50e2853752e4ded27a79"
+            "desktop-app/ui/src/views/AgentView.tsx" = "89189413972fbfa5978151b62a40374d8a7d5cd5"
+            "desktop-app/src-tauri/build.rs" = "261851f6b60e0ae6f244b5469289870facc8c997"
+            "desktop-app/ui/index.html" = "53aa601d33fa73024bc57e4da1cf08feff688336"
+            "desktop-app/ui/src/main.tsx" = "9b67590a0691533907c66b9af18228a5e4310fd3"
+            "desktop-app/ui/src/index.css" = "1576e41135a777fbd5d9395e8dc2e13e686ba8b2"
+            "desktop-app/ui/tailwind.config.js" = "29acafaa375f74e4cefea3451804b96dbe900cfb"
+          }
+          $expected = [ordered]@{
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/src-tauri/Cargo.toml" = "a31ac96f324c03eb769fd3f8162a8e6a975859bb"
+            "desktop-app/src-tauri/tauri.conf.json" = "59473b506418a7a7d62fd710178a99d9e8bbc9db"
+            "desktop-app/src-tauri/src/history_writer.rs" = "298a47300d314f6e88721bb022e5fdf34d97ff44"
+            "desktop-app/src-tauri/src/local_chat.rs" = "5bda66b601b2a0fc9f5a3f6415d274f7b082fe06"
+            "desktop-app/src-tauri/src/local_chat_attachment.rs" = "b0df24a4d59c52c48734c49aadc4f978ae99fc7d"
+            "desktop-app/ui/package.json" = "0800ffc4ca7409a7110474703bffc93200aee668"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/ui/src/App.tsx" = "5e1cf4e3bf4d9ebab59df89761f66b0a269dcd06"
+            "desktop-app/ui/src/components/Sidebar.tsx" = "02b698079028e8d22193ae01a7de6680479e8ed0"
+            "desktop-app/ui/src/views/ChatView.tsx" = "a525d9a2f3fe81fec4adcae2ed8b290df27a263d"
+            "core-rust/crates/silent-exec-pc/src/config.rs" = "dab6255688170270b70f8f763036ddcd308ea46d"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            ".github/workflows/desktop-ci.yml" = "ff1b93088382e3a8ec48fd1407e7b2e1ee1ff66b"
+            ".gitignore" = "0ec10d365e9851859624dbf3cdea3b996fd769e0"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "735887ffed573f74ee7e50e2853752e4ded27a79"
+            "desktop-app/ui/src/views/AgentView.tsx" = "89189413972fbfa5978151b62a40374d8a7d5cd5"
+            "desktop-app/src-tauri/build.rs" = "261851f6b60e0ae6f244b5469289870facc8c997"
+            "desktop-app/ui/index.html" = "53aa601d33fa73024bc57e4da1cf08feff688336"
+            "desktop-app/ui/src/main.tsx" = "9b67590a0691533907c66b9af18228a5e4310fd3"
+            "desktop-app/ui/src/index.css" = "1576e41135a777fbd5d9395e8dc2e13e686ba8b2"
+            "desktop-app/ui/tailwind.config.js" = "29acafaa375f74e4cefea3451804b96dbe900cfb"
+            "desktop-app/src-tauri/src/main.rs" = "95cf6cfb403995a355fad4aaaadaceaa730ebcd9"
+            "desktop-app/src-tauri/src/native_webview2_gate.rs" = "87925ba448e8c409768f277ab5f08384917e100a"
+            "desktop-app/src-tauri/src/native_webview2_host.rs" = "4a0d07fab54e84c1f753da88973d0679dae31fe0"
+            "desktop-app/ui/tests/native_webview2_readonly.cpp" = "06ec40aef2dc09f6c86f6b1ad5756c8834710092"
+          }
+          if ($unchanged.Count -ne 22 -or $expected.Count -ne 26) { throw 'Exact pin count differs' }
+          foreach ($entry in $unchanged.GetEnumerator()) {
+            $prior = (git rev-parse --verify "${base}:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $prior -cne $entry.Value) { throw 'Exact unchanged preimage differs' }
+          }
+          foreach ($entry in $expected.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact source pin differs' }
+            $item = Get-Item -LiteralPath $entry.Key -Force -ErrorAction Stop
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Plain tracked file required' }
+            $working = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $working -cne $entry.Value) { throw 'Exact working source differs' }
+          }
+          $workflowPath = '.github/workflows/desktop-native-webview2-readonly-ci.yml'
+          $workflowBlob = (git rev-parse --verify "HEAD:$workflowPath").Trim()
+          if ($LASTEXITCODE -ne 0 -or $workflowBlob -cnotmatch '^[0-9a-f]{40}$') { throw 'Exact workflow identity HOLD' }
+          $workflowItem = Get-Item -LiteralPath $workflowPath -Force -ErrorAction Stop
+          if ($workflowItem.PSIsContainer -or ($workflowItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Plain workflow required' }
+          $workflowWorking = (git hash-object --path="$workflowPath" "$workflowPath").Trim()
+          if ($LASTEXITCODE -ne 0 -or $workflowWorking -cne $workflowBlob) { throw 'Exact workflow working source HOLD' }
+          git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked source HOLD' }
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Staged source HOLD' }
+          $status = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $status.Count -ne 0) { throw 'Untracked source HOLD' }
+          $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
+          $trackedCache = @(git ls-files -- $cache)
+          if ($LASTEXITCODE -ne 0 -or $trackedCache.Count -ne 0) { throw 'Frontend cache must not be tracked' }
+          git check-ignore -q -- $cache
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend cache ignore HOLD' }
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_EXACT_SOURCE_PASS delta=5 pins=26'
+
+      - name: Compile exact installed x64 Windows SDK supervisor
+        id: probe
+        shell: pwsh
+        run: |
+          $temp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction Stop
+          if (!$temp.PSIsContainer -or ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Private fixture temp unavailable' }
+          $folder = Join-Path $temp.FullName 'silentexec-webview2-compiler-758d2457'
+          if (Test-Path -LiteralPath $folder) { throw 'Fresh harness build directory required' }
+          New-Item -ItemType Directory -Path $folder -ErrorAction Stop | Out-Null
+          $probe = Join-Path $folder 'native_webview2_readonly.exe'
+          $object = Join-Path $folder 'native_webview2_readonly.obj'
+          $source = (Resolve-Path -LiteralPath 'desktop-app/ui/tests/native_webview2_readonly.cpp').Path
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Installed Visual Studio discovery unavailable' }
+          $install = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.Windows11SDK.26100 -property installationPath)
+          if ($LASTEXITCODE -ne 0 -or $install.Count -ne 1 -or !(Test-Path -LiteralPath $install[0] -PathType Container)) { throw 'Installed C++ toolchain required' }
+          $vcvars = Join-Path $install[0] 'VC/Auxiliary/Build/vcvars64.bat'
+          if (!(Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'Installed x64 toolchain unavailable' }
+          foreach ($value in @($vcvars,$probe,$object,$source)) { if ($value -match '[^\x20-\x7E]|[\r\n"&|<>^%!]') { throw 'Unexpected compiler path syntax' } }
+          $batch = Join-Path $folder 'compile-supervisor.cmd'
+          if ((Test-Path -LiteralPath $batch) -or $batch -match '[^\x20-\x7E]|[\r\n"&|<>^%!]') { throw 'Fresh compiler batch required' }
+          # Windows-2022 officially includes SDK 10.0.26100.0. Select it
+          # explicitly, then reject fallback/architecture drift in the same
+          # vcvars process. Only fixed numeric SDK/toolset receipt is emitted.
+          $script = @(
+            '@echo off',
+            ('call "' + $vcvars + '" 10.0.26100.0 >nul'),
+            'if errorlevel 1 exit /b 20',
+            'if /I not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 21',
+            'if /I not "%VSCMD_ARG_TGT_ARCH%"=="x64" exit /b 22',
+            'if not exist "%VCToolsInstallDir%bin\Hostx64\x64\cl.exe" exit /b 23',
+            'echo SILENTEXEC_NATIVE_WEBVIEW2_SDK_SELECTED windows=10.0.26100.0 msvc=%VCToolsVersion% arch=x64',
+            ('"%VCToolsInstallDir%bin\Hostx64\x64\cl.exe" /nologo /std:c++17 /EHsc /O2 /DUNICODE /D_UNICODE /Fe:"' + $probe + '" /Fo:"' + $object + '" "' + $source + '"'),
+            'exit /b %errorlevel%'
+          )
+          [IO.File]::WriteAllLines($batch,$script,[Text.Encoding]::ASCII)
+          Push-Location -LiteralPath $folder
+          try {
+            $rows = @(& (Join-Path $env:SystemRoot 'System32/cmd.exe') /d /s /c ('call "' + $batch + '"') 2>&1)
+            $code = $LASTEXITCODE
+          } catch { throw 'Native WebView2 compile HOLD' } finally { Pop-Location }
+          # The prior exact SDK compiler invocation returned nonzero. Report
+          # only bounded numeric error identifiers and exact probe line numbers.
+          # Do not echo compiler paths, diagnostic text, source snippets or environment.
+          if (($code -isnot [int] -and $code -isnot [long] -and $code -isnot [uint32]) -or
+              [long]$code -lt -2147483648L -or [long]$code -gt 4294967295L) {
+            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_COMPILE_DIAG_EXIT_TYPE_HOLD'
+            throw 'SDK compile diagnostic HOLD'
+          }
+          if ($rows.Count -gt 4096) {
+            Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_COMPILE_DIAG_ROW_BOUND_HOLD'
+            throw 'SDK compile diagnostic HOLD'
+          }
+          $maxProbeLine = @(Get-Content -LiteralPath $source -ErrorAction Stop).Count
+          $found = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          $matchesCount = 0
+          foreach ($row in $rows) {
+            $text = $row.ToString()
+            if ($text.Length -gt 8192) { continue }
+            $id = $null
+            $location = 'TOOL'
+            $lineNumber = 0
+            if ($text -cmatch '^(?<file>[^\r\n]{1,4096})\((?<line>[0-9]{1,6})(?:,[0-9]{1,6})?\)\s*:\s*(?:fatal\s+)?error\s+(?<id>C[0-9]{4}|D[0-9]{4}|LNK[0-9]{4})\s*:') {
+              $id = $Matches['id']
+              $file = $Matches['file'].Trim().Trim('"')
+              $lineCandidate = [int]$Matches['line']
+              $location = 'OTHER'
+              if (([string]::Equals($file,$source,[StringComparison]::OrdinalIgnoreCase) -or
+                   [string]::Equals($file,'native_webview2_readonly.cpp',[StringComparison]::OrdinalIgnoreCase)) -and
+                  $lineCandidate -ge 1 -and $lineCandidate -le $maxProbeLine) {
+                $location = 'PROBE'
+                $lineNumber = $lineCandidate
+              }
+            } elseif ($text -cmatch '^[^\r\n]{1,4096}\s*:\s*(?:Command line\s+)?(?:fatal\s+)?error\s+(?<id>C[0-9]{4}|D[0-9]{4}|LNK[0-9]{4})\s*:') {
+              $id = $Matches['id']
+            }
+            if ($null -ne $id) {
+              $matchesCount++
+              $record = "SILENTEXEC_NATIVE_WEBVIEW2_COMPILE_DIAG CODE=$id LOCATION=$location LINE=$lineNumber"
+              if ($found.Count -lt 16 -and $found.Add($record)) { Write-Output $record }
+            }
+          }
+          Write-Output "SILENTEXEC_NATIVE_WEBVIEW2_COMPILE_DIAG_RECEIPT EXIT=$([long]$code) ROWS=$($rows.Count) MATCHED_CODES=$matchesCount"
+          if ($code -ne 0 -and $matchesCount -eq 0) { Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_COMPILE_DIAG_NO_CODE' }
+          if ($code -ne 0) { throw 'Native WebView2 compile HOLD' }
+          $sdkRows = @($rows | ForEach-Object { $_.ToString() } | Where-Object { $_ -cmatch '^SILENTEXEC_NATIVE_WEBVIEW2_SDK_SELECTED windows=10\.0\.26100\.0 msvc=[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,8} arch=x64\z' })
+          if ($sdkRows.Count -ne 1) { throw 'Exact SDK/toolset selection HOLD' }
+          $sdkRows[0] | Write-Output
+          $item = Get-Item -LiteralPath $probe -Force -ErrorAction Stop
+          if ($item.PSIsContainer -or $item.Length -lt 1 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Harness image unavailable' }
+          $digest = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cnotmatch '^[0-9a-f]{64}$') { throw 'Harness image digest unavailable' }
+          "digest=$digest" >> $env:GITHUB_OUTPUT
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_SDK_HARNESS_BUILD_PASS'
+
+      - name: Preflight installed WebView2 runtime and interactive desktop
+        shell: pwsh
+        env:
+          EXACT_PROBE_DIGEST: ${{ steps.probe.outputs.digest }}
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'silentexec-webview2-compiler-758d2457/native_webview2_readonly.exe'
+          if ((Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_PROBE_DIGEST) { throw 'Harness image changed' }
+          $rows = @(& $probe --preflight 2>&1)
+          $code = $LASTEXITCODE
+          $lines = @($rows | ForEach-Object { $_.ToString() })
+          if ($code -ne 0 -or $lines.Count -ne 1 -or $lines[0] -cne 'SILENTEXEC_NATIVE_WEBVIEW2_PREFLIGHT_INSTALLED_WEBVIEW2_RUNTIME_PASS') { throw 'Native WebView2 preflight HOLD' }
+          $lines | Write-Output
+
+      - name: Set up exact Node.js version
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '22.24.0'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Set up exact Rust MSVC toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rust = (rustc +1.101.0-x86_64-pc-windows-msvc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$rust.StartsWith('rustc 1.101.0 (4fe83d837 ')) { throw 'Unexpected Rust' }
+          $cargo = (cargo +1.101.0-x86_64-pc-windows-msvc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$cargo.StartsWith('cargo 1.101.0 (6b5fa4792 ')) { throw 'Unexpected Cargo' }
+
+      - name: Build locked existing frontend
+        shell: pwsh
+        working-directory: desktop-app/ui
+        run: |
+          if ((node --version).Trim() -ne 'v22.24.0' -or (npm --version).Trim() -ne '10.9.9') { throw 'Node package tool version differs' }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Fetch existing Rust dependencies only
+        shell: pwsh
+        run: |
+          cargo +1.101.0-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc --manifest-path desktop-app/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the exact Tauri app binary, not an installer
+        id: build
+        shell: pwsh
+        run: |
+          $repo = (Resolve-Path -LiteralPath '.').Path
+          $target = 'x86_64-pc-windows-msvc'
+          $manifest = Join-Path $repo 'desktop-app/src-tauri/Cargo.toml'
+          $source = Join-Path $repo 'desktop-app/src-tauri/src/main.rs'
+          $binary = Join-Path $repo "desktop-app/src-tauri/target/$target/debug/silent-exec-desktop.exe"
+          if (Test-Path -LiteralPath $binary) { throw 'Fresh native app output required' }
+          $rows = @(& cargo +1.101.0-x86_64-pc-windows-msvc build --offline --locked --target $target --target-dir (Join-Path $repo 'desktop-app/src-tauri/target') --manifest-path $manifest --bin silent-exec-desktop --features tauri/custom-protocol --message-format=json-render-diagnostics)
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw 'Locked binary build HOLD' }
+          $artifacts = @()
+          foreach ($line in $rows) {
+            $item = $line | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+            if ($item['reason'] -ceq 'compiler-artifact' -and $item['target']['name'] -ceq 'silent-exec-desktop' -and
+                $item['target']['kind'] -ccontains 'bin' -and !$item['profile']['test'] -and $item['executable']) {
+              if (![string]::Equals([IO.Path]::GetFullPath($item['target']['src_path']),$source,[StringComparison]::OrdinalIgnoreCase) -or
+                  ![string]::Equals([IO.Path]::GetFullPath($item['executable']),$binary,[StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Unexpected native app image path'
+              }
+              $artifacts += $item
+            }
+          }
+          if ($artifacts.Count -ne 1) { throw 'Exact single native binary artifact required' }
+          $item = Get-Item -LiteralPath $binary -Force -ErrorAction Stop
+          if ($item.PSIsContainer -or $item.Length -lt 1 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Native binary unavailable' }
+          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cnotmatch '^[0-9a-f]{64}$') { throw 'Native image hash unavailable' }
+          "digest=$hash" >> $env:GITHUB_OUTPUT
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_EXACT_BINARY_BUILD_PASS'
+
+      - name: Compile only the existing app test target with the same locked dependency cache
+        id: gate-build
+        shell: pwsh
+        env:
+          EXACT_BINARY_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          $repo = (Resolve-Path -LiteralPath '.').Path
+          $target = 'x86_64-pc-windows-msvc'
+          $targetDir = Join-Path $repo 'desktop-app/src-tauri/target'
+          $manifest = Join-Path $repo 'desktop-app/src-tauri/Cargo.toml'
+          $source = Join-Path $repo 'desktop-app/src-tauri/src/main.rs'
+          $app = Join-Path $targetDir "$target/debug/silent-exec-desktop.exe"
+          $testRoot = Join-Path $targetDir "$target/debug/build/silent-exec-desktop"
+          if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_BINARY_DIGEST) { throw 'Built application image changed' }
+          # Same target, dev/test profile family, same feature set, same
+          # target directory and lock: reuse dependencies from app build.
+          # No additional dependency fetch, no native startup from libtest.
+          $rows = @(& cargo +1.101.0-x86_64-pc-windows-msvc test --no-run --offline --locked --target $target --target-dir $targetDir --manifest-path $manifest --bin silent-exec-desktop --features tauri/custom-protocol --message-format=json-render-diagnostics)
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw 'Locked pure gate test build HOLD' }
+          $artifacts = @()
+          foreach ($line in $rows) {
+            $item = $line | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+            if ($item['reason'] -ceq 'compiler-artifact' -and $item['target']['name'] -ceq 'silent-exec-desktop' -and
+                $item['target']['kind'] -ccontains 'bin' -and $item['profile']['test'] -eq $true -and $item['executable']) {
+              $image = [IO.Path]::GetFullPath($item['executable'])
+              # Actual Cargo 1.101 PR100 job output used package build/hash/out,
+              # not the historical debug/deps path. Keep exact target prefix.
+              $out = [IO.Path]::GetDirectoryName($image)
+              $hashDir = [IO.Path]::GetDirectoryName($out)
+              $fingerprint = [IO.Path]::GetFileName($hashDir)
+              if (![string]::Equals([IO.Path]::GetFullPath($item['target']['src_path']),$source,[StringComparison]::OrdinalIgnoreCase) -or
+                  ![string]::Equals([IO.Path]::GetDirectoryName($hashDir),$testRoot,[StringComparison]::OrdinalIgnoreCase) -or
+                  [IO.Path]::GetFileName($out) -cne 'out' -or $fingerprint -cnotmatch '^[0-9a-f]{16}$' -or
+                  [IO.Path]::GetFileName($image) -cne "silent_exec_desktop-$fingerprint.exe" -or $item['fresh'] -ne $false) { throw 'Unexpected pure gate test image' }
+              $artifacts += $image
+            }
+          }
+          if ($artifacts.Count -ne 1) { throw 'Exact single test executable required' }
+          $item = Get-Item -LiteralPath $artifacts[0] -Force -ErrorAction Stop
+          if ($item.PSIsContainer -or $item.Length -lt 1 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Test image unavailable' }
+          $digest = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cnotmatch '^[0-9a-f]{64}$') { throw 'Test digest unavailable' }
+          if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_BINARY_DIGEST) { throw 'App image changed during test build' }
+          "path=$($item.FullName)" >> $env:GITHUB_OUTPUT
+          "digest=$digest" >> $env:GITHUB_OUTPUT
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_EXACT_GATE_TEST_IMAGE_PASS'
+
+      - name: Run exact nine pure callback gate cases without host dispatch
+        id: gate-tests
+        shell: pwsh
+        env:
+          EXACT_GATE_EXE: ${{ steps.gate-build.outputs.path }}
+          EXACT_GATE_DIGEST: ${{ steps.gate-build.outputs.digest }}
+        run: |
+          @'
+          import hashlib, os, re, stat, subprocess
+          from pathlib import Path
+          path = Path(os.environ["EXACT_GATE_EXE"])
+          root = Path.cwd() / "desktop-app/src-tauri/target/x86_64-pc-windows-msvc/debug/build/silent-exec-desktop"
+          expected = ["native_webview2_gate::tests::attempt_bound_and_disconnected_callback_hold","native_webview2_gate::tests::contradictory_shape_and_wrong_content_rejected","native_webview2_gate::tests::duplicate_after_ready_before_finish_holds","native_webview2_gate::tests::malformed_null_unknown_duplicate_and_double_encoded_rejected","native_webview2_gate::tests::missing_or_clipped_not_ready","native_webview2_gate::tests::pending_spacing_and_duplicate_old_callback_hold","native_webview2_gate::tests::single_outstanding_and_ready_retirement","native_webview2_gate::tests::stale_epoch_deadline_and_abort_never_reissue","native_webview2_gate::tests::strict_ready_preserves_observed_unfocused"]
+          def require(ok):
+              if not ok: raise RuntimeError("NATIVE_WEBVIEW2_PURE_GATE_HOLD")
+          def proof():
+              st = path.lstat()
+              require(path.is_absolute() and path.resolve(strict=True) == path)
+              fingerprint = path.parent.parent.name
+              require(path.parent.name == "out" and path.parent.parent.parent == root)
+              require(re.fullmatch(r"[0-9a-f]{16}", fingerprint) is not None and path.name == "silent_exec_desktop-" + fingerprint + ".exe")
+              require(stat.S_ISREG(st.st_mode) and not st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+              require(re.fullmatch(r"silent_exec_desktop-[0-9a-f]{16}\.exe", path.name) is not None)
+              digest = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""): digest.update(chunk)
+              require(digest.hexdigest() == os.environ["EXACT_GATE_DIGEST"])
+          def run(*args):
+              proof()
+              # This exact pure test target has no child processes or native
+              # host startup. subprocess.run owns/reaps the direct test process.
+              result = subprocess.run([str(path), *args], shell=False, capture_output=True, timeout=30)
+              require(result.returncode == 0 and not result.stderr and 0 < len(result.stdout) <= 32768)
+              lines = [line for line in result.stdout.decode("utf-8", "strict").splitlines() if line]
+              proof()
+              return lines
+          require(len(expected) == 9 and len(set(expected)) == 9)
+          prefix = "native_webview2_gate::tests"
+          listed = run("--list", prefix)
+          require(listed == [name + ": test" for name in expected] + ["9 tests, 0 benchmarks"])
+          rows = run(prefix, "--test-threads=1")
+          require(len(rows) == 11 and rows[0] == "running 9 tests")
+          require(rows[1:-1] == ["test " + name + " ... ok" for name in expected])
+          require(re.fullmatch(r"test result: ok\. 9 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s", rows[-1]) is not None)
+          for name in expected: print("SILENTEXEC_NATIVE_WEBVIEW2_PURE_GATE_TEST_PASS " + name)
+          print("SILENTEXEC_NATIVE_WEBVIEW2_NINE_ACTUAL_PURE_GATE_TESTS_PASS")
+          '@ | python -B -I -
+          if ($LASTEXITCODE -ne 0) { throw 'Pure callback gate tests HOLD' }
+
+      - name: Exercise actual owned native WebView2 read-only host callback and retire Job
+        id: execution
+        shell: pwsh
+        env:
+          EXACT_BINARY_DIGEST: ${{ steps.build.outputs.digest }}
+          EXACT_PROBE_DIGEST: ${{ steps.probe.outputs.digest }}
+        run: |
+          $repo = (Resolve-Path -LiteralPath '.').Path
+          $binary = Join-Path $repo 'desktop-app/src-tauri/target/x86_64-pc-windows-msvc/debug/silent-exec-desktop.exe'
+          $probe = Join-Path $env:RUNNER_TEMP 'silentexec-webview2-compiler-758d2457/native_webview2_readonly.exe'
+          $root = Join-Path $env:RUNNER_TEMP 'silentexec-native-webview2-758d2457'
+          if (Test-Path -LiteralPath $root) { throw 'Fresh private native WebView2 root required' }
+          if ($env:EXACT_BINARY_DIGEST -cnotmatch '^[0-9a-f]{64}$' -or $env:EXACT_PROBE_DIGEST -cnotmatch '^[0-9a-f]{64}$' -or
+              (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_BINARY_DIGEST -or
+              (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_PROBE_DIGEST) { throw 'Exact images changed before execution' }
+          $expected = @(
+            'SILENTEXEC_NATIVE_WEBVIEW2_MACHINE_WEBVIEW2_INTERACTIVE_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_OPEN_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_OPEN_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_REGULAR_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_REGULAR_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_LINK_MULTIPLE_READ_ONLY',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_FILE_ID_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_SIZE_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_PATH_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_HASH_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_HASH_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_HELD_SOURCE_IMAGE_DIGEST_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_STAGE_CREATE_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_STAGE_CREATE_SINGLE_LINK_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_STAGE_COPY_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_STAGE_COPY_FLUSH_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_STAGE_CREATION_HANDLE_HASH_SOURCE_REPROOF_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_STAGE_REOPEN_BEGIN',
+            'SILENTEXEC_NATIVE_WEBVIEW2_HELD_APP_IMAGE_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_PRIVATE_SYNTHETIC_HISTORY_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_JOB_RESUME_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_THREAD_WINDOW_PASS',
+            '<FIXED_FOCUS>',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_BROWSER_EXACT_JOB_AND_WINDOW_RECEIPT_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_APP_BROWSER_JOB_EXIT_AND_RECEIPT_REPROOF_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_HELD_APP_IMAGE_REPROOF_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_SYNTHETIC_HISTORY_CONFIG_AGENT_UNCHANGED_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_PASS_NATIVE_WEBVIEW2_READ_ONLY_NO_PROVIDER_PROOF'
+          )
+          if ($expected.Count -ne 28) { throw 'Exact native marker count differs' }
+          # Do not kill the parent from a second wrapper: the exact supervisor
+          # owns its suspended staged app, browser handles, Job and watchdog.
+          $rows = @(& $probe $binary $root $env:EXACT_BINARY_DIGEST 2>&1)
+          $code = $LASTEXITCODE
+          $lines = @($rows | ForEach-Object { $_.ToString() })
+          $singleLink = 'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_LINK_SINGLE'
+          $multipleLinks = 'SILENTEXEC_NATIVE_WEBVIEW2_SOURCE_LINK_MULTIPLE_READ_ONLY'
+          $linkIndex = 5
+          $focusIndex = 22
+          $focusSchema = '^SILENTEXEC_NATIVE_WEBVIEW2_FIXED_FOCUS native=[01] document=[01] parent=[01]\z'
+          $diagnostics = @(
+            'SILENTEXEC_NATIVE_WEBVIEW2_HOLD',
+            'SILENTEXEC_NATIVE_WEBVIEW2_HOLD_WATCHDOG',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_JOB_WATCHDOG_DRAIN_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_JOB_WATCHDOG_DRAIN_HOLD',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_JOB_FAILURE_DRAIN_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_JOB_FAILURE_DRAIN_HOLD',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_SUSPENDED_PRIMARY_EXIT_PASS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_OWNED_SUSPENDED_PRIMARY_EXIT_HOLD',
+            'SILENTEXEC_NATIVE_WEBVIEW2_WINDOW_PRIMARY_EXITED',
+            'SILENTEXEC_NATIVE_WEBVIEW2_WINDOW_MEMBER_QUERY_HOLD',
+            'SILENTEXEC_NATIVE_WEBVIEW2_WINDOW_ENUM_INVALID',
+            'SILENTEXEC_NATIVE_WEBVIEW2_WINDOW_ENUM_AMBIGUOUS',
+            'SILENTEXEC_NATIVE_WEBVIEW2_WINDOW_ROOT_REPROOF_HOLD',
+            'SILENTEXEC_NATIVE_WEBVIEW2_WINDOW_DEADLINE'
+          )
+          $allowed = @($expected | Where-Object { $_ -cne '<FIXED_FOCUS>' }) + @($singleLink) + @($diagnostics)
+          $unknown = @($lines | Where-Object { $_ -cnotin $allowed -and $_ -cnotmatch $focusSchema }).Count
+          $lines | Where-Object { $_ -cin $allowed -or $_ -cmatch $focusSchema } | Select-Object -First 40 | Write-Output
+          Write-Output "SILENTEXEC_NATIVE_WEBVIEW2_EXECUTION_RECEIPT EXIT=$([long]$code) ROWS=$($lines.Count) UNKNOWN=$unknown"
+          if ($code -ne 0 -or $lines.Count -ne $expected.Count -or $unknown -ne 0) { throw 'Actual read-only native WebView2 proof HOLD' }
+          for ($i=0; $i -lt $expected.Count; $i++) {
+            if ($i -eq $linkIndex) {
+              if ($lines[$i] -cne $singleLink -and $lines[$i] -cne $multipleLinks) { throw 'Native source link category differs' }
+            } elseif ($i -eq $focusIndex) {
+              if ($lines[$i] -cnotmatch $focusSchema) { throw 'Native focus observation shape differs' }
+            } elseif ($lines[$i] -cne $expected[$i]) { throw 'Native WebView2 marker order differs' }
+          }
+          if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_BINARY_DIGEST -or
+              (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_PROBE_DIGEST) { throw 'Exact images changed after execution' }
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_EXACT_EXECUTION_PASS'
+
+      - name: Reprove exact source, locks and existing built images even after failure
+        id: final
+        if: always() && steps.checkout.outcome == 'success'
+        shell: pwsh
+        env:
+          EXACT_BINARY_DIGEST: ${{ steps.build.outputs.digest }}
+          EXACT_PROBE_DIGEST: ${{ steps.probe.outputs.digest }}
+          EXACT_GATE_EXE: ${{ steps.gate-build.outputs.path }}
+          EXACT_GATE_DIGEST: ${{ steps.gate-build.outputs.digest }}
+        run: |
+          $base = '758d24572727806ac15f16e12cba6ab51ed75376'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Exact checkout head required' }
+          $parent = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact direct parent required' }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+          if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
+              $event['created'] -isnot [bool] -or !$event['created'] -or
+              $event['deleted'] -isnot [bool] -or $event['deleted'] -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/desktop-native-webview2-host-758d2457-v1' -or
+              $event['sender']['login'] -cne 'tahadeab-ai' -or $event['sender']['id'] -ne 298242713 -or
+              $env:GITHUB_REPOSITORY -cne 'tahadeab-ai/silent-exec' -or
+              $env:GITHUB_REF -cne 'refs/heads/qual/desktop-native-webview2-host-758d2457-v1' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_WORKFLOW_SHA -cne $head -or
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-webview2-readonly-ci.yml@refs/heads/qual/desktop-native-webview2-host-758d2457-v1') { throw 'Exact first owner branch creation HOLD' }
+          $mainPath = 'desktop-app/src-tauri/src/main.rs'
+          $mainPreimage = (git rev-parse --verify "${base}:$mainPath").Trim()
+          if ($LASTEXITCODE -ne 0 -or $mainPreimage -cne '9442074d1eb6f62b7b38d5188d277880488b7638') { throw 'Exact prior main required' }
+          $added = @('desktop-app/src-tauri/src/native_webview2_gate.rs','desktop-app/src-tauri/src/native_webview2_host.rs','desktop-app/ui/tests/native_webview2_readonly.cpp','.github/workflows/desktop-native-webview2-readonly-ci.yml')
+          foreach ($path in $added) {
+            $old = @(git ls-tree $base -- $path)
+            if ($LASTEXITCODE -ne 0 -or $old.Count -ne 0) { throw 'Exact new path required' }
+          }
+          $allowed = @("M`tdesktop-app/src-tauri/src/main.rs","A`tdesktop-app/src-tauri/src/native_webview2_gate.rs","A`tdesktop-app/src-tauri/src/native_webview2_host.rs","A`tdesktop-app/ui/tests/native_webview2_readonly.cpp","A`t.github/workflows/desktop-native-webview2-readonly-ci.yml")
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) { throw 'Unexpected source change' }
+          $unchanged = [ordered]@{
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/src-tauri/Cargo.toml" = "a31ac96f324c03eb769fd3f8162a8e6a975859bb"
+            "desktop-app/src-tauri/tauri.conf.json" = "59473b506418a7a7d62fd710178a99d9e8bbc9db"
+            "desktop-app/src-tauri/src/history_writer.rs" = "298a47300d314f6e88721bb022e5fdf34d97ff44"
+            "desktop-app/src-tauri/src/local_chat.rs" = "5bda66b601b2a0fc9f5a3f6415d274f7b082fe06"
+            "desktop-app/src-tauri/src/local_chat_attachment.rs" = "b0df24a4d59c52c48734c49aadc4f978ae99fc7d"
+            "desktop-app/ui/package.json" = "0800ffc4ca7409a7110474703bffc93200aee668"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/ui/src/App.tsx" = "5e1cf4e3bf4d9ebab59df89761f66b0a269dcd06"
+            "desktop-app/ui/src/components/Sidebar.tsx" = "02b698079028e8d22193ae01a7de6680479e8ed0"
+            "desktop-app/ui/src/views/ChatView.tsx" = "a525d9a2f3fe81fec4adcae2ed8b290df27a263d"
+            "core-rust/crates/silent-exec-pc/src/config.rs" = "dab6255688170270b70f8f763036ddcd308ea46d"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            ".github/workflows/desktop-ci.yml" = "ff1b93088382e3a8ec48fd1407e7b2e1ee1ff66b"
+            ".gitignore" = "0ec10d365e9851859624dbf3cdea3b996fd769e0"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "735887ffed573f74ee7e50e2853752e4ded27a79"
+            "desktop-app/ui/src/views/AgentView.tsx" = "89189413972fbfa5978151b62a40374d8a7d5cd5"
+            "desktop-app/src-tauri/build.rs" = "261851f6b60e0ae6f244b5469289870facc8c997"
+            "desktop-app/ui/index.html" = "53aa601d33fa73024bc57e4da1cf08feff688336"
+            "desktop-app/ui/src/main.tsx" = "9b67590a0691533907c66b9af18228a5e4310fd3"
+            "desktop-app/ui/src/index.css" = "1576e41135a777fbd5d9395e8dc2e13e686ba8b2"
+            "desktop-app/ui/tailwind.config.js" = "29acafaa375f74e4cefea3451804b96dbe900cfb"
+          }
+          $expected = [ordered]@{
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/src-tauri/Cargo.toml" = "a31ac96f324c03eb769fd3f8162a8e6a975859bb"
+            "desktop-app/src-tauri/tauri.conf.json" = "59473b506418a7a7d62fd710178a99d9e8bbc9db"
+            "desktop-app/src-tauri/src/history_writer.rs" = "298a47300d314f6e88721bb022e5fdf34d97ff44"
+            "desktop-app/src-tauri/src/local_chat.rs" = "5bda66b601b2a0fc9f5a3f6415d274f7b082fe06"
+            "desktop-app/src-tauri/src/local_chat_attachment.rs" = "b0df24a4d59c52c48734c49aadc4f978ae99fc7d"
+            "desktop-app/ui/package.json" = "0800ffc4ca7409a7110474703bffc93200aee668"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/ui/src/App.tsx" = "5e1cf4e3bf4d9ebab59df89761f66b0a269dcd06"
+            "desktop-app/ui/src/components/Sidebar.tsx" = "02b698079028e8d22193ae01a7de6680479e8ed0"
+            "desktop-app/ui/src/views/ChatView.tsx" = "a525d9a2f3fe81fec4adcae2ed8b290df27a263d"
+            "core-rust/crates/silent-exec-pc/src/config.rs" = "dab6255688170270b70f8f763036ddcd308ea46d"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            ".github/workflows/desktop-ci.yml" = "ff1b93088382e3a8ec48fd1407e7b2e1ee1ff66b"
+            ".gitignore" = "0ec10d365e9851859624dbf3cdea3b996fd769e0"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "735887ffed573f74ee7e50e2853752e4ded27a79"
+            "desktop-app/ui/src/views/AgentView.tsx" = "89189413972fbfa5978151b62a40374d8a7d5cd5"
+            "desktop-app/src-tauri/build.rs" = "261851f6b60e0ae6f244b5469289870facc8c997"
+            "desktop-app/ui/index.html" = "53aa601d33fa73024bc57e4da1cf08feff688336"
+            "desktop-app/ui/src/main.tsx" = "9b67590a0691533907c66b9af18228a5e4310fd3"
+            "desktop-app/ui/src/index.css" = "1576e41135a777fbd5d9395e8dc2e13e686ba8b2"
+            "desktop-app/ui/tailwind.config.js" = "29acafaa375f74e4cefea3451804b96dbe900cfb"
+            "desktop-app/src-tauri/src/main.rs" = "95cf6cfb403995a355fad4aaaadaceaa730ebcd9"
+            "desktop-app/src-tauri/src/native_webview2_gate.rs" = "87925ba448e8c409768f277ab5f08384917e100a"
+            "desktop-app/src-tauri/src/native_webview2_host.rs" = "4a0d07fab54e84c1f753da88973d0679dae31fe0"
+            "desktop-app/ui/tests/native_webview2_readonly.cpp" = "06ec40aef2dc09f6c86f6b1ad5756c8834710092"
+          }
+          if ($unchanged.Count -ne 22 -or $expected.Count -ne 26) { throw 'Exact pin count differs' }
+          foreach ($entry in $unchanged.GetEnumerator()) {
+            $prior = (git rev-parse --verify "${base}:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $prior -cne $entry.Value) { throw 'Exact unchanged preimage differs' }
+          }
+          foreach ($entry in $expected.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact source pin differs' }
+            $item = Get-Item -LiteralPath $entry.Key -Force -ErrorAction Stop
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Plain tracked file required' }
+            $working = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $working -cne $entry.Value) { throw 'Exact working source differs' }
+          }
+          $workflowPath = '.github/workflows/desktop-native-webview2-readonly-ci.yml'
+          $workflowBlob = (git rev-parse --verify "HEAD:$workflowPath").Trim()
+          if ($LASTEXITCODE -ne 0 -or $workflowBlob -cnotmatch '^[0-9a-f]{40}$') { throw 'Exact workflow identity HOLD' }
+          $workflowItem = Get-Item -LiteralPath $workflowPath -Force -ErrorAction Stop
+          if ($workflowItem.PSIsContainer -or ($workflowItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Plain workflow required' }
+          $workflowWorking = (git hash-object --path="$workflowPath" "$workflowPath").Trim()
+          if ($LASTEXITCODE -ne 0 -or $workflowWorking -cne $workflowBlob) { throw 'Exact workflow working source HOLD' }
+          git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked source HOLD' }
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Staged source HOLD' }
+          $status = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $status.Count -ne 0) { throw 'Untracked source HOLD' }
+          $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
+          $trackedCache = @(git ls-files -- $cache)
+          if ($LASTEXITCODE -ne 0 -or $trackedCache.Count -ne 0) { throw 'Frontend cache must not be tracked' }
+          git check-ignore -q -- $cache
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend cache ignore HOLD' }
+          # Only check an image when its preceding exact build receipt exists.
+          # A failure never becomes actual native acceptance.
+          if ($env:EXACT_BINARY_DIGEST) {
+            $app = Join-Path (Resolve-Path -LiteralPath '.').Path 'desktop-app/src-tauri/target/x86_64-pc-windows-msvc/debug/silent-exec-desktop.exe'
+            if ($env:EXACT_BINARY_DIGEST -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_BINARY_DIGEST) { throw 'Final native app image HOLD' }
+          }
+          if ($env:EXACT_PROBE_DIGEST) {
+            $probe = Join-Path $env:RUNNER_TEMP 'silentexec-webview2-compiler-758d2457/native_webview2_readonly.exe'
+            if ($env:EXACT_PROBE_DIGEST -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_PROBE_DIGEST) { throw 'Final supervisor image HOLD' }
+          }
+          if ($env:EXACT_GATE_DIGEST) {
+            if (!$env:EXACT_GATE_EXE -or $env:EXACT_GATE_DIGEST -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $env:EXACT_GATE_EXE -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EXACT_GATE_DIGEST) { throw 'Final pure test image HOLD' }
+          }
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_FINAL_SOURCE_LOCKS_IMAGES_UNCHANGED'
+
+      - name: Terminal qualification-only observed native DOM receipt
+        if: steps.execution.outcome == 'success' && steps.gate-tests.outcome == 'success' && steps.final.outcome == 'success'
+        shell: pwsh
+        run: |
+          Write-Output 'SILENTEXEC_NATIVE_WEBVIEW2_QUALIFICATION_PASS pure=9 native_dom_observed=1 owned_job_retired=1 no_provider_model_installer=1'
