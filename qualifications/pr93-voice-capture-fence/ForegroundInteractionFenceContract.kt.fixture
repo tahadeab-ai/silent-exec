@@ -1,0 +1,427 @@
+package com.silentexec.android.ui
+
+/**
+ * Test-only contract for a future process-shared voice/read-only capture fence.
+ *
+ * All tokens are process-local identity objects. This class has no Activity,
+ * recognizer, TTS, Accessibility, model, coroutine, or external dispatcher.
+ * The future adapter must prove current Activity/draft/permission on main and
+ * claim its fresh dispatch immediately before the external call on that turn.
+ * Never perform the external call while holding this monitor.
+ */
+internal class ForegroundInteractionFenceContract {
+    class ActivityOwner internal constructor()
+    class CaptureLease internal constructor()
+    class VoiceLease internal constructor()
+    class CaptureWork internal constructor(internal val jobIdentity: Any)
+    class VoiceResource internal constructor(internal val kind: ResourceKind)
+    class ReadAloudRequest internal constructor(
+        internal val owner: ActivityOwner,
+        internal val overlay: VoiceLease?,
+    )
+    enum class ResourceKind { DICTATION, PLAYBACK }
+    enum class ResourcePhase { RESERVED, DISPATCHED, ACTIVE, RETIRING, UNCERTAIN }
+    enum class ActionKind {
+        START, RETRY, FINISH_CAPTURE, STOP_PLAYBACK, CLOSE,
+        LANGUAGE_CHANGE, REFRESH, OPEN_SETTINGS, SHEET_CHANGE,
+    }
+    enum class DispatchKind {
+        START_DICTATION, START_PLAYBACK, FINISH_CAPTURE, STOP_PLAYBACK,
+        CLOSE, LANGUAGE_CHANGE, REFRESH, OPEN_SETTINGS, SHEET_CHANGE, EMERGENCY_STOP,
+    }
+    enum class RetirementReceipt { KNOWN_NOT_ACQUIRED, KNOWN_TERMINAL, UNCERTAIN }
+
+    class RenderedAction internal constructor(
+        internal val owner: ActivityOwner,
+        internal val overlay: VoiceLease,
+        val kind: ActionKind,
+        internal val resource: VoiceResource?,
+        internal val generation: Any,
+    )
+    class Dispatch internal constructor(
+        internal val owner: ActivityOwner,
+        internal val lease: VoiceLease,
+        val kind: DispatchKind,
+        val resource: VoiceResource?,
+        val stopRequired: Boolean,
+        internal val priorResourcePhase: ResourcePhase?,
+        internal val requiresCurrent: Boolean,
+    )
+
+    private sealed class Slot(val owner: ActivityOwner) {
+        var blocked = false
+        var retireRequested = false
+        var activityRetired = false
+    }
+    private class CaptureSlot(owner: ActivityOwner, val lease: CaptureLease) : Slot(owner) {
+        val jobs = mutableListOf<CaptureWork>()
+        val issuedJobIdentities = mutableListOf<Any>()
+    }
+    private class ResourceState(val token: VoiceResource) {
+        var phase = ResourcePhase.RESERVED
+    }
+    private class VoiceSlot(
+        owner: ActivityOwner,
+        val lease: VoiceLease,
+        var overlayOpen: Boolean,
+    ) : Slot(owner) {
+        var awaitOverlayClose = false
+        var closeClaimed = false
+        var resource: ResourceState? = null
+        var pending: Dispatch? = null
+        var generation: Any = Any()
+        val actions = mutableMapOf<ActionKind, RenderedAction>()
+    }
+
+    private val lock = Any()
+    private var current: ActivityOwner? = null
+    private var slot: Slot? = null
+    private var readAloud: ReadAloudRequest? = null
+
+    /** Adapter must present the exact previous registered Activity generation. */
+    fun replaceActivity(expectedPrevious: ActivityOwner?): ActivityOwner? = synchronized(lock) {
+        if (current !== expectedPrevious) return@synchronized null
+        val previous = current
+        if (previous != null && slot?.owner === previous) {
+            slot?.blocked = true
+            (slot as? VoiceSlot)?.let(::invalidateActions)
+        }
+        readAloud = null
+        ActivityOwner().also { current = it }
+    }
+
+    /** No ordinary Agent/global idle check: only the narrow shared slot. */
+    fun canReserve(owner: ActivityOwner): Boolean = synchronized(lock) {
+        current === owner && slot == null
+    }
+
+    fun reserveCapture(owner: ActivityOwner): CaptureLease? = synchronized(lock) {
+        if (current !== owner || slot != null) return@synchronized null
+        readAloud = null
+        CaptureLease().also { slot = CaptureSlot(owner, it) }
+    }
+
+    /** The adapter retains the exact real Job, and reports its actual completion. */
+    fun trackCaptureWork(lease: CaptureLease, jobIdentity: Any): CaptureWork? = synchronized(lock) {
+        val capture = slot as? CaptureSlot ?: return@synchronized null
+        if (capture.lease !== lease || current !== capture.owner || capture.blocked ||
+            capture.retireRequested || capture.issuedJobIdentities.size >= 4 ||
+            capture.issuedJobIdentities.any { it === jobIdentity }) return@synchronized null
+        capture.issuedJobIdentities.add(jobIdentity)
+        CaptureWork(jobIdentity).also { capture.jobs.add(it) }
+    }
+
+    fun completeCaptureWork(work: CaptureWork, jobIdentity: Any, completed: Boolean): Boolean =
+        synchronized(lock) {
+            val capture = slot as? CaptureSlot ?: return@synchronized false
+            val index = capture.jobs.indexOfFirst { it === work }
+            if (!completed || index < 0 || work.jobIdentity !== jobIdentity) return@synchronized false
+            capture.jobs.removeAt(index)
+            releaseIfRetired(capture)
+            true
+        }
+
+    /** The real permit/session must already have been revoked by the adapter. */
+    fun retireCapture(lease: CaptureLease): Boolean = synchronized(lock) {
+        val capture = slot as? CaptureSlot ?: return@synchronized false
+        if (capture.lease !== lease || capture.retireRequested) return@synchronized false
+        capture.blocked = true
+        capture.retireRequested = true
+        releaseIfRetired(capture)
+        true
+    }
+
+    fun reserveOverlay(owner: ActivityOwner): VoiceLease? = synchronized(lock) {
+        if (current !== owner || slot != null) return@synchronized null
+        readAloud = null
+        VoiceLease().also { slot = VoiceSlot(owner, it, overlayOpen = true) }
+    }
+
+    /** Recomposition returns the same receipt until a real action/state transition. */
+    fun render(owner: ActivityOwner, lease: VoiceLease, kind: ActionKind): RenderedAction? =
+        synchronized(lock) {
+            val voice = slot as? VoiceSlot ?: return@synchronized null
+            if (voice.owner !== owner || voice.lease !== lease || !forwardCurrent(voice) ||
+                !voice.overlayOpen || voice.pending != null || !renderAllowed(voice, kind)) {
+                return@synchronized null
+            }
+            voice.actions.getOrPut(kind) {
+                RenderedAction(owner, lease, kind, voice.resource?.token, voice.generation)
+            }
+        }
+
+    private fun renderAllowed(voice: VoiceSlot, kind: ActionKind): Boolean {
+        val resource = voice.resource
+        return when (kind) {
+            ActionKind.START, ActionKind.RETRY, ActionKind.REFRESH,
+            ActionKind.OPEN_SETTINGS, ActionKind.SHEET_CHANGE -> resource == null
+            ActionKind.FINISH_CAPTURE -> resource != null && resource.phase == ResourcePhase.ACTIVE &&
+                resource.token.kind == ResourceKind.DICTATION
+            ActionKind.STOP_PLAYBACK -> resource != null && resource.phase == ResourcePhase.ACTIVE &&
+                resource.token.kind == ResourceKind.PLAYBACK
+            ActionKind.LANGUAGE_CHANGE -> resource == null ||
+                (resource.phase == ResourcePhase.ACTIVE && resource.token.kind == ResourceKind.DICTATION)
+            ActionKind.CLOSE -> true
+        }
+    }
+
+    /**
+     * Admission booleans are supplied by an independently verified, synchronous
+     * main-thread adapter; no external action is performed or authorized here.
+     * Current permission is relevant only to entering new dictation.
+     */
+    fun reserveRendered(
+        action: RenderedAction,
+        currentDraft: Boolean,
+        permissionGranted: Boolean,
+    ): Dispatch? = synchronized(lock) {
+        val voice = slot as? VoiceSlot ?: return@synchronized null
+        if (voice.owner !== action.owner || voice.lease !== action.overlay || !forwardCurrent(voice) ||
+            !voice.overlayOpen || voice.pending != null || voice.generation !== action.generation ||
+            voice.actions[action.kind] !== action || voice.resource?.token !== action.resource ||
+            !renderAllowed(voice, action.kind)) return@synchronized null
+        val starts = action.kind == ActionKind.START || action.kind == ActionKind.RETRY
+        // Close and exact Stop remain usable for their current owner even if
+        // its draft is no longer admissible. New/settings actions do not.
+        val stopOrClose = action.kind == ActionKind.CLOSE ||
+            action.kind == ActionKind.FINISH_CAPTURE || action.kind == ActionKind.STOP_PLAYBACK
+        if ((!stopOrClose && !currentDraft) || (starts && !permissionGranted)) {
+            invalidateActions(voice) // a denied exact action cannot be retried after a permission/scope ABA
+            return@synchronized null
+        }
+
+        readAloud = null
+        invalidateActions(voice)
+        var target: VoiceResource? = null
+        var stopRequired = false
+        var priorResourcePhase: ResourcePhase? = null
+        val kind = when (action.kind) {
+            ActionKind.START, ActionKind.RETRY -> {
+                val resource = VoiceResource(ResourceKind.DICTATION)
+                target = resource
+                voice.resource = ResourceState(resource)
+                DispatchKind.START_DICTATION
+            }
+            ActionKind.FINISH_CAPTURE, ActionKind.STOP_PLAYBACK, ActionKind.LANGUAGE_CHANGE -> {
+                val active = voice.resource
+                if (active != null) {
+                    target = active.token
+                    priorResourcePhase = active.phase
+                    active.phase = ResourcePhase.RETIRING
+                    stopRequired = true
+                }
+                when (action.kind) {
+                    ActionKind.FINISH_CAPTURE -> DispatchKind.FINISH_CAPTURE
+                    ActionKind.STOP_PLAYBACK -> DispatchKind.STOP_PLAYBACK
+                    else -> DispatchKind.LANGUAGE_CHANGE
+                }
+            }
+            ActionKind.CLOSE -> {
+                voice.overlayOpen = false
+                voice.retireRequested = true
+                voice.awaitOverlayClose = true
+                val active = voice.resource
+                if (active != null && (active.phase == ResourcePhase.ACTIVE || active.phase == ResourcePhase.DISPATCHED)) {
+                    target = active.token
+                    priorResourcePhase = active.phase
+                    active.phase = ResourcePhase.RETIRING
+                    stopRequired = true
+                }
+                DispatchKind.CLOSE
+            }
+            ActionKind.REFRESH -> DispatchKind.REFRESH
+            ActionKind.OPEN_SETTINGS -> DispatchKind.OPEN_SETTINGS
+            ActionKind.SHEET_CHANGE -> DispatchKind.SHEET_CHANGE
+        }
+        Dispatch(
+            voice.owner, voice.lease, kind, target, stopRequired, priorResourcePhase,
+            requiresCurrent = true,
+        ).also { voice.pending = it }
+    }
+
+    /** Read aloud has its own exact request identity, not a fabricated render action. */
+    fun offerReadAloud(owner: ActivityOwner): ReadAloudRequest? = synchronized(lock) {
+        if (current !== owner || readAloud != null) return@synchronized null
+        val voice = slot as? VoiceSlot
+        if (slot != null && (voice == null || voice.owner !== owner || !forwardCurrent(voice) ||
+                !voice.overlayOpen || voice.resource != null || voice.pending != null)) return@synchronized null
+        ReadAloudRequest(owner, voice?.lease).also { readAloud = it }
+    }
+
+    fun reserveReadAloud(request: ReadAloudRequest, liveMessage: Boolean): Dispatch? =
+        synchronized(lock) {
+            if (readAloud !== request || current !== request.owner) return@synchronized null
+            if (!liveMessage) { readAloud = null; return@synchronized null }
+            val existing = slot as? VoiceSlot
+            if (request.overlay == null) {
+                if (slot != null) return@synchronized null
+            } else if (existing == null || existing.lease !== request.overlay ||
+                existing.owner !== request.owner || !forwardCurrent(existing) ||
+                !existing.overlayOpen || existing.resource != null || existing.pending != null) {
+                return@synchronized null
+            }
+            readAloud = null
+            val voice = existing ?: VoiceSlot(request.owner, VoiceLease(), overlayOpen = false).also {
+                it.retireRequested = true // playback-only slot releases after terminal receipt
+                slot = it
+            }
+            invalidateActions(voice)
+            val resource = VoiceResource(ResourceKind.PLAYBACK)
+            voice.resource = ResourceState(resource)
+            Dispatch(voice.owner, voice.lease, DispatchKind.START_PLAYBACK, resource,
+                stopRequired = false, priorResourcePhase = null, requiresCurrent = true).also { voice.pending = it }
+        }
+
+    /**
+     * Exact one-use claim. Caller performs the actual external dispatch once,
+     * outside this monitor, immediately on the same verified main turn.
+     * A claimed reservation is not evidence that the external operation worked.
+     */
+    fun claim(dispatch: Dispatch, currentAdmission: Boolean): Boolean = synchronized(lock) {
+        val voice = slot as? VoiceSlot ?: return@synchronized false
+        if (voice.owner !== dispatch.owner || voice.lease !== dispatch.lease || voice.pending !== dispatch ||
+            (dispatch.requiresCurrent && !forwardCurrent(voice))) return@synchronized false
+        val resource = voice.resource
+        if (dispatch.resource != null && resource?.token !== dispatch.resource) return@synchronized false
+        val stopOrClose = dispatch.kind == DispatchKind.FINISH_CAPTURE || dispatch.kind == DispatchKind.STOP_PLAYBACK ||
+            dispatch.kind == DispatchKind.CLOSE || dispatch.kind == DispatchKind.EMERGENCY_STOP
+        if (!stopOrClose && !currentAdmission) {
+            // The exact forward dispatch was never claimed; release only its
+            // not-yet-dispatched reservation or restore a never-issued stop.
+            voice.pending = null
+            if (resource != null && resource.phase == ResourcePhase.RESERVED && dispatch.resource === resource.token) voice.resource = null
+            else if (dispatch.stopRequired && resource != null && resource.phase == ResourcePhase.RETIRING &&
+                dispatch.resource === resource.token) resource.phase = checkNotNull(dispatch.priorResourcePhase)
+            invalidateActions(voice)
+            releaseIfRetired(voice)
+            return@synchronized false
+        }
+        if (dispatch.kind == DispatchKind.START_DICTATION || dispatch.kind == DispatchKind.START_PLAYBACK) {
+            if (resource == null || resource.phase != ResourcePhase.RESERVED) return@synchronized false
+            resource.phase = ResourcePhase.DISPATCHED
+        } else if (dispatch.stopRequired && resource?.phase != ResourcePhase.RETIRING) {
+            return@synchronized false
+        }
+        if (dispatch.kind == DispatchKind.CLOSE) voice.closeClaimed = true
+        voice.pending = null
+        true
+    }
+
+    fun markActive(resource: VoiceResource): Boolean = synchronized(lock) {
+        val voice = slot as? VoiceSlot ?: return@synchronized false
+        val state = voice.resource ?: return@synchronized false
+        if (state.token !== resource || state.phase != ResourcePhase.DISPATCHED) return@synchronized false
+        state.phase = ResourcePhase.ACTIVE
+        invalidateActions(voice)
+        true
+    }
+
+    /** Explicit old-owner emergency route; never a current/new-owner wildcard. */
+    fun reserveEmergencyStop(owner: ActivityOwner, resource: VoiceResource): Dispatch? =
+        synchronized(lock) {
+            val voice = slot as? VoiceSlot ?: return@synchronized null
+            val state = voice.resource ?: return@synchronized null
+            if (voice.owner !== owner || state.token !== resource || state.phase == ResourcePhase.UNCERTAIN ||
+                state.phase == ResourcePhase.RESERVED) return@synchronized null
+            val waiting = voice.pending
+            val priorResourcePhase = if (waiting?.stopRequired == true && waiting.resource === resource) {
+                checkNotNull(waiting.priorResourcePhase)
+            } else state.phase
+            if (waiting != null && waiting.requiresCurrent && waiting.resource === resource && waiting.stopRequired) {
+                // An unclaimed rendered stop is replaced by this exact-owner
+                // emergency stop, not dispatched twice.
+                voice.pending = null
+            } else if (waiting != null || state.phase == ResourcePhase.RETIRING) {
+                return@synchronized null
+            }
+            state.phase = ResourcePhase.RETIRING
+            invalidateActions(voice)
+            Dispatch(owner, voice.lease, DispatchKind.EMERGENCY_STOP, resource,
+                stopRequired = true, priorResourcePhase = priorResourcePhase, requiresCurrent = false).also { voice.pending = it }
+        }
+
+    /** Exact local terminal proof only; UNKNOWN never becomes success by timeout. */
+    fun settleResource(resource: VoiceResource, receipt: RetirementReceipt): Boolean =
+        synchronized(lock) {
+            val voice = slot as? VoiceSlot ?: return@synchronized false
+            val state = voice.resource ?: return@synchronized false
+            if (state.token !== resource || state.phase == ResourcePhase.UNCERTAIN ||
+                state.phase == ResourcePhase.RESERVED) return@synchronized false
+            if (receipt == RetirementReceipt.UNCERTAIN) {
+                state.phase = ResourcePhase.UNCERTAIN
+                voice.pending = null
+            } else {
+                if (receipt == RetirementReceipt.KNOWN_NOT_ACQUIRED &&
+                    state.phase != ResourcePhase.DISPATCHED) return@synchronized false
+                // An exact terminal callback may beat an unclaimed Stop.
+                if (voice.pending?.resource === resource) voice.pending = null
+                voice.resource = null
+            }
+            invalidateActions(voice)
+            releaseIfRetired(voice)
+            true
+        }
+
+    fun acknowledgeOverlayClosed(lease: VoiceLease): Boolean = synchronized(lock) {
+        val voice = slot as? VoiceSlot ?: return@synchronized false
+        if (voice.lease !== lease || voice.overlayOpen || !voice.awaitOverlayClose ||
+            !voice.closeClaimed || voice.pending != null) return@synchronized false
+        voice.awaitOverlayClose = false
+        releaseIfRetired(voice)
+        true
+    }
+
+    /** Exact old Activity teardown authority survives replacement, but not new dispatch. */
+    fun retireActivity(owner: ActivityOwner): Boolean = synchronized(lock) {
+        val owned = slot?.takeIf { it.owner === owner }
+        if (current !== owner && (owned == null || owned.activityRetired)) return@synchronized false
+        if (current === owner) current = null
+        if (readAloud?.owner === owner) readAloud = null
+        if (owned != null) {
+            owned.activityRetired = true
+            owned.blocked = true
+            // Activity retirement alone is not the exact read permit revoke.
+            // Only retireCapture(lease), after the adapter's synchronous
+            // permit/session revocation, may mark a capture slot releasable.
+            // Preserve an earlier exact capture retirement request.
+            if (owned is VoiceSlot) {
+                owned.retireRequested = true
+                owned.overlayOpen = false
+                owned.awaitOverlayClose = false
+                val waiting = owned.pending
+                if (waiting != null && waiting.requiresCurrent) {
+                    val resource = owned.resource
+                    // An exact reserved, never-claimed start is known not to
+                    // have dispatched; a claimed resource stays until receipt.
+                    if (resource != null && resource.phase == ResourcePhase.RESERVED &&
+                        waiting.resource === resource.token) owned.resource = null
+                    // An unclaimed rendered stop has not touched the resource.
+                    else if (waiting.stopRequired && resource != null && resource.phase == ResourcePhase.RETIRING &&
+                        waiting.resource === resource.token) resource.phase = checkNotNull(waiting.priorResourcePhase)
+                    owned.pending = null
+                }
+                invalidateActions(owned)
+            }
+            releaseIfRetired(owned)
+        }
+        true
+    }
+
+    private fun forwardCurrent(voice: VoiceSlot): Boolean =
+        current === voice.owner && !voice.blocked
+
+    private fun invalidateActions(voice: VoiceSlot) {
+        voice.generation = Any()
+        voice.actions.clear()
+    }
+
+    private fun releaseIfRetired(owned: Slot) {
+        if (slot !== owned || !owned.retireRequested) return
+        val empty = when (owned) {
+            is CaptureSlot -> owned.jobs.isEmpty()
+            is VoiceSlot -> !owned.overlayOpen && !owned.awaitOverlayClose &&
+                owned.pending == null && owned.resource == null
+        }
+        if (empty) slot = null
+    }
+}
