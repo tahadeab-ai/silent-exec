@@ -73,6 +73,8 @@ class VoiceController(
     private var speechRecognizer: SpeechRecognizer? = null
     private val capture = VoiceCaptureFence()
     private val playback = LocalPlaybackSession()
+    internal var playbackReadiness by mutableStateOf(playback.readiness)
+        private set
     private val mainHandler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     init {
@@ -106,10 +108,12 @@ class VoiceController(
                         }) == TextToSpeech.SUCCESS
                     }.getOrDefault(false)
                     playback.initialize(ready)
+                    playbackReadiness = playback.readiness
                 }
             }
         } catch (_: RuntimeException) {
             playback.initialize(false)
+            playbackReadiness = playback.readiness
         }
     }
 
@@ -266,11 +270,22 @@ class VoiceController(
 
     fun speakAutomatically(rawText: String) {
         // A pending dictation takes precedence over passive reply playback.
-        capture.runWhenInactive { speak(rawText) }
+        capture.runWhenInactive { speakInternal(rawText) }
     }
 
     fun speak(rawText: String) {
-        stopListening()
+        capture.requestExplicitPlayback(
+            onRefused = {
+                reportVoiceMessage(
+                    if (isArabicUi()) "أنهِ الإملاء وانتظر ظهور النص، أو أغلق وضع الصوت قبل القراءة بصوت عالٍ."
+                    else "Finish dictation and wait for its text, or close Voice Mode before reading aloud."
+                )
+            },
+            action = { speakInternal(rawText) },
+        )
+    }
+
+    private fun speakInternal(rawText: String) {
         val clean = stripMarkdownForSpeech(rawText)
         if (clean.isBlank()) {
             if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
@@ -324,7 +339,10 @@ class VoiceController(
     }
 
     private fun reportPlaybackFailure(failure: LocalPlaybackSession.Failure) {
-        val message = failure.message(isArabicUi())
+        reportVoiceMessage(failure.message(isArabicUi()))
+    }
+
+    private fun reportVoiceMessage(message: String) {
         state.errorMessage = message
         if (!state.isOverlayOpen) {
             Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
@@ -350,14 +368,22 @@ class VoiceController(
         }
     }
 
+    private fun embeddedVoices(): List<Voice>? = tts?.voices?.filter {
+        LocalSpeechRuntime.isEmbedded(it) && (it.locale.language == "ar" || it.locale.language == "en")
+    }?.sortedBy { it.name }
+
     fun availableVoices(): List<Voice> {
         if (playback.readiness != LocalPlaybackSession.Readiness.READY) return emptyList()
-        return runCatching {
-            tts?.voices?.filter {
-                LocalSpeechRuntime.isEmbedded(it) && (it.locale.language == "ar" || it.locale.language == "en")
-            }?.sortedBy { it.name }
-                ?: emptyList()
-        }.getOrDefault(emptyList())
+        return runCatching { embeddedVoices().orEmpty() }.getOrDefault(emptyList())
+    }
+
+    /** One user-requested metadata query, confined to the main-thread controller. */
+    internal fun queryOfflineVoiceCatalog(): LocalVoiceCatalog {
+        val catalog = LocalVoiceCatalog.read(playback.readiness, state.selectedVoiceName) {
+            embeddedVoices()?.map { LocalVoiceOption(it.name, it.locale.language) }
+        }
+        return if (playback.readiness == LocalPlaybackSession.Readiness.DESTROYED)
+            LocalVoiceCatalog.EngineUnavailable else catalog
     }
 
     private fun destroyRecognizer() {
@@ -371,6 +397,7 @@ class VoiceController(
         destroyRecognizer()
         stopSpeaking()
         playback.destroy()
+        playbackReadiness = playback.readiness
         runCatching { tts?.shutdown() }
         tts = null
     }

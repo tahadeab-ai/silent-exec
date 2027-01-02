@@ -87,6 +87,55 @@ class VoiceCaptureFenceTest {
         assertEquals(3, playbacks)
     }
 
+    @Test fun explicitReadAloudRefusesActiveAndFinishingCaptureThenRequiresFreshTap() {
+        val capture = VoiceCaptureFence()
+        val token = capture.start()
+        var queued = 0
+        var refused = 0
+        var finalized = 0
+        val read = { capture.requestExplicitPlayback({ refused++ }) { queued++ } }
+
+        assertFalse(read())
+        assertTrue(capture.isCurrent(token))
+        assertEquals(0, queued)
+        assertEquals(1, refused)
+
+        // Platform stopListening requests a final result without releasing ownership.
+        // A second explicit tap and a passive completion must still not start TTS.
+        assertFalse(read())
+        assertFalse(capture.runWhenInactive { queued++ })
+        assertTrue(capture.isCurrent(token))
+        assertEquals(0, queued)
+        assertEquals(2, refused)
+
+        assertTrue(capture.finish(token) { finalized++ })
+        assertFalse(capture.finish(token) { finalized++ })
+        assertEquals(1, finalized)
+        assertEquals(0, queued) // No deferred playback after final.
+        assertTrue(read())
+        assertEquals(1, queued)
+        assertEquals(2, refused)
+    }
+
+    @Test fun explicitReadAloudRefusalDoesNotCancelReplacementOrReplayAfterClose() {
+        val capture = VoiceCaptureFence()
+        val stale = capture.start()
+        val current = capture.start()
+        var queued = 0
+        var refused = 0
+
+        assertFalse(capture.requestExplicitPlayback({ refused++ }) { queued++ })
+        assertFalse(capture.finish(stale))
+        assertTrue(capture.isCurrent(current))
+        capture.cancel() // Explicit close, not playback arbitration.
+        assertFalse(capture.finish(current))
+        assertEquals(0, queued)
+        assertEquals(1, refused)
+        assertTrue(capture.requestExplicitPlayback({ refused++ }) { queued++ })
+        assertEquals(1, queued)
+        assertEquals(1, refused)
+    }
+
     @Test fun latestCaptureAcceptsOnlyOneFinal() {
         val capture = VoiceCaptureFence()
         val previous = capture.start()

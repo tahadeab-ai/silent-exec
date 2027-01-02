@@ -24,6 +24,13 @@ internal class VoiceCaptureFence {
         return true
     }
 
+    /** Explicit playback is refused, not queued, while a capture owns the final callback. */
+    fun requestExplicitPlayback(onRefused: () -> Unit, action: () -> Unit): Boolean {
+        if (runWhenInactive(action)) return true
+        onRefused()
+        return false
+    }
+
     fun finish(token: Any, onFinished: () -> Unit = {}): Boolean {
         if (!isCurrent(token)) return false
         cancel()
