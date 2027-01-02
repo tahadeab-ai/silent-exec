@@ -1,0 +1,494 @@
+package com.silentexec.android.ui
+
+import com.silentexec.android.ui.ForegroundInteractionFenceContract.ActionKind
+import com.silentexec.android.ui.ForegroundInteractionFenceContract.ActivityOwner
+import com.silentexec.android.ui.ForegroundInteractionFenceContract.Dispatch
+import com.silentexec.android.ui.ForegroundInteractionFenceContract.DispatchKind
+import com.silentexec.android.ui.ForegroundInteractionFenceContract.ResourceKind
+import com.silentexec.android.ui.ForegroundInteractionFenceContract.RetirementReceipt
+import com.silentexec.android.ui.ForegroundInteractionFenceContract.VoiceLease
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Pure fake receipts. No Activity, microphone, TTS, accessibility or model dispatch. */
+class ForegroundInteractionFenceContractTest {
+    private class Fixture {
+        val fence = ForegroundInteractionFenceContract()
+        val owner = checkNotNull(fence.replaceActivity(null))
+        val effects = mutableListOf<Dispatch>()
+
+        /** This fake external dispatcher runs only AFTER the atomic claim returns. */
+        fun dispatch(receipt: Dispatch?, live: Boolean = true): Boolean {
+            if (receipt == null || !fence.claim(receipt, currentAdmission = live)) return false
+            effects.add(receipt)
+            return true
+        }
+
+        fun overlay(owner: ActivityOwner = this.owner): VoiceLease =
+            checkNotNull(fence.reserveOverlay(owner))
+
+        fun action(lease: VoiceLease, kind: ActionKind, owner: ActivityOwner = this.owner) =
+            checkNotNull(fence.render(owner, lease, kind))
+
+        fun start(lease: VoiceLease, owner: ActivityOwner = this.owner): Dispatch {
+            val receipt = checkNotNull(fence.reserveRendered(action(lease, ActionKind.START, owner), true, true))
+            assertTrue(dispatch(receipt))
+            assertTrue(fence.markActive(checkNotNull(receipt.resource)))
+            return receipt
+        }
+    }
+
+    @Test fun oldCaptureJobsHoldNewActivityUntilExactCompletedRetirement() {
+        val f = Fixture()
+        val lease = checkNotNull(f.fence.reserveCapture(f.owner))
+        val jobA = Any()
+        val jobB = Any()
+        val workA = checkNotNull(f.fence.trackCaptureWork(lease, jobA))
+        val workB = checkNotNull(f.fence.trackCaptureWork(lease, jobB))
+        val next = checkNotNull(f.fence.replaceActivity(f.owner))
+        assertNull(f.fence.replaceActivity(f.owner))
+        assertNull(f.fence.reserveOverlay(next))
+        assertNull(f.fence.trackCaptureWork(lease, Any()))
+        assertTrue(f.fence.retireCapture(lease))
+        assertFalse(f.fence.completeCaptureWork(workA, Any(), true))
+        assertFalse(f.fence.completeCaptureWork(workA, jobA, false))
+        assertTrue(f.fence.completeCaptureWork(workA, jobA, true))
+        assertFalse(f.fence.completeCaptureWork(workA, jobA, true))
+        assertFalse(f.fence.canReserve(next))
+        assertTrue(f.fence.completeCaptureWork(workB, jobB, true))
+        assertTrue(f.fence.canReserve(next))
+        val later = checkNotNull(f.fence.reserveCapture(next))
+        assertFalse(f.fence.retireCapture(lease))
+        assertFalse(f.fence.completeCaptureWork(workB, jobB, true))
+        assertTrue(f.fence.retireCapture(later))
+        assertTrue(f.effects.isEmpty())
+    }
+
+    @Test fun activityRetirementWithZeroCaptureJobsCannotSubstituteForPermitRevoke() {
+        val f = Fixture()
+        val lease = checkNotNull(f.fence.reserveCapture(f.owner))
+        assertTrue(f.fence.retireActivity(f.owner))
+        // A new VM/Activity would register against the absent old registration;
+        // the shared fence deliberately retains the exact old capture lease.
+        val next = checkNotNull(f.fence.replaceActivity(null))
+        val foreign = Fixture().let { checkNotNull(it.fence.reserveCapture(it.owner)) }
+        assertFalse(f.fence.retireCapture(foreign))
+        assertFalse(f.fence.canReserve(next))
+        assertNull(f.fence.reserveOverlay(next))
+        assertNull(f.fence.reserveCapture(next))
+        // The fake adapter now reports the exact old permit revoke edge.
+        assertTrue(f.fence.retireCapture(lease))
+        assertTrue(f.fence.canReserve(next))
+        assertFalse(f.fence.retireCapture(lease))
+        assertTrue(f.effects.isEmpty())
+    }
+
+    @Test fun replacedActivityWithCompletedCaptureJobsStillNeedsExactPermitRevoke() {
+        val f = Fixture()
+        val lease = checkNotNull(f.fence.reserveCapture(f.owner))
+        val job = Any()
+        val work = checkNotNull(f.fence.trackCaptureWork(lease, job))
+        assertTrue(f.fence.completeCaptureWork(work, job, true))
+        // Retained-VM Activity recreation: replacement registration happens
+        // first, but the old exact capture reservation cannot evaporate.
+        val next = checkNotNull(f.fence.replaceActivity(f.owner))
+        assertTrue(f.fence.retireActivity(f.owner))
+        assertFalse(f.fence.canReserve(next))
+        assertNull(f.fence.reserveOverlay(next))
+        assertTrue(f.fence.retireCapture(lease))
+        val later = checkNotNull(f.fence.reserveCapture(next))
+        assertFalse(f.fence.retireCapture(lease))
+        assertFalse(f.fence.completeCaptureWork(work, job, true))
+        assertTrue(f.fence.retireCapture(later))
+    }
+
+    @Test fun activityRetirementWithDrainingCaptureJobsNeedsBothPermitAndCompletion() {
+        val f = Fixture()
+        val lease = checkNotNull(f.fence.reserveCapture(f.owner))
+        val jobA = Any()
+        val jobB = Any()
+        val a = checkNotNull(f.fence.trackCaptureWork(lease, jobA))
+        val b = checkNotNull(f.fence.trackCaptureWork(lease, jobB))
+        assertTrue(f.fence.retireActivity(f.owner))
+        val next = checkNotNull(f.fence.replaceActivity(null))
+        assertTrue(f.fence.completeCaptureWork(a, jobA, true))
+        assertFalse(f.fence.completeCaptureWork(b, Any(), true))
+        assertFalse(f.fence.canReserve(next))
+        assertTrue(f.fence.retireCapture(lease))
+        assertFalse(f.fence.canReserve(next))
+        assertFalse(f.fence.completeCaptureWork(b, jobB, false))
+        assertTrue(f.fence.completeCaptureWork(b, jobB, true))
+        assertTrue(f.fence.canReserve(next))
+    }
+
+    @Test fun captureTracksAtMostFourExactJobIdentitiesAcrossCompletion() {
+        val f = Fixture()
+        val lease = checkNotNull(f.fence.reserveCapture(f.owner))
+        val ids = List(4) { Any() }
+        val tokens = ids.map { checkNotNull(f.fence.trackCaptureWork(lease, it)) }
+        assertNull(f.fence.trackCaptureWork(lease, Any()))
+        assertTrue(f.fence.completeCaptureWork(tokens[0], ids[0], true))
+        assertNull(f.fence.trackCaptureWork(lease, ids[0]))
+        assertNull(f.fence.trackCaptureWork(lease, Any()))
+        for (i in 1..3) assertTrue(f.fence.completeCaptureWork(tokens[i], ids[i], true))
+        assertFalse(f.fence.canReserve(f.owner))
+        assertTrue(f.fence.retireCapture(lease))
+        assertTrue(f.fence.canReserve(f.owner))
+    }
+
+    @Test fun emptyOldCaptureStillRequiresExplicitRetirement() {
+        val f = Fixture()
+        val lease = checkNotNull(f.fence.reserveCapture(f.owner))
+        val next = checkNotNull(f.fence.replaceActivity(f.owner))
+        assertFalse(f.fence.canReserve(next))
+        assertTrue(f.fence.retireCapture(lease))
+        assertTrue(f.fence.canReserve(next))
+    }
+
+    @Test fun currentOwnerReciprocalReservationsIncludeIdleOverlayAndCaptureDrain() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        assertNull(f.fence.reserveCapture(f.owner))
+        val close = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.CLOSE), false, false))
+        assertTrue(f.dispatch(close, live = false))
+        assertTrue(f.fence.acknowledgeOverlayClosed(overlay))
+        val capture = checkNotNull(f.fence.reserveCapture(f.owner))
+        val job = Any()
+        val work = checkNotNull(f.fence.trackCaptureWork(capture, job))
+        assertNull(f.fence.reserveOverlay(f.owner))
+        assertNull(f.fence.offerReadAloud(f.owner))
+        assertTrue(f.fence.retireCapture(capture))
+        assertFalse(f.fence.retireCapture(capture))
+        assertNull(f.fence.reserveCapture(f.owner))
+        assertNull(f.fence.reserveOverlay(f.owner))
+        assertFalse(f.fence.completeCaptureWork(work, job, false))
+        assertTrue(f.fence.completeCaptureWork(work, job, true))
+        assertNotNull(f.fence.reserveOverlay(f.owner))
+        assertEquals(listOf(DispatchKind.CLOSE), f.effects.map { it.kind })
+    }
+
+    @Test fun sameOverlayIdleRecordingIdleAbaCannotReplayStartOrFinish() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val start = f.action(overlay, ActionKind.START)
+        assertSame(start, f.action(overlay, ActionKind.START))
+        val first = checkNotNull(f.fence.reserveRendered(start, true, true))
+        assertEquals(DispatchKind.START_DICTATION, first.kind)
+        assertNull(f.fence.reserveRendered(start, true, true))
+        assertTrue(f.dispatch(first))
+        assertFalse(f.dispatch(first))
+        val firstResource = checkNotNull(first.resource)
+        assertTrue(f.fence.markActive(firstResource))
+        val finish = f.action(overlay, ActionKind.FINISH_CAPTURE)
+        val stop = checkNotNull(f.fence.reserveRendered(finish, false, false))
+        assertSame(firstResource, stop.resource)
+        assertEquals(DispatchKind.FINISH_CAPTURE, stop.kind)
+        assertTrue(f.dispatch(stop, live = false))
+        assertNull(f.fence.render(f.owner, overlay, ActionKind.RETRY))
+        assertTrue(f.fence.settleResource(firstResource, RetirementReceipt.KNOWN_TERMINAL))
+        assertNull(f.fence.reserveRendered(start, true, true))
+        assertNull(f.fence.reserveRendered(finish, true, true))
+        val retry = f.action(overlay, ActionKind.RETRY)
+        val second = checkNotNull(f.fence.reserveRendered(retry, true, true))
+        assertTrue(f.dispatch(second))
+        assertFalse(f.dispatch(second))
+        assertTrue(f.fence.markActive(checkNotNull(second.resource)))
+        assertFalse(f.fence.settleResource(firstResource, RetirementReceipt.KNOWN_TERMINAL))
+        assertEquals(3, f.effects.size)
+    }
+
+    @Test fun deniedExactStartRequiresFreshReceiptAfterPermissionOrDraftChanges() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val denied = f.action(overlay, ActionKind.START)
+        assertNull(f.fence.reserveRendered(denied, true, false))
+        assertNull(f.fence.reserveRendered(denied, true, true))
+        val staleDraft = f.action(overlay, ActionKind.RETRY)
+        assertNull(f.fence.reserveRendered(staleDraft, false, true))
+        assertNull(f.fence.reserveRendered(staleDraft, true, true))
+        assertTrue(f.effects.isEmpty())
+        val fresh = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.START), true, true))
+        assertTrue(f.dispatch(fresh))
+        assertEquals(1, f.effects.size)
+    }
+
+    @Test fun actualClaimReproofDeniesKnownUnclaimedReservationWithoutDispatch() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val first = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.START), true, true))
+        assertFalse(f.dispatch(first, live = false))
+        assertFalse(f.dispatch(first))
+        assertFalse(f.fence.markActive(checkNotNull(first.resource)))
+        assertTrue(f.effects.isEmpty())
+        val retry = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.RETRY), true, true))
+        assertTrue(f.dispatch(retry))
+    }
+
+    @Test fun staleCloseAndSettingsCannotMutateReplacementOverlay() {
+        val f = Fixture()
+        val first = f.overlay()
+        val staleClose = f.action(first, ActionKind.CLOSE)
+        val staleOpen = f.action(first, ActionKind.OPEN_SETTINGS)
+        val staleLanguage = f.action(first, ActionKind.LANGUAGE_CHANGE)
+        val staleRefresh = f.action(first, ActionKind.REFRESH)
+        val staleSheet = f.action(first, ActionKind.SHEET_CHANGE)
+        val close = checkNotNull(f.fence.reserveRendered(staleClose, false, false))
+        assertFalse(f.fence.acknowledgeOverlayClosed(first))
+        assertTrue(f.dispatch(close, live = false))
+        assertTrue(f.fence.acknowledgeOverlayClosed(first))
+        val second = f.overlay()
+        for (stale in listOf(staleClose, staleOpen, staleLanguage, staleRefresh, staleSheet)) {
+            assertNull(f.fence.reserveRendered(stale, true, true))
+        }
+        assertFalse(f.fence.acknowledgeOverlayClosed(first))
+        val refresh = checkNotNull(f.fence.reserveRendered(f.action(second, ActionKind.REFRESH), true, true))
+        assertTrue(f.dispatch(refresh))
+        assertEquals(listOf(DispatchKind.CLOSE, DispatchKind.REFRESH), f.effects.map { it.kind })
+    }
+
+    @Test fun currentCloseCannotReleaseLiveResourceUntilExactTerminal() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val active = f.start(overlay)
+        val resource = checkNotNull(active.resource)
+        val close = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.CLOSE), false, false))
+        assertTrue(close.stopRequired)
+        assertSame(resource, close.resource)
+        assertTrue(f.dispatch(close, live = false))
+        assertFalse(f.dispatch(close))
+        assertTrue(f.fence.acknowledgeOverlayClosed(overlay))
+        assertNull(f.fence.reserveCapture(f.owner))
+        assertTrue(f.fence.settleResource(resource, RetirementReceipt.KNOWN_TERMINAL))
+        assertNotNull(f.fence.reserveCapture(f.owner))
+    }
+
+    @Test fun languageChangeTargetsExactActiveCaptureAndNeverStartsAnother() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val active = f.start(overlay)
+        val staleFinish = f.action(overlay, ActionKind.FINISH_CAPTURE)
+        val lang = f.action(overlay, ActionKind.LANGUAGE_CHANGE)
+        val receipt = checkNotNull(f.fence.reserveRendered(lang, true, true))
+        assertEquals(DispatchKind.LANGUAGE_CHANGE, receipt.kind)
+        assertSame(active.resource, receipt.resource)
+        assertTrue(receipt.stopRequired)
+        assertTrue(f.dispatch(receipt))
+        assertNull(f.fence.reserveRendered(lang, true, true))
+        assertNull(f.fence.reserveRendered(staleFinish, true, true))
+        assertNull(f.fence.render(f.owner, overlay, ActionKind.START))
+        assertTrue(f.fence.settleResource(checkNotNull(receipt.resource), RetirementReceipt.KNOWN_TERMINAL))
+        assertEquals(listOf(DispatchKind.START_DICTATION, DispatchKind.LANGUAGE_CHANGE), f.effects.map { it.kind })
+    }
+
+    @Test fun exactSettingsReceiptIsOneUseAndDraftDeniedWithoutDispatch() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val denied = f.action(overlay, ActionKind.OPEN_SETTINGS)
+        assertNull(f.fence.reserveRendered(denied, false, true))
+        assertNull(f.fence.reserveRendered(denied, true, true))
+        val fresh = f.action(overlay, ActionKind.OPEN_SETTINGS)
+        val receipt = checkNotNull(f.fence.reserveRendered(fresh, true, true))
+        assertTrue(f.dispatch(receipt))
+        assertNull(f.fence.reserveRendered(fresh, true, true))
+        assertFalse(f.dispatch(receipt))
+        assertEquals(1, f.effects.size)
+    }
+
+    @Test fun readAloudHasIndependentOneUseRequestAndBlocksCaptureWhileActive() {
+        val f = Fixture()
+        val stale = checkNotNull(f.fence.offerReadAloud(f.owner))
+        val capture = checkNotNull(f.fence.reserveCapture(f.owner))
+        assertNull(f.fence.reserveReadAloud(stale, true))
+        assertNull(f.fence.offerReadAloud(f.owner))
+        assertTrue(f.fence.retireCapture(capture))
+        val denied = checkNotNull(f.fence.offerReadAloud(f.owner))
+        assertNull(f.fence.reserveReadAloud(denied, false))
+        assertNull(f.fence.reserveReadAloud(denied, true))
+        val fresh = checkNotNull(f.fence.offerReadAloud(f.owner))
+        val playback = checkNotNull(f.fence.reserveReadAloud(fresh, true))
+        assertEquals(DispatchKind.START_PLAYBACK, playback.kind)
+        assertEquals(ResourceKind.PLAYBACK, playback.resource?.kind)
+        assertTrue(f.dispatch(playback))
+        assertNull(f.fence.reserveReadAloud(fresh, true))
+        val resource = checkNotNull(playback.resource)
+        assertTrue(f.fence.markActive(resource))
+        assertNull(f.fence.reserveCapture(f.owner))
+        assertTrue(f.fence.settleResource(resource, RetirementReceipt.KNOWN_TERMINAL))
+        assertNull(f.fence.reserveReadAloud(fresh, true))
+        assertTrue(f.fence.canReserve(f.owner))
+    }
+
+    @Test fun exactPlaybackStopCannotBecomeDictationAfterPhaseChanges() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val playback = checkNotNull(f.fence.reserveReadAloud(checkNotNull(f.fence.offerReadAloud(f.owner)), true))
+        assertTrue(f.dispatch(playback))
+        val resource = checkNotNull(playback.resource)
+        assertTrue(f.fence.markActive(resource))
+        val stop = f.action(overlay, ActionKind.STOP_PLAYBACK)
+        val receipt = checkNotNull(f.fence.reserveRendered(stop, false, false))
+        assertEquals(DispatchKind.STOP_PLAYBACK, receipt.kind)
+        assertSame(resource, receipt.resource)
+        assertTrue(f.dispatch(receipt, live = false))
+        assertTrue(f.fence.settleResource(resource, RetirementReceipt.KNOWN_TERMINAL))
+        assertNull(f.fence.reserveRendered(stop, true, true))
+        assertTrue(f.effects.none { it.kind == DispatchKind.START_DICTATION })
+    }
+
+    @Test fun oldVoiceOwnerEmergencyRetirementSurvivesActivityReplacement() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val active = f.start(overlay)
+        val resource = checkNotNull(active.resource)
+        val staleClose = f.action(overlay, ActionKind.CLOSE)
+        val next = checkNotNull(f.fence.replaceActivity(f.owner))
+        assertNull(f.fence.reserveRendered(staleClose, false, false))
+        assertNull(f.fence.reserveCapture(next))
+        assertTrue(f.fence.retireActivity(f.owner))
+        assertNull(f.fence.reserveEmergencyStop(next, resource))
+        val stop = checkNotNull(f.fence.reserveEmergencyStop(f.owner, resource))
+        assertNull(f.fence.reserveEmergencyStop(f.owner, resource))
+        assertTrue(f.dispatch(stop, live = false))
+        assertFalse(f.dispatch(stop, live = false))
+        assertNull(f.fence.reserveCapture(next))
+        assertTrue(f.fence.settleResource(resource, RetirementReceipt.KNOWN_TERMINAL))
+        val later = checkNotNull(f.fence.reserveCapture(next))
+        assertFalse(f.fence.settleResource(resource, RetirementReceipt.KNOWN_TERMINAL))
+        assertFalse(f.fence.retireActivity(f.owner))
+        assertTrue(f.fence.retireCapture(later))
+    }
+
+    @Test fun uncertainVoiceRetirementStaysHeldAcrossReplacementAndLateReceipt() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val active = f.start(overlay)
+        val resource = checkNotNull(active.resource)
+        assertTrue(f.fence.retireActivity(f.owner))
+        val next = checkNotNull(f.fence.replaceActivity(null))
+        val stop = checkNotNull(f.fence.reserveEmergencyStop(f.owner, resource))
+        assertTrue(f.dispatch(stop, live = false))
+        assertTrue(f.fence.settleResource(resource, RetirementReceipt.UNCERTAIN))
+        assertFalse(f.fence.settleResource(resource, RetirementReceipt.KNOWN_TERMINAL))
+        assertNull(f.fence.reserveEmergencyStop(f.owner, resource))
+        assertNull(f.fence.reserveCapture(next))
+        assertNull(f.fence.reserveOverlay(next))
+        assertNull(f.fence.offerReadAloud(next))
+        val third = checkNotNull(f.fence.replaceActivity(next))
+        assertFalse(f.fence.canReserve(third))
+    }
+
+    @Test fun neverClaimedOldStartCannotDispatchAfterReplacementAndRetiresLocally() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val pending = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.START), true, true))
+        val next = checkNotNull(f.fence.replaceActivity(f.owner))
+        assertFalse(f.dispatch(pending))
+        assertNull(f.fence.reserveCapture(next))
+        assertTrue(f.fence.retireActivity(f.owner))
+        assertFalse(f.dispatch(pending))
+        assertFalse(f.fence.markActive(checkNotNull(pending.resource)))
+        assertTrue(f.fence.canReserve(next))
+        assertTrue(f.effects.isEmpty())
+    }
+
+    @Test fun unclaimedPlaybackOnlyReservationRequiresExplicitOldActivityRetirement() {
+        val f = Fixture()
+        val request = checkNotNull(f.fence.offerReadAloud(f.owner))
+        val pending = checkNotNull(f.fence.reserveReadAloud(request, true))
+        val next = checkNotNull(f.fence.replaceActivity(f.owner))
+        assertFalse(f.dispatch(pending))
+        assertFalse(f.fence.canReserve(next))
+        assertTrue(f.fence.retireActivity(f.owner))
+        assertFalse(f.dispatch(pending))
+        assertTrue(f.fence.canReserve(next))
+        assertTrue(f.effects.isEmpty())
+    }
+
+    @Test fun terminalBeforeUnclaimedCloseCannotInventLocalCloseAcknowledgement() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val active = f.start(overlay)
+        val close = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.CLOSE), false, false))
+        assertTrue(f.fence.settleResource(checkNotNull(active.resource), RetirementReceipt.KNOWN_TERMINAL))
+        assertFalse(f.dispatch(close, live = false))
+        assertFalse(f.fence.acknowledgeOverlayClosed(overlay))
+        assertFalse(f.fence.canReserve(f.owner))
+        assertTrue(f.fence.retireActivity(f.owner))
+        val next = checkNotNull(f.fence.replaceActivity(null))
+        assertTrue(f.fence.canReserve(next))
+    }
+
+    @Test fun emergencyReplacesOnlyUnclaimedRenderedStopNeverAnotherEmergency() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val active = f.start(overlay)
+        val resource = checkNotNull(active.resource)
+        val stop = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.FINISH_CAPTURE), false, false))
+        val emergency = checkNotNull(f.fence.reserveEmergencyStop(f.owner, resource))
+        assertNull(f.fence.reserveEmergencyStop(f.owner, resource))
+        assertFalse(f.dispatch(stop, live = false))
+        assertTrue(f.dispatch(emergency, live = false))
+        assertFalse(f.dispatch(emergency, live = false))
+        assertTrue(f.fence.settleResource(resource, RetirementReceipt.KNOWN_TERMINAL))
+        assertEquals(listOf(DispatchKind.START_DICTATION, DispatchKind.EMERGENCY_STOP), f.effects.map { it.kind })
+    }
+
+    @Test fun unclaimedCloseRestoresDispatchedNotFalselyActivePhaseOnOldRetirement() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val start = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.START), true, true))
+        assertTrue(f.dispatch(start))
+        val resource = checkNotNull(start.resource)
+        // External start has been claimed, not yet reported active.
+        val close = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.CLOSE), false, false))
+        val next = checkNotNull(f.fence.replaceActivity(f.owner))
+        assertFalse(f.dispatch(close))
+        assertTrue(f.fence.retireActivity(f.owner))
+        assertFalse(f.fence.retireActivity(f.owner))
+        assertFalse(f.fence.canReserve(next))
+        // Adapter's exact known-not-acquired receipt is valid only for
+        // DISPATCHED, never fabricated ACTIVE after unclaimed stop retirement.
+        assertTrue(f.fence.settleResource(resource, RetirementReceipt.KNOWN_NOT_ACQUIRED))
+        assertTrue(f.fence.canReserve(next))
+        assertEquals(1, f.effects.size)
+    }
+
+    @Test fun competingExactClaimsPermitOnlyOneFakeExternalDispatch() {
+        val f = Fixture()
+        val overlay = f.overlay()
+        val receipt = checkNotNull(f.fence.reserveRendered(f.action(overlay, ActionKind.START), true, true))
+        val ready = CountDownLatch(2)
+        val go = CountDownLatch(1)
+        val done = CountDownLatch(2)
+        val effects = AtomicInteger(0)
+        val threads = List(2) {
+            Thread {
+                ready.countDown()
+                try {
+                    if (go.await(3, TimeUnit.SECONDS) && f.fence.claim(receipt, currentAdmission = true)) {
+                        // A fake effect only after claim returns, outside the monitor.
+                        effects.incrementAndGet()
+                    }
+                } finally { done.countDown() }
+            }.apply { isDaemon = true; start() }
+        }
+        try {
+            assertTrue(ready.await(3, TimeUnit.SECONDS))
+            go.countDown()
+            assertTrue(done.await(3, TimeUnit.SECONDS))
+            assertEquals(1, effects.get())
+        } finally {
+            go.countDown()
+            threads.forEach { it.join(3000) }
+        }
+        assertTrue(threads.none { it.isAlive })
+    }
+}

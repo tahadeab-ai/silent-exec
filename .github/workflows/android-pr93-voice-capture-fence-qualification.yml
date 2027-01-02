@@ -1,0 +1,333 @@
+name: Android PR93 reciprocal voice capture fence JVM qualification
+on:
+  push:
+    branches: ['qual/pr93-voice-capture-fence-844f5030-v3']
+    paths: ['.github/workflows/android-pr93-voice-capture-fence-qualification.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pr93-voice-capture-fence-844f5030-v3
+  cancel-in-progress: false
+jobs:
+  fence:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/pr93-voice-capture-fence-844f5030-v3' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require exact primary checkout and first owner push
+        id: initial
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -I - <<'PY'
+          import json,os,stat,subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          def need(ok):
+              if not ok: raise RuntimeError("PR93_VOICE_CAPTURE_FENCE_SOURCE_HOLD")
+          base="844f50301ed4c0943f360dd807e1f89d36a313bd"
+          branch="refs/heads/qual/pr93-voice-capture-fence-844f5030-v3"
+          workflow=".github/workflows/android-pr93-voice-capture-fence-qualification.yml"
+          head=git("rev-parse","HEAD")
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==f"{head} {base}")
+          need(event.get("before")=="0"*40 and event.get("after")==head and event.get("created") is True and event.get("deleted") is False and event.get("ref")==branch)
+          need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
+          need(os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]=="tahadeab-ai/silent-exec/"+workflow+"@"+branch)
+          delta={"qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContract.kt.fixture":"A","qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContractTest.kt.fixture":"A",".github/workflows/android-pr93-voice-capture-fence-qualification.yml":"A"}
+          carriers={"qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContract.kt.fixture":"77c63c69582eac9172ddcfc5e21cde2de836f98f","qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContractTest.kt.fixture":"dd5d6f65166bda30f6a892f2ac5b33d18216ba11"}
+          pins={".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/nlp/ProcessRuntimeOwnership.kt":"f08a651fc202e59ee8fd519039b8a704b9fa6c51","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"64727d2e23f3cd392eafc89902117517cd757fbe","android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt":"bfa06c86ca86e3a8626f93935231ed6c84bf05b6","android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt":"64dc0b4da2ff9ddad470882477e0c2b9f01cc9ce","android-agent/app/src/main/java/com/silentexec/android/ui/VoiceDraftOwnership.kt":"1c49952d466a8719ed7301912367a5474830912e","android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt":"f1701af926f2f456a33b79fc5bce4d2c6503252b","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"19a78452a50de37493d87fec1e9d4ede65700a20","android-agent/app/src/main/java/com/silentexec/android/voice/LocalPlaybackSession.kt":"3a55680a65a8cbcd642a93aa03c1b895a493b889","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt":"38cccee15130bd13181732b04c6f3c83179bfbfd","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt":"6427b4b454a5de6d3ec803dee5149c0995e6f7cf","android-agent/app/src/test/java/com/silentexec/android/nlp/ProcessRuntimeOwnershipTest.kt":"e57e6aa631042af28fed30e0be573202cff9a590","android-agent/app/src/test/java/com/silentexec/android/ui/SessionRuntimeOwnerTest.kt":"4ed6beb371e498e18d3f9b76da00511fcb2618c4","android-agent/app/src/test/java/com/silentexec/android/ui/VoiceDraftOwnershipTest.kt":"c881c5d59a16af507bcf64fde0767ed6017fda5e","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032"}
+          need(len(delta)==3 and len(carriers)==2 and len(pins)==27)
+          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
+          for path in delta:
+              need(not git("ls-tree",base,"--",path))
+          for path,digest in pins.items():
+              need(git("rev-parse",base+":"+path)==digest)
+          for path,digest in {**carriers,**pins}.items():
+              p=Path(path)
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p.absolute())
+              need(git("rev-parse",head+":"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          need(stat.S_ISREG(Path(workflow).lstat().st_mode) and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
+          need(not git("status","--porcelain","--untracked-files=all","--ignored=matching"))
+          print("PR93_VOICE_CAPTURE_FENCE_PRIMARY_SOURCE_PASS delta=3 pins=29")
+          PY
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Stage exact two test-only files in a private temporary checkout
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          runner_temp="$(realpath -e -- "$RUNNER_TEMP")"
+          root="$(mktemp -d "$runner_temp/pr93-voice-capture-fence.XXXXXXXX")"
+          test -d "$root"
+          test ! -L "$root"
+          test "$(stat -c '%a' "$root")" = 700
+          export PR93_FENCE_STAGE_ROOT="$root"
+          printf 'PR93_FENCE_STAGE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          mkdir -- "$root/gradle-home" "$root/project-cache" "$root/kotlin-cache" "$root/java-tmp"
+          test ! -e "$root/stage"
+          test ! -L "$root/stage"
+          GIT_LFS_SKIP_SMUDGE=1 git -c core.hooksPath=/dev/null worktree add --detach "$root/stage" "$GITHUB_SHA"
+          primary_status="$(git status --porcelain --untracked-files=all --ignored=matching)"
+          test -z "$primary_status"
+          staged_status="$(git -C "$root/stage" status --porcelain --untracked-files=all --ignored=matching)"
+          test -z "$staged_status"
+          test ! -e "$root/test-graph.gradle"
+          test ! -L "$root/test-graph.gradle"
+          set -C
+          cat > "$root/test-graph.gradle" <<'GROOVY'
+          // Exact pure JVM task graph from actual writer qualification 53264234614.
+          def expected = [":app:preBuild",":app:preDebugBuild",":app:checkKotlinGradlePluginConfigurationErrors",":app:compileDebugAidl",":app:dataBindingMergeDependencyArtifactsDebug",":app:generateDebugResValues",":app:generateDebugResources",":app:packageDebugResources",":app:processDebugNavigationResources",":app:mergeDebugResources",":app:generateDebugBuildConfig",":app:parseDebugLocalResources",":app:checkDebugAarMetadata",":app:dataBindingGenBaseClassesDebug",":app:compileDebugNavigationResources",":app:mapDebugSourceSetPaths",":app:createDebugCompatibleScreenManifests",":app:extractDeepLinksDebug",":app:processDebugMainManifest",":app:processDebugManifest",":app:preDebugUnitTestBuild",":app:javaPreCompileDebug",":app:processDebugManifestForPackage",":app:javaPreCompileDebugUnitTest",":app:processDebugResources",":app:compileDebugKotlin",":app:compileDebugJavaWithJavac",":app:processDebugJavaRes",":app:bundleDebugClassesToCompileJar",":app:bundleDebugClassesToRuntimeJar",":app:compileDebugUnitTestKotlin",":app:compileDebugUnitTestJavaWithJavac",":app:processDebugUnitTestJavaRes",":app:testDebugUnitTest"]
+          gradle.taskGraph.whenReady { graph ->
+              def names = graph.allTasks.collect { it.path }
+              if (gradle.startParameter.taskNames != [":app:testDebugUnitTest"] ||
+                  names.size() != expected.size() || names.toSet() != expected.toSet()) {
+                  throw new GradleException("PR93_VOICE_CAPTURE_FENCE_TASK_GRAPH_HOLD")
+              }
+              println("PR93_VOICE_CAPTURE_FENCE_PURE_TASK_GRAPH_PASS tasks=34")
+          }
+          GROOVY
+          set +C
+          python3 -B -I - <<'PY'
+          import os,stat
+          from pathlib import Path
+          root=Path(os.environ["PR93_FENCE_STAGE_ROOT"])
+          stage=root/"stage"
+          for name in ("ForegroundInteractionFenceContract.kt","ForegroundInteractionFenceContractTest.kt"):
+              carrier=Path("qualifications/pr93-voice-capture-fence")/(name+".fixture")
+              target=stage/"android-agent/app/src/test/java/com/silentexec/android/ui/"/name
+              assert stat.S_ISREG(carrier.lstat().st_mode) and carrier.resolve(strict=True)==carrier.absolute()
+              assert target.parent.resolve(strict=True)==target.parent
+              raw=carrier.read_bytes()
+              assert 0<len(raw)<=32768
+              with target.open("xb") as out:
+                  out.write(raw)
+          PY
+          python3 -B -I - <<'PY'
+          import hashlib,os,stat,subprocess
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("PR93_VOICE_CAPTURE_FENCE_STAGE_HOLD")
+          def git(*args):
+              return subprocess.check_output(["git","-C",str(stage),*args],text=True).strip()
+          root=Path(os.environ["PR93_FENCE_STAGE_ROOT"])
+          temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          st=root.lstat()
+          need(root.is_absolute() and root.parent==temp and root.resolve(strict=True)==root and root.name.startswith("pr93-voice-capture-fence.") and stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700)
+          stage=root/"stage"
+          need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
+          need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
+          need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
+          carriers={"qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContract.kt.fixture":"77c63c69582eac9172ddcfc5e21cde2de836f98f","qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContractTest.kt.fixture":"dd5d6f65166bda30f6a892f2ac5b33d18216ba11"}
+          pins={".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/nlp/ProcessRuntimeOwnership.kt":"f08a651fc202e59ee8fd519039b8a704b9fa6c51","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"64727d2e23f3cd392eafc89902117517cd757fbe","android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt":"bfa06c86ca86e3a8626f93935231ed6c84bf05b6","android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt":"64dc0b4da2ff9ddad470882477e0c2b9f01cc9ce","android-agent/app/src/main/java/com/silentexec/android/ui/VoiceDraftOwnership.kt":"1c49952d466a8719ed7301912367a5474830912e","android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt":"f1701af926f2f456a33b79fc5bce4d2c6503252b","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"19a78452a50de37493d87fec1e9d4ede65700a20","android-agent/app/src/main/java/com/silentexec/android/voice/LocalPlaybackSession.kt":"3a55680a65a8cbcd642a93aa03c1b895a493b889","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt":"38cccee15130bd13181732b04c6f3c83179bfbfd","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt":"6427b4b454a5de6d3ec803dee5149c0995e6f7cf","android-agent/app/src/test/java/com/silentexec/android/nlp/ProcessRuntimeOwnershipTest.kt":"e57e6aa631042af28fed30e0be573202cff9a590","android-agent/app/src/test/java/com/silentexec/android/ui/SessionRuntimeOwnerTest.kt":"4ed6beb371e498e18d3f9b76da00511fcb2618c4","android-agent/app/src/test/java/com/silentexec/android/ui/VoiceDraftOwnershipTest.kt":"c881c5d59a16af507bcf64fde0767ed6017fda5e","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032"}
+          targets={p:"android-agent/app/src/test/java/com/silentexec/android/ui/"+Path(p).name.removesuffix(".fixture") for p in carriers}
+          expected={"?? "+p for p in targets.values()}
+          status=set(git("status","--porcelain","--untracked-files=all","--ignored=matching").splitlines())
+          need(expected <= status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/"})
+          for path,digest in {**carriers,**pins}.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
+              need(git("rev-parse","HEAD:"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          for carrier,path in targets.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_nlink==1)
+              need(not git("ls-tree","HEAD","--",path) and git("hash-object","--no-filters",path)==carriers[carrier])
+          graph=root/"test-graph.gradle"
+          gs=graph.lstat()
+          need(stat.S_ISREG(gs.st_mode) and gs.st_uid==os.getuid() and gs.st_nlink==1 and graph.resolve(strict=True)==graph and gs.st_size==1592)
+          need(hashlib.sha256(graph.read_bytes()).hexdigest()=="4f096c19d461003265fb1571aa3cb193fd7b086f76e719a4ca3709c82b45bba1")
+          for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
+              p=root/name
+              need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin",stage/"android-agent/app/.cxx",stage/"android-agent/app/build/outputs/apk"):
+              need(not p.exists() and not p.is_symlink())
+          for path in (stage/"android-agent/app/build",stage/"android-agent/build"):
+              if path.exists():
+                  need(path.resolve(strict=True)==path and stat.S_ISDIR(path.lstat().st_mode))
+                  need(not any(p.suffix==".apk" or p.name=="libllama_jni.so" for p in path.rglob("*")))
+          need(status==expected)
+          print("PR93_VOICE_CAPTURE_FENCE_STAGED_SOURCE_PASS additions=2 pins=29")
+          PY
+      - name: Run only the 24 pure reciprocal interaction fence cases
+        id: tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${ANDROID_KEYSTORE_PATH:-}"
+          test -z "${ANDROID_KEYSTORE_PASSWORD:-}"
+          test -z "${ANDROID_KEY_ALIAS:-}"
+          test -z "${ANDROID_KEY_PASSWORD:-}"
+          root="$PR93_FENCE_STAGE_ROOT"
+          export GRADLE_USER_HOME="$root/gradle-home"
+          export TMPDIR="$root/java-tmp"
+          cd "$root/stage/android-agent"
+          test ! -e app/build/test-results/testDebugUnitTest
+          test ! -L app/build/test-results/testDebugUnitTest
+          test ! -e app/build/outputs/apk
+          test ! -L app/build/outputs/apk
+          test ! -e app/.cxx
+          test ! -L app/.cxx
+          python3 -B -I - <<'PY'
+          import hashlib,os,stat
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("PR93_VOICE_CAPTURE_FENCE_PREDISPATCH_GRAPH_HOLD")
+          root=Path(os.environ["PR93_FENCE_STAGE_ROOT"])
+          temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          rs=root.lstat()
+          need(root.is_absolute() and root.parent==temp and root.resolve(strict=True)==root and root.name.startswith("pr93-voice-capture-fence.") and stat.S_ISDIR(rs.st_mode) and rs.st_uid==os.getuid() and stat.S_IMODE(rs.st_mode)==0o700)
+          graph=root/"test-graph.gradle"
+          old=graph.lstat()
+          def valid(s):
+              return stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_nlink==1 and s.st_size==1592
+          def same(a,b):
+              return (a.st_dev,a.st_ino,a.st_uid,a.st_mode,a.st_nlink,a.st_size,a.st_mtime_ns,a.st_ctime_ns)==(b.st_dev,b.st_ino,b.st_uid,b.st_mode,b.st_nlink,b.st_size,b.st_mtime_ns,b.st_ctime_ns)
+          need(valid(old) and graph.resolve(strict=True)==graph)
+          fd=os.open(graph,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+          with os.fdopen(fd,"rb") as stream:
+              before=os.fstat(stream.fileno())
+              need(valid(before) and same(old,before))
+              raw=stream.read(1593)
+              after=os.fstat(stream.fileno())
+              path_now=graph.lstat()
+              need(valid(after) and same(before,after) and same(after,path_now) and graph.resolve(strict=True)==graph)
+              need(len(raw)==1592 and hashlib.sha256(raw).hexdigest()=="4f096c19d461003265fb1571aa3cb193fd7b086f76e719a4ca3709c82b45bba1")
+          print("PR93_VOICE_CAPTURE_FENCE_PREDISPATCH_GRAPH_PASS")
+          PY
+          timeout --signal=TERM --kill-after=30s 900s bash ./gradlew :app:testDebugUnitTest \
+            --init-script "$root/test-graph.gradle" \
+            --tests 'com.silentexec.android.ui.ForegroundInteractionFenceContractTest' \
+            --no-daemon --console=plain --no-build-cache --no-configuration-cache \
+            --project-cache-dir "$root/project-cache" \
+            -Pkotlin.project.persistent.dir="$root/kotlin-cache" \
+            -Pkotlin.compiler.execution.strategy=in-process -Pandroid.builder.sdkDownload=false
+          python3 -B -I - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          import stat
+          expected={"com.silentexec.android.ui.ForegroundInteractionFenceContractTest":["oldCaptureJobsHoldNewActivityUntilExactCompletedRetirement","activityRetirementWithZeroCaptureJobsCannotSubstituteForPermitRevoke","replacedActivityWithCompletedCaptureJobsStillNeedsExactPermitRevoke","activityRetirementWithDrainingCaptureJobsNeedsBothPermitAndCompletion","captureTracksAtMostFourExactJobIdentitiesAcrossCompletion","emptyOldCaptureStillRequiresExplicitRetirement","currentOwnerReciprocalReservationsIncludeIdleOverlayAndCaptureDrain","sameOverlayIdleRecordingIdleAbaCannotReplayStartOrFinish","deniedExactStartRequiresFreshReceiptAfterPermissionOrDraftChanges","actualClaimReproofDeniesKnownUnclaimedReservationWithoutDispatch","staleCloseAndSettingsCannotMutateReplacementOverlay","currentCloseCannotReleaseLiveResourceUntilExactTerminal","languageChangeTargetsExactActiveCaptureAndNeverStartsAnother","exactSettingsReceiptIsOneUseAndDraftDeniedWithoutDispatch","readAloudHasIndependentOneUseRequestAndBlocksCaptureWhileActive","exactPlaybackStopCannotBecomeDictationAfterPhaseChanges","oldVoiceOwnerEmergencyRetirementSurvivesActivityReplacement","uncertainVoiceRetirementStaysHeldAcrossReplacementAndLateReceipt","neverClaimedOldStartCannotDispatchAfterReplacementAndRetiresLocally","unclaimedPlaybackOnlyReservationRequiresExplicitOldActivityRetirement","terminalBeforeUnclaimedCloseCannotInventLocalCloseAcknowledgement","emergencyReplacesOnlyUnclaimedRenderedStopNeverAnotherEmergency","unclaimedCloseRestoresDispatchedNotFalselyActivePhaseOnOldRetirement","competingExactClaimsPermitOnlyOneFakeExternalDispatch"]}
+          assert len(expected)==1 and sum(len(v) for v in expected.values())==24
+          directory=Path("app/build/test-results/testDebugUnitTest")
+          assert directory.resolve(strict=True)==directory.absolute() and stat.S_ISDIR(directory.lstat().st_mode)
+          paths={directory/("TEST-"+cls+".xml") for cls in expected}
+          assert set(directory.glob("TEST-*.xml"))==paths
+          for cls,names in expected.items():
+              path=directory/("TEST-"+cls+".xml")
+              st=path.lstat()
+              assert stat.S_ISREG(st.st_mode) and st.st_nlink==1 and 0<st.st_size<=65536
+              raw=path.read_bytes()
+              assert len(raw)==st.st_size and b"<!DOCTYPE" not in raw and b"<!ENTITY" not in raw
+              suite=ET.fromstring(raw)
+              assert suite.tag=="testsuite" and suite.attrib["name"]==cls
+              assert suite.attrib["tests"]==str(len(names)) and all(suite.attrib.get(k)=="0" for k in ("failures","errors","skipped"))
+              cases=suite.findall("testcase")
+              assert len(cases)==len(list(suite.iter("testcase")))==len(names)==len(set(names))==24
+              assert not any(node.tag in {"failure","error","skipped"} for node in suite.iter())
+              assert sorted(c.attrib["name"] for c in cases)==sorted(names)
+              assert all(c.attrib["classname"]==cls and len(c)==0 for c in cases)
+              for name in names: print("PR93_VOICE_CAPTURE_FENCE_JVM_TEST_PASS "+name)
+          assert not any(Path("app/build").rglob("*.apk"))
+          print("PR93_VOICE_CAPTURE_FENCE_ACTUAL_JVM_PASS fence=24")
+          PY
+      - name: Reprove primary source and staged ownership even after test failure
+        if: always() && steps.initial.outcome == 'success'
+        id: final
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -I - <<'PY'
+          import json,os,stat,subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          def need(ok):
+              if not ok: raise RuntimeError("PR93_VOICE_CAPTURE_FENCE_SOURCE_HOLD")
+          base="844f50301ed4c0943f360dd807e1f89d36a313bd"
+          branch="refs/heads/qual/pr93-voice-capture-fence-844f5030-v3"
+          workflow=".github/workflows/android-pr93-voice-capture-fence-qualification.yml"
+          head=git("rev-parse","HEAD")
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==f"{head} {base}")
+          need(event.get("before")=="0"*40 and event.get("after")==head and event.get("created") is True and event.get("deleted") is False and event.get("ref")==branch)
+          need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
+          need(os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]=="tahadeab-ai/silent-exec/"+workflow+"@"+branch)
+          delta={"qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContract.kt.fixture":"A","qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContractTest.kt.fixture":"A",".github/workflows/android-pr93-voice-capture-fence-qualification.yml":"A"}
+          carriers={"qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContract.kt.fixture":"77c63c69582eac9172ddcfc5e21cde2de836f98f","qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContractTest.kt.fixture":"dd5d6f65166bda30f6a892f2ac5b33d18216ba11"}
+          pins={".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/nlp/ProcessRuntimeOwnership.kt":"f08a651fc202e59ee8fd519039b8a704b9fa6c51","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"64727d2e23f3cd392eafc89902117517cd757fbe","android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt":"bfa06c86ca86e3a8626f93935231ed6c84bf05b6","android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt":"64dc0b4da2ff9ddad470882477e0c2b9f01cc9ce","android-agent/app/src/main/java/com/silentexec/android/ui/VoiceDraftOwnership.kt":"1c49952d466a8719ed7301912367a5474830912e","android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt":"f1701af926f2f456a33b79fc5bce4d2c6503252b","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"19a78452a50de37493d87fec1e9d4ede65700a20","android-agent/app/src/main/java/com/silentexec/android/voice/LocalPlaybackSession.kt":"3a55680a65a8cbcd642a93aa03c1b895a493b889","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt":"38cccee15130bd13181732b04c6f3c83179bfbfd","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt":"6427b4b454a5de6d3ec803dee5149c0995e6f7cf","android-agent/app/src/test/java/com/silentexec/android/nlp/ProcessRuntimeOwnershipTest.kt":"e57e6aa631042af28fed30e0be573202cff9a590","android-agent/app/src/test/java/com/silentexec/android/ui/SessionRuntimeOwnerTest.kt":"4ed6beb371e498e18d3f9b76da00511fcb2618c4","android-agent/app/src/test/java/com/silentexec/android/ui/VoiceDraftOwnershipTest.kt":"c881c5d59a16af507bcf64fde0767ed6017fda5e","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032"}
+          need(len(delta)==3 and len(carriers)==2 and len(pins)==27)
+          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
+          for path in delta:
+              need(not git("ls-tree",base,"--",path))
+          for path,digest in pins.items():
+              need(git("rev-parse",base+":"+path)==digest)
+          for path,digest in {**carriers,**pins}.items():
+              p=Path(path)
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p.absolute())
+              need(git("rev-parse",head+":"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          need(stat.S_ISREG(Path(workflow).lstat().st_mode) and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
+          need(not git("status","--porcelain","--untracked-files=all","--ignored=matching"))
+          print("PR93_VOICE_CAPTURE_FENCE_FINAL_PRIMARY_PASS")
+          PY
+          test -n "${PR93_FENCE_STAGE_ROOT:-}"
+          python3 -B -I - <<'PY'
+          import hashlib,os,stat,subprocess
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("PR93_VOICE_CAPTURE_FENCE_STAGE_HOLD")
+          def git(*args):
+              return subprocess.check_output(["git","-C",str(stage),*args],text=True).strip()
+          root=Path(os.environ["PR93_FENCE_STAGE_ROOT"])
+          temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          st=root.lstat()
+          need(root.is_absolute() and root.parent==temp and root.resolve(strict=True)==root and root.name.startswith("pr93-voice-capture-fence.") and stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700)
+          stage=root/"stage"
+          need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
+          need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
+          need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
+          carriers={"qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContract.kt.fixture":"77c63c69582eac9172ddcfc5e21cde2de836f98f","qualifications/pr93-voice-capture-fence/ForegroundInteractionFenceContractTest.kt.fixture":"dd5d6f65166bda30f6a892f2ac5b33d18216ba11"}
+          pins={".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/nlp/ProcessRuntimeOwnership.kt":"f08a651fc202e59ee8fd519039b8a704b9fa6c51","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"64727d2e23f3cd392eafc89902117517cd757fbe","android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt":"bfa06c86ca86e3a8626f93935231ed6c84bf05b6","android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt":"64dc0b4da2ff9ddad470882477e0c2b9f01cc9ce","android-agent/app/src/main/java/com/silentexec/android/ui/VoiceDraftOwnership.kt":"1c49952d466a8719ed7301912367a5474830912e","android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt":"f1701af926f2f456a33b79fc5bce4d2c6503252b","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"19a78452a50de37493d87fec1e9d4ede65700a20","android-agent/app/src/main/java/com/silentexec/android/voice/LocalPlaybackSession.kt":"3a55680a65a8cbcd642a93aa03c1b895a493b889","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt":"38cccee15130bd13181732b04c6f3c83179bfbfd","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt":"6427b4b454a5de6d3ec803dee5149c0995e6f7cf","android-agent/app/src/test/java/com/silentexec/android/nlp/ProcessRuntimeOwnershipTest.kt":"e57e6aa631042af28fed30e0be573202cff9a590","android-agent/app/src/test/java/com/silentexec/android/ui/SessionRuntimeOwnerTest.kt":"4ed6beb371e498e18d3f9b76da00511fcb2618c4","android-agent/app/src/test/java/com/silentexec/android/ui/VoiceDraftOwnershipTest.kt":"c881c5d59a16af507bcf64fde0767ed6017fda5e","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032"}
+          targets={p:"android-agent/app/src/test/java/com/silentexec/android/ui/"+Path(p).name.removesuffix(".fixture") for p in carriers}
+          expected={"?? "+p for p in targets.values()}
+          status=set(git("status","--porcelain","--untracked-files=all","--ignored=matching").splitlines())
+          need(expected <= status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/"})
+          for path,digest in {**carriers,**pins}.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
+              need(git("rev-parse","HEAD:"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          for carrier,path in targets.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_nlink==1)
+              need(not git("ls-tree","HEAD","--",path) and git("hash-object","--no-filters",path)==carriers[carrier])
+          graph=root/"test-graph.gradle"
+          gs=graph.lstat()
+          need(stat.S_ISREG(gs.st_mode) and gs.st_uid==os.getuid() and gs.st_nlink==1 and graph.resolve(strict=True)==graph and gs.st_size==1592)
+          need(hashlib.sha256(graph.read_bytes()).hexdigest()=="4f096c19d461003265fb1571aa3cb193fd7b086f76e719a4ca3709c82b45bba1")
+          for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
+              p=root/name
+              need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin",stage/"android-agent/app/.cxx",stage/"android-agent/app/build/outputs/apk"):
+              need(not p.exists() and not p.is_symlink())
+          for path in (stage/"android-agent/app/build",stage/"android-agent/build"):
+              if path.exists():
+                  need(path.resolve(strict=True)==path and stat.S_ISDIR(path.lstat().st_mode))
+                  need(not any(p.suffix==".apk" or p.name=="libllama_jni.so" for p in path.rglob("*")))
+          print("PR93_VOICE_CAPTURE_FENCE_FINAL_STAGED_PASS")
+          PY
+      - name: Terminal focused qualification
+        if: steps.tests.outcome == 'success' && steps.final.outcome == 'success'
+        shell: bash
+        run: |
+          echo "PR93_VOICE_CAPTURE_FENCE_QUALIFICATION_PASS actual_jvm=24 no_apk=1 no_native=1 no_audio=1 no_agent=1"
