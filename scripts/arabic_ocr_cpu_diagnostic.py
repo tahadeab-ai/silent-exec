@@ -38,6 +38,7 @@ PACKAGES={
 SHA=re.compile(r"[0-9a-f]{64}")
 SAFE_PATH=re.compile(r"[A-Za-z0-9_.+\-/]+")
 STAGE="INIT"
+PREFLIGHT_STARTED=None
 class Hold(Exception): pass
 def need(ok, why):
     if not ok: raise Hold(why)
@@ -109,9 +110,31 @@ def wait_owned(p,deadline):
                 time.sleep(.02)
         time.sleep(.01)
 
+PREFLIGHT_COMMANDS={
+    "jdk-owner":"JDK_OWNER","jdk-version":"JDK_VERSION","jdk-verify":"JDK_VERIFY",
+    "jdk-list":"JDK_LIST","stock-font-owner":"FONT_OWNER","stock-font-version":"FONT_VERSION",
+    "stock-font-verify":"FONT_VERIFY","shaping":"JAVA_SHAPING",
+}
+def diagnostic_command(label):
+    for prefix,phase in (("preflight-after-","REPROOF"),("preflight-","INITIAL")):
+        if label.startswith(prefix):
+            stage=PREFLIGHT_COMMANDS.get(label[len(prefix):])
+            if stage: return phase,stage
+    return None
+def diagnostic_begin(identity):
+    if identity:
+        print("OCR_CPU_PREFLIGHT_STEP phase="+identity[0]+" stage="+identity[1]+" status=BEGIN",flush=True)
+    return time.monotonic()
+def diagnostic_end(identity,start):
+    if identity:
+        print("OCR_CPU_PREFLIGHT_STEP phase="+identity[0]+" stage="+identity[1]+" status=RETURN ms="+
+              str(int((time.monotonic()-start)*1000)),flush=True)
+
 def short_run(argv, cwd, env, label, seconds=30, cap=2*1024*1024, out_cap=None):
     # Never log subprocess arguments, paths, raw streams or exception text.
     children_absent()
+    identity=diagnostic_command(label)
+    stamp=diagnostic_begin(identity)
     out=cwd/("receipt-"+label+".out"); err=cwd/("receipt-"+label+".err")
     with out.open("xb") as of,err.open("xb") as ef:
         p=subprocess.Popen(argv,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=of,stderr=ef,
@@ -119,6 +142,7 @@ def short_run(argv, cwd, env, label, seconds=30, cap=2*1024*1024, out_cap=None):
         code,_=wait_owned(p,time.monotonic()+seconds)
     need(code==0 and out.stat().st_size<=(out_cap if out_cap is not None else min(cap,2*1024*1024))
          and err.stat().st_size<=min(cap,2*1024*1024),"COMMAND_EXIT")
+    diagnostic_end(identity,stamp)
     return out.read_bytes(),err.read_bytes()
 
 def fetch(url,path,cap,env,host,expected_size=None,expected_sha=None,expected_git=None):
@@ -581,6 +605,9 @@ def stock_renderer(root,phase):
     need(not err,"STOCK_JAVA_LIST_STDERR")
     listed=raw.decode("utf-8","strict").splitlines()
     need(len(listed)<=12000 and len(set(listed))==len(listed),"STOCK_JAVA_LIST")
+    phase_id="REPROOF" if phase=="preflight-after" else "INITIAL"
+    tree_id=(phase_id,"JDK_TREE")
+    tree_start=diagnostic_begin(tree_id)
     recorded={Path(p) for p in listed if p.startswith(str(JAVA_HOME)+"/")}
     actual=set(JAVA_HOME.rglob("*"))
     need(actual==recorded and 100<=len(actual)<=12000 and JAVA in actual,"STOCK_JAVA_TREE")
@@ -605,7 +632,11 @@ def stock_renderer(root,phase):
             total+=entry[0]; need(total<=512*1024*1024,"STOCK_JAVA_TREE_SIZE")
             row=[relative,"file",*entry]
         h.update(json.dumps(row,separators=(",",":"),ensure_ascii=True).encode()+b"\n")
+    diagnostic_end(tree_id,tree_start)
+    font_id=(phase_id,"FONT_BYTES")
+    font_start=diagnostic_begin(font_id)
     font=host_regular_receipt(STOCK_FONT,8*1024*1024)
+    diagnostic_end(font_id,font_start)
     font_owner=package_owner(STOCK_FONT,root,env,phase+"-stock-font",set())
     need(font_owner[0] in ("fonts-dejavu-core","fonts-dejavu-core:amd64"),"STOCK_FONT_PACKAGE")
     return [*owner,len(actual),total,h.hexdigest(),*font_owner,*font]
@@ -655,11 +686,13 @@ def offline_check(root,old_ns,uid,gid,phase):
     print("OCR_CPU_OFFLINE_NONROOT_NAMESPACE_PASS phase="+phase,flush=True)
 
 def preflight(root,old_ns,uid,gid):
-    global STAGE
+    global STAGE,PREFLIGHT_STARTED
     own_dir(root)
     need(not list(root.iterdir()),"PREFLIGHT_FRESH")
     mk(root/"home")
     STAGE="JAVA2D_STOCK_PREFLIGHT"
+    total_start=time.monotonic()
+    PREFLIGHT_STARTED=total_start
     offline_check(root,old_ns,uid,gid,"preflight")
     proof=stock_renderer(root,"preflight")
     new_file(root/"OcrFixture.java",JAVA_SOURCE.encode("utf-8"))
@@ -668,6 +701,7 @@ def preflight(root,old_ns,uid,gid):
     new_file(root/"renderer-proof.json",json.dumps(proof).encode())
     children_absent()
     print(f"OCR_CPU_STOCK_JAVA2D_PREFLIGHT_PASS package={proof[0]} version={proof[1]} files={proof[2]} bytes={proof[3]} tree_sha256={proof[4]} font_package={proof[5]} font_version={proof[6]} font_sha256={proof[8]}",flush=True)
+    print("OCR_CPU_PREFLIGHT_TOTAL ms="+str(int((time.monotonic()-total_start)*1000))+" status=PASS NO_TRANSFERS NO_OCR",flush=True)
 
 def prepare(root,uid,gid):
     global STAGE
@@ -869,18 +903,19 @@ def evaluate(root,old_ns,uid,gid):
 
 def main():
     os.umask(0o077)
-    need(len(sys.argv) in (5,6),"ARGS")
+    need(len(sys.argv)==6 and sys.argv[1]=="preflight","PREFLIGHT_ONLY_ARGS")
     root=Path(sys.argv[2])
     need(root.is_absolute() and root.resolve(strict=True)==root,"ROOT")
-    if sys.argv[1]=="prepare" and len(sys.argv)==5: prepare(root,int(sys.argv[3]),int(sys.argv[4]))
-    elif sys.argv[1]=="preflight" and len(sys.argv)==6:
-        preflight(root,sys.argv[3],int(sys.argv[4]),int(sys.argv[5]))
-    elif sys.argv[1]=="evaluate" and len(sys.argv)==6:
-        evaluate(root,sys.argv[3],int(sys.argv[4]),int(sys.argv[5]))
-    else: raise Hold("MODE")
+    preflight(root,sys.argv[3],int(sys.argv[4]),int(sys.argv[5]))
 if __name__=="__main__":
     try: main()
     except Hold as exc:
-        print("OCR_CPU_HOLD stage="+STAGE+" reason="+str(exc),flush=True); sys.exit(1)
+        print("OCR_CPU_HOLD stage="+STAGE+" reason="+str(exc),flush=True)
+        if PREFLIGHT_STARTED is not None:
+            print("OCR_CPU_PREFLIGHT_TOTAL ms="+str(int((time.monotonic()-PREFLIGHT_STARTED)*1000))+" status=HOLD NO_TRANSFERS NO_OCR",flush=True)
+        sys.exit(1)
     except BaseException:
-        print("OCR_CPU_HOLD stage="+STAGE+" reason=FIXED_UNCLASSIFIED",flush=True); sys.exit(1)
+        print("OCR_CPU_HOLD stage="+STAGE+" reason=FIXED_UNCLASSIFIED",flush=True)
+        if PREFLIGHT_STARTED is not None:
+            print("OCR_CPU_PREFLIGHT_TOTAL ms="+str(int((time.monotonic()-PREFLIGHT_STARTED)*1000))+" status=HOLD NO_TRANSFERS NO_OCR",flush=True)
+        sys.exit(1)
