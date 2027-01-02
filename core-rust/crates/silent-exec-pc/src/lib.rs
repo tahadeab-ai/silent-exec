@@ -8,6 +8,7 @@ pub mod executor;
 pub mod fast_router;
 pub mod indexer;
 pub mod inference;
+pub mod managed_admission;
 pub mod mcp_bridge;
 pub mod mcp_hub;
 pub mod memory;
@@ -1043,30 +1044,21 @@ mod tests {
     }
 
     #[test]
-    fn test_40_managed_server_reuses_healthy() {
-        use std::io::Read;
+    fn test_40_managed_server_rejects_unowned_listener() {
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
-
-        let server_thread = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
-                let response = "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}";
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
-
         let dummy_model = PathBuf::from("non_existent_model.gguf");
         let dummy_runtime = PathBuf::from("non_existent_runtime");
 
         let res = ensure_llama_server_running(&dummy_model, &dummy_runtime, port);
-        assert!(res.is_ok());
-        assert_eq!(res.unwrap(), format!("http://127.0.0.1:{}", port));
-
-        let _ = server_thread.join();
+        assert!(res.is_err());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]
@@ -2147,9 +2139,10 @@ mod tests {
         let lookup = vec![("filesystem", &mcp_tool)];
         let schema = ToolCallingAgent::build_tools_schema(&lookup);
         let arr = schema.as_array().expect("tools should be JSON array");
-        assert_eq!(arr.len(), 3);
-        assert_eq!(arr[1]["function"]["name"], "builtin_web_fetch");
-        assert_eq!(arr[2]["function"]["name"], "mcp__filesystem__read_file");
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[1]["function"]["name"], "mcp__filesystem__read_file");
+        let refused_web = r#"{"choices":[{"message":{"tool_calls":[{"function":{"name":"builtin_web_fetch","arguments":"{}"}}]}}]}"#;
+        assert!(ToolCallingAgent::parse_response(refused_web, &lookup).is_err());
 
         let resp_pc = r#"{
             "choices": [{

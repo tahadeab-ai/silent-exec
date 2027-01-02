@@ -1,0 +1,102 @@
+name: Desktop comparative real GGUF (Windows, opt-in)
+
+# Corrects the pre-download failure of the original opt-in run; do not reuse
+# the old label. One explicitly reviewed actual inference comparison only.
+# No routine CI, automatic rerun or production activation.
+# Pinned download totals 1,144,767,338 bytes, once per explicitly labeled run.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+
+jobs:
+  windows-comparative-gguf:
+    if: github.event.label.name == 'desktop-comparative-gguf-preflight-ci' && github.event.pull_request.head.repo.full_name == github.repository && github.event.sender.login == github.repository_owner
+    concurrency:
+      group: desktop-comparative-gguf-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: 1
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Assert exact reviewed checkout
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_HEAD) { throw 'Head mismatch' }
+          python --version
+
+      - name: Verify and restore exact frozen Git blob
+        shell: pwsh
+        run: |
+          @'
+          import hashlib
+          from pathlib import Path
+          import stat
+          import subprocess
+
+          relative = "desktop-app/tests/local-runtime/real_gguf_fixture.py"
+          expected_blob = "c158c5b45cf39e6924f8428ebcbbaf1c20b6fa63"
+          expected_sha = "df8048cb284de15205c2872ff92d51a2c26de2fd6aaeb01f8fcd00f68d058ff1"
+          expected_crlf_sha = "0eadee15997a86e388ae1df6615f0664dca467aa28ce358dd91c359661d5a10b"
+
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def require(ok, description):
+              if not ok:
+                  raise SystemExit(description)
+
+          def checkout_status():
+              return subprocess.check_output([
+                  "git", "status", "--porcelain=v1", "-z",
+                  "--untracked-files=all", "--ignore-submodules=none",
+              ])
+
+          require(checkout_status() == b"", "Checkout contains unrelated changes before restoration")
+          entry = subprocess.check_output(["git", "ls-tree", "-z", "HEAD", "--", relative])
+          require(entry == f"100644 blob {expected_blob}\t{relative}\0".encode("ascii"),
+                  "Frozen fixture Git tree entry differs")
+          raw = subprocess.check_output(["git", "cat-file", "blob", expected_blob])
+          require(len(raw) == 35195 and digest(raw) == expected_sha,
+                  "Frozen fixture Git blob differs")
+          require(b"\r" not in raw and raw.count(b"\n") == 761,
+                  "Frozen fixture Git blob line endings differ")
+          crlf = raw.replace(b"\n", b"\r\n")
+          require(len(crlf) == 35956 and digest(crlf) == expected_crlf_sha,
+                  "Expected CRLF representation differs")
+          path = Path(relative)
+          mode = path.lstat()
+          require(stat.S_ISREG(mode.st_mode) and not getattr(mode, "st_file_attributes", 0) & 0x400,
+                  "Frozen fixture is not a regular non-reparse file")
+          current = path.read_bytes()
+          if current == raw:
+              print("Frozen fixture checkout already matches exact Git blob")
+          elif current == crlf:
+              print("Frozen fixture checkout was exact CRLF representation; reconstructing Git blob")
+              path.write_bytes(raw)
+          else:
+              raise SystemExit("Frozen fixture checkout differs beyond exact CRLF representation")
+          require(path.read_bytes() == raw, "Frozen fixture reconstruction failed")
+          require(checkout_status() in (b"", b" M " + relative.encode("ascii") + b"\0"),
+                  "Checkout contains unrelated changes after restoration")
+          print("FROZEN_FIXTURE_GIT_BLOB_AND_SHA256_VERIFIED")
+          '@ | python -I -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify pinned alternate and exercise the frozen semantic fixture
+        shell: pwsh
+        run: python -I -B desktop-app/tests/local-runtime/comparative_gguf_fixture.py
+
+      # No model, runtime, raw reply, API key or temporary artifact is uploaded.

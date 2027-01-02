@@ -1,8 +1,6 @@
 //! llama.cpp Runtime Manager for SilentExec PC
-//! Manages automatic downloading, extraction, git-repo safety gating,
-//! and background process lifecycle for `llama-server`.
+//! Runtime discovery and external endpoint health utilities. Unqualified managed setup is disabled.
 
-use crate::model_manager::ModelManager;
 use crate::process_helper::hidden_command;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -410,231 +408,55 @@ impl RuntimeManager {
         .into())
     }
 
-    /// Queries the latest official `ggml-org/llama.cpp` release, selects the lightweight CPU archive,
-    /// downloads it, and extracts `llama-server` and companion libraries into the runtime directory.
+    /// This legacy installer cannot verify a pinned runtime asset digest,
+    /// exact size or executable provenance. Preserve installed files and
+    /// reject before starting a download or archive extraction.
     pub fn download_and_extract_runtime(&self) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        if let Some(existing) = self.find_llama_server_binary() {
-            println!("Found existing llama-server at: {}", existing.display());
-            return Ok(existing);
-        }
-
-        let release_url = format!(
-            "https://api.github.com/repos/{}/releases/latest",
-            self.llama_repo
-        );
-        println!(
-            "Fetching latest llama.cpp release metadata from: {}",
-            release_url
-        );
-
-        let output = hidden_command("curl")
-            .args([
-                "-sSfL",
-                "-H",
-                "User-Agent: silent-exec",
-                "-H",
-                "Accept: application/vnd.github.v3+json",
-                &release_url,
-            ])
-            .output()
-            .map_err(|e| format!("Failed to invoke curl: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to fetch llama.cpp release metadata: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .into());
-        }
-
-        let release_json = String::from_utf8(output.stdout)?;
-        let release: GithubRelease = serde_json::from_str(&release_json)
-            .map_err(|e| format!("Failed to parse release JSON: {}", e))?;
-
-        let asset = select_llama_asset(&release.assets).ok_or_else(|| {
-            "No suitable CPU llama.cpp binary asset found in latest release for this platform"
-                .to_string()
-        })?;
-
-        println!(
-            "Selected llama.cpp release asset: {} ({})",
-            asset.name, asset.browser_download_url
-        );
-
-        let archive_path = self.runtime_dir.join(&asset.name);
-        let part_path = self.runtime_dir.join(format!("{}.part", asset.name));
-
-        println!(
-            "Downloading {} to {}...",
-            asset.browser_download_url,
-            part_path.display()
-        );
-        let dl_status = hidden_command("curl")
-            .args([
-                "-sSfL",
-                "-o",
-                part_path.to_str().unwrap(),
-                &asset.browser_download_url,
-            ])
-            .status()
-            .map_err(|e| format!("Failed to download asset: {}", e))?;
-
-        if !dl_status.success() {
-            let _ = fs::remove_file(&part_path);
-            return Err(format!(
-                "curl failed downloading asset from {}",
-                asset.browser_download_url
-            )
-            .into());
-        }
-
-        fs::rename(&part_path, &archive_path)?;
-
-        println!(
-            "Extracting {} into {}...",
-            archive_path.display(),
-            self.runtime_dir.display()
-        );
-        Self::extract_archive(&archive_path, &self.runtime_dir)?;
-
-        // Clean up temporary archive file
-        let _ = fs::remove_file(&archive_path);
-
-        let server_bin = self.find_llama_server_binary().ok_or_else(|| {
-            format!(
-                "llama-server executable not found after extracting {} to {}",
-                asset.name,
-                self.runtime_dir.display()
-            )
-        })?;
-
-        println!(
-            "Successfully installed llama-server to: {}",
-            server_bin.display()
-        );
-        Ok(server_bin)
+        Err(format!("Managed runtime installation blocked for {}: no trusted pinned artifact manifest. Existing files are unchanged.", self.llama_repo).into())
     }
 }
 
-/// Managed server helper that checks `GET http://127.0.0.1:<port>/health`.
-/// If already healthy, reuses it immediately.
-/// Otherwise, silently spawns `llama-server` (using `CREATE_NO_WINDOW` on Windows)
-/// and polls `/health` with a clean timeout before returning the base server URL.
+/// Do not connect to, stop, spawn, or reuse an unowned listener. Managed
+/// runtime execution requires an authenticated model identity and owned child
+/// lifecycle. Explicit external endpoint configurations are separate.
 pub fn ensure_llama_server_running(
-    model_path: &Path,
-    runtime_dir: &Path,
-    port: u16,
+    _model_path: &Path,
+    _runtime_dir: &Path,
+    _port: u16,
 ) -> Result<String, String> {
-    let health_url = format!("http://127.0.0.1:{}/health", port);
-
-    // 1. Check if server is already running and healthy
-    if check_health_http(&health_url, Duration::from_millis(500)) {
-        println!("Reusing running llama-server at http://127.0.0.1:{}", port);
-        return Ok(format!("http://127.0.0.1:{}", port));
-    }
-
-    // 2. Validate model existence
-    if !model_path.exists() {
-        return Err(format!(
-            "Model file not found at '{}'. Run 'silent-exec-pc setup' to download model.",
-            model_path.display()
-        ));
-    }
-
-    // 3. Locate server binary in runtime directory
-    let server_bin = RuntimeManager::find_server_in_dir(runtime_dir).ok_or_else(|| {
-        format!(
-            "llama-server executable not found in runtime directory '{}'. Run 'silent-exec-pc setup' first.",
-            runtime_dir.display()
-        )
-    })?;
-
-    let work_dir = server_bin.parent().unwrap_or(runtime_dir);
-
-    println!(
-        "Starting managed llama-server (port: {}, model: {})...",
-        port,
-        model_path.display()
-    );
-
-    let mut cmd = hidden_command(&server_bin.to_string_lossy());
-    cmd.args([
-        "-m",
-        model_path.to_str().ok_or("Invalid model path")?,
-        "--host",
-        "127.0.0.1",
-        "--port",
-        &port.to_string(),
-        "--ctx-size",
-        "1024",
-        "-ngl",
-        "0",
-    ]);
-    cmd.current_dir(work_dir);
-    cmd.stdin(std::process::Stdio::null());
-    cmd.stdout(std::process::Stdio::null());
-    cmd.stderr(std::process::Stdio::null());
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let _child = cmd.spawn().map_err(|e| {
-        format!(
-            "Failed to spawn llama-server ('{}'): {}",
-            server_bin.display(),
-            e
-        )
-    })?;
-
-    // Poll /health until server is ready
-    let start = std::time::Instant::now();
-    let timeout = Duration::from_secs(30);
-    let poll_interval = Duration::from_millis(300);
-
-    while start.elapsed() < timeout {
-        if check_health_http(&health_url, Duration::from_millis(300)) {
-            println!(
-                "Managed llama-server is healthy at http://127.0.0.1:{}",
-                port
-            );
-            return Ok(format!("http://127.0.0.1:{}", port));
-        }
-        std::thread::sleep(poll_interval);
-    }
-
-    Err(format!(
-        "Timed out after 30 seconds waiting for llama-server to become healthy at {}",
-        health_url
-    ))
+    Err("Managed llama-server unavailable: verified model/runtime artifacts and owned process lifecycle are required. Configure an explicit local endpoint instead.".into())
 }
 
-/// Runs the complete auto-setup workflow:
-/// 1. Downloads and SHA-256 verifies the quantized GGUF model via ModelManager.
-/// 2. Downloads and extracts `llama-server` and DLLs via RuntimeManager.
+/// Legacy setup lacks trusted immutable model and runtime manifests.
 pub fn run_setup(
-    model_tag: Option<&str>,
-    custom_model_cache: Option<PathBuf>,
-    custom_runtime_dir: Option<PathBuf>,
+    _model_tag: Option<&str>,
+    _custom_model_cache: Option<PathBuf>,
+    _custom_runtime_dir: Option<PathBuf>,
 ) -> Result<SetupResult, Box<dyn std::error::Error>> {
-    let tag = model_tag.unwrap_or("v0.2.0-model");
+    Err("Managed setup blocked: verified model/runtime artifact manifests are required. Existing files are unchanged.".into())
+}
 
-    println!("=== Step 1/2: Preparing Model Weights ===");
-    let model_mgr = ModelManager::new(custom_model_cache)?;
-    let model_info = model_mgr.download_model(tag)?;
+#[cfg(test)]
+mod managed_admission_tests {
+    use super::*;
 
-    println!("\n=== Step 2/2: Preparing llama.cpp Runtime ===");
-    let runtime_mgr = RuntimeManager::new(custom_runtime_dir)?;
-    let server_bin = runtime_mgr.download_and_extract_runtime()?;
-
-    Ok(SetupResult {
-        model_path: model_info.path,
-        server_path: server_bin,
-        model_tag: tag.to_string(),
-        model_size_bytes: model_info.size_bytes,
-        already_cached: model_info.already_cached,
-    })
+    #[test]
+    fn setup_rejects_before_creating_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "silentexec-setup-admission-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(!root.exists());
+        assert!(run_setup(
+            Some("unpinned"),
+            Some(root.join("models")),
+            Some(root.join("runtime"))
+        )
+        .is_err());
+        assert!(!root.exists());
+    }
 }

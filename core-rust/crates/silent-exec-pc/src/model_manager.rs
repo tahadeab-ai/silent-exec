@@ -1,5 +1,5 @@
 //! GitHub Release Model Manager
-//! Fetches and verifies GGUF models and SHA256 checksums from GitHub Releases into the user's local cache.
+//! Catalog discovery and read-only GGUF verification; legacy unpinned downloads are disabled.
 //! Strictly enforces that model weights are stored outside the Git repository.
 
 use crate::process_helper::hidden_command;
@@ -8,9 +8,8 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DownloadStatus {
@@ -234,342 +233,89 @@ impl ModelManager {
         }
     }
 
-    /// Fetches model information and downloads the .gguf binary from GitHub Releases
-    /// or direct Hugging Face curated URLs.
-    pub fn download_model(
-        &self,
-        tag: &str,
-    ) -> Result<ModelDownloadInfo, Box<dyn std::error::Error>> {
-        // Check if tag maps to a curated Hugging Face / direct URL model first
-        let available = self
-            .list_available_models(None)
-            .unwrap_or_else(|_| Self::curated_community_models(&self.cache_dir, None));
-        if let Some(curated) = available.into_iter().find(|m| m.tag == tag) {
-            if let Some(direct_url) = curated.download_url {
-                let target_path = self.cache_dir.join(&curated.filename);
-                if target_path.exists() {
-                    let actual_size = fs::metadata(&target_path)?.len();
-                    if curated.size_bytes == 0 || actual_size == curated.size_bytes {
-                        println!("Verified valid cached model at: {}", target_path.display());
-                        return Ok(ModelDownloadInfo {
-                            tag: tag.to_string(),
-                            filename: curated.filename,
-                            path: target_path,
-                            sha256: "SKIP".to_string(),
-                            size_bytes: actual_size,
-                            already_cached: true,
-                        });
-                    }
-                }
-
-                let part_path = self.cache_dir.join(format!("{}.part", curated.filename));
-                let cancel_flag = Arc::new(AtomicBool::new(false));
-                Self::download_resumable_file(
-                    &direct_url,
-                    &part_path,
-                    &target_path,
-                    "SKIP",
-                    cancel_flag,
-                    |_| {},
-                )?;
-
-                let size_bytes = fs::metadata(&target_path)?.len();
-                if curated.size_bytes > 0 && size_bytes != curated.size_bytes {
-                    let _ = fs::remove_file(&target_path);
-                    return Err(format!(
-                        "File size mismatch for {}: expected {} bytes, got {} bytes",
-                        curated.filename, curated.size_bytes, size_bytes
-                    )
-                    .into());
-                }
-
-                return Ok(ModelDownloadInfo {
-                    tag: tag.to_string(),
-                    filename: curated.filename,
-                    path: target_path,
-                    sha256: "SKIP".to_string(),
-                    size_bytes,
-                    already_cached: false,
-                });
-            }
+    /// Read-only integrity check; does not activate, copy, or parse a model.
+    /// The caller must provide an approved immutable artifact manifest and
+    /// revalidate on activation. Header integrity alone is not parser safety.
+    pub fn validate_gguf_file(
+        path: &Path,
+        allowed_root: &Path,
+        expected_size: u64,
+        expected_sha256: &str,
+    ) -> Result<PathBuf, String> {
+        if expected_size < 4
+            || expected_sha256.len() != 64
+            || !expected_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Exact GGUF size and SHA-256 are required".into());
         }
-
-        let base_url = format!("https://github.com/{}/releases/download/{}", self.repo, tag);
-        let checksums_url = format!("{}/SHA256SUMS.txt", base_url);
-
-        println!("Fetching release checksums from: {}", checksums_url);
-        let output = hidden_command("curl")
-            .args(["-sSfL", &checksums_url])
-            .output()
-            .map_err(|e| format!("Failed to invoke curl: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to fetch SHA256SUMS.txt from {}: {}",
-                checksums_url,
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .into());
+        let root = allowed_root.canonicalize().map_err(|e| e.to_string())?;
+        if !root.is_dir() {
+            return Err("Approved model root is not a directory".into());
         }
-
-        let checksums_text = String::from_utf8(output.stdout)?;
-
-        // Parse SHA256SUMS.txt for *.gguf entry
-        let mut target_filename = None;
-        let mut expected_sha256 = None;
-
-        for line in checksums_text.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 2 && parts[1].ends_with(".gguf") {
-                expected_sha256 = Some(parts[0].to_string());
-                target_filename = Some(parts[1].to_string());
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if !meta.file_type().is_file() || meta.len() != expected_size {
+            return Err("GGUF must be a regular file with the expected size".into());
+        }
+        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+        if !canonical.starts_with(&root) {
+            return Err("GGUF is outside the approved model root".into());
+        }
+        let mut file = File::open(&canonical).map_err(|e| e.to_string())?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("GGUF is not a regular file".into());
+        }
+        let mut magic = [0u8; 4];
+        file.read_exact(&mut magic).map_err(|e| e.to_string())?;
+        if &magic != b"GGUF" {
+            return Err("Invalid GGUF header".into());
+        }
+        let mut hash = Sha256::new();
+        hash.update(magic);
+        let mut count = 4u64;
+        let mut buffer = [0u8; 65536];
+        loop {
+            let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
+            if read == 0 {
                 break;
             }
+            count = count.checked_add(read as u64).ok_or("GGUF size overflow")?;
+            if count > expected_size {
+                return Err("GGUF changed during validation".into());
+            }
+            hash.update(&buffer[..read]);
         }
-
-        let filename = target_filename.ok_or_else(|| {
-            format!(
-                "No .gguf file entry found in release {} SHA256SUMS.txt",
-                tag
-            )
-        })?;
-        let sha256_val = expected_sha256
-            .ok_or_else(|| format!("No SHA256 hash found for {} in release {}", filename, tag))?;
-
-        let target_path = self.cache_dir.join(&filename);
-
-        // Check if already cached and valid
-        if target_path.exists() && Self::verify_checksum(&target_path, &sha256_val) {
-            let size_bytes = fs::metadata(&target_path)?.len();
-            println!("Verified valid cached model at: {}", target_path.display());
-            return Ok(ModelDownloadInfo {
-                tag: tag.to_string(),
-                filename,
-                path: target_path,
-                sha256: sha256_val,
-                size_bytes,
-                already_cached: true,
-            });
+        if count != expected_size
+            || file.metadata().map_err(|e| e.to_string())?.len() != expected_size
+            || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected_sha256)
+        {
+            return Err("GGUF size or SHA-256 mismatch".into());
         }
-
-        // Download model via resumable HTTP range download (curl -L -C -)
-        let download_url = format!("{}/{}", base_url, filename);
-        let part_path = self.cache_dir.join(format!("{}.part", filename));
-
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        Self::download_resumable_file(
-            &download_url,
-            &part_path,
-            &target_path,
-            &sha256_val,
-            cancel_flag,
-            |_| {},
-        )?;
-
-        let size_bytes = fs::metadata(&target_path)?.len();
-        println!(
-            "Successfully downloaded and verified {} ({} bytes)",
-            filename, size_bytes
-        );
-
-        Ok(ModelDownloadInfo {
-            tag: tag.to_string(),
-            filename,
-            path: target_path,
-            sha256: sha256_val,
-            size_bytes,
-            already_cached: false,
-        })
+        Ok(canonical)
     }
 
-    /// Resumable HTTP download using curl's range continuation `-C -`.
-    /// Emits progress callbacks and handles cancellation and SHA-256 verification.
+    /// Legacy catalogs cannot bind a trusted immutable artifact manifest.
+    /// Preserve cached models and fail without making a network request.
+    pub fn download_model(
+        &self,
+        _tag: &str,
+    ) -> Result<ModelDownloadInfo, Box<dyn std::error::Error>> {
+        Err("Managed model download unavailable: a trusted pinned artifact manifest is required. Existing files are unchanged; configure an explicit local endpoint.".into())
+    }
+
+    /// This legacy URL/checksum API lacks an immutable revision and expected
+    /// byte count. Reject before any network, progress, or filesystem action.
     pub fn download_resumable_file<F>(
-        download_url: &str,
-        part_path: &Path,
-        final_path: &Path,
-        expected_sha256: &str,
-        cancel_flag: Arc<AtomicBool>,
-        mut progress_cb: F,
+        _download_url: &str,
+        _part_path: &Path,
+        _final_path: &Path,
+        _expected_sha256: &str,
+        _cancel_flag: Arc<AtomicBool>,
+        _progress_cb: F,
     ) -> Result<(), String>
     where
         F: FnMut(DownloadProgress),
     {
-        if cancel_flag.load(Ordering::SeqCst) {
-            progress_cb(DownloadProgress {
-                downloaded_bytes: 0,
-                total_bytes: 0,
-                speed_mbps: 0.0,
-                eta_seconds: 0,
-                status: DownloadStatus::Cancelled,
-            });
-            return Err("Download cancelled before start".to_string());
-        }
-
-        // Determine existing .part file size
-        let initial_bytes = if part_path.exists() {
-            fs::metadata(part_path).map(|m| m.len()).unwrap_or(0)
-        } else {
-            0
-        };
-
-        // Query content length via HTTP HEAD
-        let total_bytes = {
-            let head_out = hidden_command("curl")
-                .args(["-sIL", download_url])
-                .output()
-                .ok();
-            let mut len = 0u64;
-            if let Some(out) = head_out {
-                let headers = String::from_utf8_lossy(&out.stdout);
-                for line in headers.lines() {
-                    let lower = line.to_lowercase();
-                    if lower.starts_with("content-length:") {
-                        if let Some(val) = line.split(':').nth(1) {
-                            if let Ok(parsed) = val.trim().parse::<u64>() {
-                                len = parsed;
-                            }
-                        }
-                    }
-                }
-            }
-            if len == 0 {
-                initial_bytes
-            } else {
-                len
-            }
-        };
-
-        progress_cb(DownloadProgress {
-            downloaded_bytes: initial_bytes,
-            total_bytes,
-            speed_mbps: 0.0,
-            eta_seconds: 0,
-            status: DownloadStatus::Downloading,
-        });
-
-        println!(
-            "Downloading (resumable) from {} to {} (existing: {} bytes, total: {} bytes)...",
-            download_url,
-            part_path.display(),
-            initial_bytes,
-            total_bytes
-        );
-
-        let start_time = Instant::now();
-        // Spawn curl with -C - for byte-range continuation
-        let mut child = hidden_command("curl")
-            .args([
-                "-sSfL",
-                "-C",
-                "-",
-                "-o",
-                part_path.to_str().unwrap(),
-                download_url,
-            ])
-            .spawn()
-            .map_err(|e| format!("Failed to spawn curl for resumable download: {}", e))?;
-
-        while match child.try_wait() {
-            Ok(None) => true,
-            Ok(Some(_)) => false,
-            Err(_) => false,
-        } {
-            if cancel_flag.load(Ordering::SeqCst) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let current_bytes = fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
-                progress_cb(DownloadProgress {
-                    downloaded_bytes: current_bytes,
-                    total_bytes,
-                    speed_mbps: 0.0,
-                    eta_seconds: 0,
-                    status: DownloadStatus::Cancelled,
-                });
-                return Err("Download cancelled by user".to_string());
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(300));
-
-            let current_bytes = fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
-            let elapsed_secs = start_time.elapsed().as_secs_f64();
-            let new_bytes = current_bytes.saturating_sub(initial_bytes);
-            let speed_mbps = if elapsed_secs > 0.0 {
-                (new_bytes as f64 * 8.0) / (elapsed_secs * 1_000_000.0)
-            } else {
-                0.0
-            };
-            let speed_bytes_per_sec = if elapsed_secs > 0.0 {
-                new_bytes as f64 / elapsed_secs
-            } else {
-                0.0
-            };
-            let eta_seconds = if total_bytes > current_bytes && speed_bytes_per_sec > 1024.0 {
-                ((total_bytes - current_bytes) as f64 / speed_bytes_per_sec) as u64
-            } else {
-                0
-            };
-
-            progress_cb(DownloadProgress {
-                downloaded_bytes: current_bytes,
-                total_bytes,
-                speed_mbps,
-                eta_seconds,
-                status: DownloadStatus::Downloading,
-            });
-        }
-
-        let status = child
-            .wait()
-            .map_err(|e| format!("Failed to wait on curl: {}", e))?;
-
-        // curl exit code 33 means HTTP range error (often file is already fully downloaded or server doesn't support range)
-        if !status.success() && status.code() != Some(33) {
-            return Err(format!(
-                "curl failed downloading from {} with exit status {:?}",
-                download_url,
-                status.code()
-            ));
-        }
-
-        // Verification phase
-        let final_bytes = fs::metadata(part_path)
-            .map(|m| m.len())
-            .unwrap_or(total_bytes);
-        progress_cb(DownloadProgress {
-            downloaded_bytes: final_bytes,
-            total_bytes: final_bytes,
-            speed_mbps: 0.0,
-            eta_seconds: 0,
-            status: DownloadStatus::Verifying,
-        });
-
-        let computed_sha256 = Self::compute_file_sha256(part_path)
-            .map_err(|e| format!("Failed to compute sha256: {}", e))?;
-        if !expected_sha256.is_empty()
-            && expected_sha256 != "SKIP"
-            && !computed_sha256.eq_ignore_ascii_case(expected_sha256.trim())
-        {
-            let _ = fs::remove_file(part_path);
-            return Err(format!(
-                "SHA256 checksum mismatch: expected {}, got {}",
-                expected_sha256, computed_sha256
-            ));
-        }
-
-        // Rename .part to final destination
-        fs::rename(part_path, final_path)
-            .map_err(|e| format!("Failed to rename .part to final destination: {}", e))?;
-
-        progress_cb(DownloadProgress {
-            downloaded_bytes: final_bytes,
-            total_bytes: final_bytes,
-            speed_mbps: 0.0,
-            eta_seconds: 0,
-            status: DownloadStatus::Completed,
-        });
-
-        Ok(())
+        Err("Model download blocked: no trusted immutable artifact manifest (revision, size and SHA-256)".into())
     }
 
     /// Parses Hugging Face `/api/models/<repo_id>/tree/main` JSON to find the exact `*Q4_K_M*.gguf` file and byte size.
@@ -913,5 +659,100 @@ impl ModelManager {
         }
 
         Ok(models)
+    }
+}
+
+#[cfg(test)]
+mod artifact_admission_tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "silentexec-{}-{}-{}",
+            name,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unpinned_download_never_connects_and_preserves_files() {
+        let root = temp_root("download");
+        let partial = root.join("model.gguf.part");
+        let model = root.join("model.gguf");
+        fs::write(&partial, b"existing partial").unwrap();
+        fs::write(&model, b"existing model").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let valid_shape = "a".repeat(64);
+        for hash in ["", "SKIP", valid_shape.as_str()] {
+            assert!(ModelManager::download_resumable_file(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                &partial,
+                &model,
+                hash,
+                Arc::new(AtomicBool::new(false)),
+                |_| panic!("Rejected downloads must not report progress"),
+            )
+            .is_err());
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let manager = ModelManager::new(Some(root.clone())).unwrap();
+        assert!(manager.download_model("unpinned").is_err());
+        assert_eq!(fs::read(&partial).unwrap(), b"existing partial");
+        assert_eq!(fs::read(&model).unwrap(), b"existing model");
+        fs::remove_file(partial).unwrap();
+        fs::remove_file(model).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn gguf_admission_requires_exact_integrity_and_root() {
+        let root = temp_root("gguf");
+        let allowed = root.join("approved");
+        fs::create_dir(&allowed).unwrap();
+        let model = allowed.join("fixture.gguf");
+        let outside = root.join("outside.gguf");
+        let data = b"GGUFfixture";
+        fs::write(&model, data).unwrap();
+        fs::write(&outside, data).unwrap();
+        let hash = format!("{:x}", Sha256::digest(data));
+        let size = data.len() as u64;
+        assert_eq!(
+            ModelManager::validate_gguf_file(&model, &allowed, size, &hash).unwrap(),
+            model.canonicalize().unwrap()
+        );
+        for (len, digest) in [
+            (0, hash.as_str()),
+            (100, hash.as_str()),
+            (size, "SKIP"),
+            (size, ""),
+        ] {
+            assert!(ModelManager::validate_gguf_file(&model, &allowed, len, digest).is_err());
+        }
+        assert!(ModelManager::validate_gguf_file(&outside, &allowed, size, &hash).is_err());
+        assert!(ModelManager::validate_gguf_file(&model, &allowed, size, &"0".repeat(64)).is_err());
+        #[cfg(unix)]
+        {
+            let link = allowed.join("linked.gguf");
+            std::os::unix::fs::symlink(&model, &link).unwrap();
+            assert!(ModelManager::validate_gguf_file(&link, &allowed, size, &hash).is_err());
+            fs::remove_file(link).unwrap();
+        }
+        fs::write(&model, b"NOPE").unwrap();
+        let wrong_hash = format!("{:x}", Sha256::digest(b"NOPE"));
+        assert!(ModelManager::validate_gguf_file(&model, &allowed, 4, &wrong_hash).is_err());
+        fs::remove_file(model).unwrap();
+        fs::remove_file(outside).unwrap();
+        fs::remove_dir(allowed).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 }

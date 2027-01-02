@@ -1,0 +1,51 @@
+name: Desktop real GGUF qualification (Windows, opt-in)
+
+# A 519 MB pinned public artifact download is deliberately NOT part of routine
+# UI/source CI. Review the exact head, then apply this label once to run it.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+
+jobs:
+  windows-real-gguf:
+    if: github.event.label.name == 'desktop-real-gguf-ci' && github.event.pull_request.head.repo.full_name == github.repository && github.event.sender.login == github.repository_owner
+    concurrency:
+      group: desktop-real-gguf-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_TERM_COLOR: never
+      PYTHONUTF8: 1
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Assert exact reviewed checkout
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_HEAD) { throw 'Head mismatch' }
+          python --version
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify pinned artifacts, exercise real staging and owned CPU inference
+        shell: pwsh
+        run: python -I desktop-app/tests/local-runtime/real_gguf_fixture.py
+
+      - name: Verify no dependency-lock changes
+        shell: pwsh
+        run: git diff --exit-code -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock
+
+      # The fixture prints a structured result after teardown; no model,
+      # runtime, API key, raw reply or user data is retained/uploaded.

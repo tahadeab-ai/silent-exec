@@ -119,13 +119,17 @@ pub fn run_command_bar(
     let _ = indexer.build_index();
     let executor = crate::executor::PcExecutor::new(indexer, dry_run);
     let backend = if let Some(bin) = llama_bin {
-        let model = model_path.unwrap_or_else(|| {
-            crate::model_manager::ModelManager::default_cache_dir()
-                .join("Qwen2.5-1.5B-Instruct.Q4_K_M.gguf")
-        });
+        let model = model_path
+            .ok_or("An explicit local model path is required for the user-managed CLI.")?;
+        eprintln!(
+            "Using the requested local CLI; executable and model provenance are not verified."
+        );
         crate::inference::LlamaBackend::new_cli(bin, model, None)
+    } else if let Some(url) = server_url.or_else(|| std::env::var("SILENT_EXEC_SERVER_URL").ok()) {
+        eprintln!("Using an explicitly configured endpoint; prompts are sent there, ownership is not verified.");
+        crate::inference::LlamaBackend::new_server(Some(&url), None)
     } else {
-        crate::inference::LlamaBackend::new_server(server_url.as_deref(), None)
+        return Err("An explicit endpoint or user-managed local CLI is required.".into());
     };
 
     let stdin = std::io::stdin();
@@ -541,46 +545,19 @@ mod win32_impl {
         let _ = indexer.build_index();
         let executor = Arc::new(Mutex::new(PcExecutor::new(indexer, dry_run)));
 
-        // Resolve backend using auto-setup managed helper if available
+        // Resolve only deliberately selected user-managed inference backends.
         let backend = if let Some(bin) = llama_bin {
-            let model = model_path.unwrap_or_else(|| {
-                crate::model_manager::ModelManager::default_cache_dir()
-                    .join("Qwen2.5-1.5B-Instruct.Q4_K_M.gguf")
-            });
+            let model = model_path
+                .ok_or("An explicit local model path is required for the user-managed CLI.")?;
+            eprintln!("Using the requested local CLI; SilentExec has not verified its binary or model provenance.");
             LlamaBackend::new_cli(bin, model, None)
         } else if let Some(url) =
             server_url.or_else(|| std::env::var("SILENT_EXEC_SERVER_URL").ok())
         {
+            eprintln!("Using an explicitly configured external inference endpoint. Prompts are sent there; SilentExec does not own it or verify its loaded model.");
             LlamaBackend::new_server(Some(&url), None)
         } else {
-            let model_mgr = crate::model_manager::ModelManager::new(None)
-                .map_err(|e| format!("ModelManager error: {}", e))?;
-            let resolved_model = match model_path {
-                Some(p) => p,
-                None => model_mgr.find_cached_model().ok_or_else(|| {
-                    format!(
-                        "No model found in '{}'. Please run 'silent-exec-pc setup' first.",
-                        model_mgr.cache_dir().display()
-                    )
-                })?,
-            };
-            let runtime_dir = crate::runtime_manager::RuntimeManager::default_runtime_dir();
-            let port = 8080u16;
-            let health_url = format!("http://127.0.0.1:{}/health", port);
-            let managed_url = if crate::runtime_manager::check_health_http(
-                &health_url,
-                std::time::Duration::from_millis(300),
-            ) {
-                format!("http://127.0.0.1:{}", port)
-            } else {
-                crate::runtime_manager::ensure_llama_server_running(
-                    &resolved_model,
-                    &runtime_dir,
-                    port,
-                )
-                .map_err(|e| format!("Failed to start managed llama-server: {}", e))?
-            };
-            LlamaBackend::new_server(Some(&managed_url), None)
+            return Err("Managed llama-server unavailable: verified artifacts and owned child lifecycle are required. Configure an explicit external endpoint or a user-managed local CLI.".into());
         };
 
         *EXECUTOR_CTX.lock().unwrap() = Some(executor);

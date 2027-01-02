@@ -185,7 +185,7 @@ pub fn extract_action_json(raw: &str) -> Result<String, String> {
 /// 1. `local_llama`: managed llama-server with GBNF grammar and KV caching.
 /// 2. `ollama`: Ollama API (/api/chat) with `format: "json"`.
 /// 3. `openai_compat`: OpenAI-compatible endpoint with JSON schema prompt.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AiBackend {
     LocalLlama {
         url: String,
@@ -206,6 +206,18 @@ pub enum AiBackend {
         model_path: PathBuf,
         grammar_path: Option<PathBuf>,
     },
+}
+
+impl std::fmt::Debug for AiBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::LocalLlama { .. } => "LocalLlama",
+            Self::Ollama { .. } => "Ollama",
+            Self::OpenAiCompat { .. } => "OpenAiCompat",
+            Self::Cli { .. } => "Cli",
+        };
+        f.debug_struct(variant).finish_non_exhaustive()
+    }
 }
 
 impl AiBackend {
@@ -265,11 +277,9 @@ impl AiBackend {
                 model,
                 disable_thinking,
             } => Self::complete_ollama(url, model, user_query, *disable_thinking)?,
-            Self::OpenAiCompat {
-                base_url,
-                model,
-                api_key,
-            } => Self::complete_openai_compat(base_url, model, api_key, user_query)?,
+            Self::OpenAiCompat { .. } => {
+                return Err("OpenAI-compatible inference is unavailable pending secure credential storage and endpoint qualification.".to_string());
+            }
             Self::Cli {
                 bin_path,
                 model_path,
@@ -424,95 +434,6 @@ impl AiBackend {
             "response_format": { "type": "json_object" },
             "temperature": 0.0
         })
-    }
-
-    /// Calls OpenAI-compatible /chat/completions endpoint
-    fn complete_openai_compat(
-        base_url: &str,
-        model: &str,
-        api_key: &str,
-        user_query: &str,
-    ) -> Result<String, String> {
-        let endpoint = if base_url.ends_with("/chat/completions") {
-            base_url.to_string()
-        } else {
-            format!("{}/chat/completions", base_url.trim_end_matches('/'))
-        };
-
-        let payload = Self::build_openai_compat_payload(model, user_query);
-        let payload_str = serde_json::to_string(&payload)
-            .map_err(|e| format!("Failed to serialize OpenAI payload: {}", e))?;
-
-        let mut args = vec![
-            "-sSf".to_string(),
-            "-X".to_string(),
-            "POST".to_string(),
-            "-H".to_string(),
-            "Content-Type: application/json".to_string(),
-        ];
-
-        if !api_key.trim().is_empty() {
-            args.push("-H".to_string());
-            args.push(format!("Authorization: Bearer {}", api_key.trim()));
-        }
-
-        args.push("-d".to_string());
-        args.push("@-".to_string());
-        args.push(endpoint.clone());
-
-        let mut child = hidden_command("curl")
-            .args(&args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "Failed to invoke curl for OpenAI-compat at {}: {}",
-                    endpoint, e
-                )
-            })?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(payload_str.as_bytes())
-                .map_err(|e| format!("Failed to write request body to curl: {}", e))?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("Failed to read curl output: {}", e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "OpenAI-compat request to {} failed with code {:?}: {}",
-                endpoint,
-                output.status.code(),
-                stderr.trim()
-            ));
-        }
-
-        let stdout_str = String::from_utf8_lossy(&output.stdout);
-        let parsed: Value = serde_json::from_str(&stdout_str).map_err(|e| {
-            format!(
-                "Failed to parse OpenAI-compat JSON response: {} (response was: '{}')",
-                e, stdout_str
-            )
-        })?;
-
-        // Extract choices[0].message.content
-        if let Some(content) = parsed
-            .get("choices")
-            .and_then(|c| c.get(0))
-            .and_then(|ch| ch.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(|ct| ct.as_str())
-        {
-            return Ok(content.to_string());
-        }
-
-        Ok(stdout_str.into_owned())
     }
 }
 
@@ -738,5 +659,25 @@ impl LlamaBackend {
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod credential_hold_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_backend_hold_does_not_expose_key_or_connect() {
+        let synthetic = "synthetic-not-a-real-key";
+        let backend = AiBackend::new_openai_compat(
+            Some("https://example.invalid/v1"),
+            Some("fixture-model"),
+            Some(synthetic),
+        );
+        assert!(!format!("{backend:?}").contains(synthetic));
+        let failure = backend.infer("synthetic prompt").unwrap_err();
+        assert!(failure.contains("unavailable"));
+        assert!(!failure.contains(synthetic));
+        assert!(!failure.contains("example.invalid"));
     }
 }
