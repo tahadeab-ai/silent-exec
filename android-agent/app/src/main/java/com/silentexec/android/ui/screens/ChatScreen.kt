@@ -156,6 +156,8 @@ import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
+import com.silentexec.android.ui.canRequestRenderedVoiceDraft
+import com.silentexec.android.ui.renderedVoiceDraftRequest
 import com.silentexec.android.ui.DrawerFilterState
 import com.silentexec.android.ui.SmartScrollLatch
 import com.silentexec.android.ui.components.ChatParametersSheet
@@ -304,6 +306,7 @@ fun ChatScreen(
     val ar = agentState.isArabic
     val renderedDestination = agentState.activeTab
     val renderedSessionId = chatState.activeSessionId
+    val renderedVoiceAttachmentScope = chatState.attachmentDraftScopeId
     val agentDestination = renderedDestination == AgentTab.AGENT
     val modeMatches = chatState.isAgentMode == agentDestination
     val modeReview = chatState.requiresComposerModeReview || !modeMatches
@@ -1643,8 +1646,14 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (!agentDestination) IconButton(
-                                onClick = onVoiceClick,
-                                enabled = !chatState.isStreaming,
+                                onClick = renderedVoiceDraftRequest(
+                                    chatState, renderedDestination, renderedSessionId, renderedVoiceAttachmentScope,
+                                    currentDestination = { agentState.activeTab }, request = onVoiceClick,
+                                ),
+                                enabled = canRequestRenderedVoiceDraft(
+                                    chatState, renderedDestination, renderedSessionId, renderedVoiceAttachmentScope,
+                                    agentState.activeTab,
+                                ),
                                 modifier = Modifier.size(ChatActionSize).semantics {
                                     contentDescription = if (ar) "إدخال صوتي" else "Voice input"
                                 }
