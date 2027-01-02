@@ -230,8 +230,21 @@ export function ChatView({ model, isArabic }: Props) {
     inFlight.current = true;
     setBusy(true);
     setError("");
+    const fromInitialDraft = selected === null;
     try {
-      putSession(await tauriInvoke<LocalChatSession>(temporary ? "local_chat_temporary_new" : "local_chat_new"));
+      const item = await tauriInvoke<LocalChatSession>(temporary ? "local_chat_temporary_new" : "local_chat_new");
+      if (fromInitialDraft) {
+        setDrafts((previous) => {
+          // The unowned composer is reachable only until the first session
+          // is selected. Transfer its latest text on confirmed creation.
+          const initial = previous[0];
+          if (initial === undefined) return previous;
+          const next = { ...previous, [item.id]: initial };
+          delete next[0];
+          return next;
+        });
+      }
+      putSession(item);
     } catch (err) {
       setError(String(err));
     } finally {

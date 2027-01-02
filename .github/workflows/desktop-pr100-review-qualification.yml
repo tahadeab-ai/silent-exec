@@ -1,0 +1,308 @@
+name: Desktop PR100 review corrections exact qualification
+on:
+  push:
+    branches: ['qualify/desktop-pr100-review-fcfc9a99-v2']
+permissions:
+  contents: read
+concurrency:
+  group: desktop-pr100-review-qualification
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 2
+jobs:
+  native:
+    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.run_attempt == '1' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout without persistent credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact reviewed first-push tree
+        shell: bash
+        run: |
+          python -I -B - <<'PY'
+          import json, os, subprocess
+
+          def require(ok, stage):
+              if not ok:
+                  raise SystemExit(stage)
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          base = "fcfc9a9997de04e69fe3f8692758f992050251ff"
+          branch = "refs/heads/qualify/desktop-pr100-review-fcfc9a99-v2"
+          repo = "tahadeab-ai/silent-exec"
+          workflow = ".github/workflows/desktop-pr100-review-qualification.yml"
+          event = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))
+          head = os.environ["GITHUB_SHA"]
+          require(event.get("before") == "0"*40 and event.get("created") is True and event.get("deleted") is False and event.get("after") == head and event.get("ref") == branch, "FIRST_PUSH_HOLD")
+          require(os.environ["GITHUB_REF"] == branch and os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_WORKFLOW_REF"] == repo+"/"+workflow+"@"+branch and os.environ["GITHUB_WORKFLOW_SHA"] == head, "WORKFLOW_ID_HOLD")
+          require(event.get("sender",{}).get("login") == "tahadeab-ai" and type(event.get("sender",{}).get("id")) is int and event["sender"]["id"] == 298242713, "OWNER_HOLD")
+          require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "ATTEMPT_HOLD")
+          require(git("rev-parse","HEAD").decode().strip() == head and git("rev-list","--parents","-n","1","HEAD").decode().split() == [head, base], "PARENT_HOLD")
+          expected = {"desktop-app/ui/src/views/ChatView.tsx":"M","desktop-app/ui/src/components/Sidebar.tsx":"M","desktop-app/ui/src/index.css":"M","desktop-app/ui/tailwind.config.js":"M","desktop-app/ui/tests/ui_fixture.py":"M","desktop-app/src-tauri/src/history_writer.rs":"M","desktop-app/src-tauri/src/main.rs":"M",".github/workflows/desktop-pr100-review-qualification.yml":"A"}
+          raw = git("diff-tree","--no-commit-id","--name-status","--no-renames","-r","-z",base,"HEAD").split(b"\0")
+          require(raw[-1:] == [b""] and len(raw)==2*len(expected)+1, "DELTA_SIZE_HOLD")
+          actual = {raw[i+1].decode("utf-8"):raw[i].decode("ascii") for i in range(0,len(raw)-1,2)}
+          require(actual==expected, "DELTA_ID_HOLD")
+          pins = {".github/workflows/desktop-ci.yml":"ff1b93088382e3a8ec48fd1407e7b2e1ee1ff66b",".github/workflows/desktop-visual-ci.yml":"b066ab57563a193722e07936c2d5a8c8e7c0fc8f",".gitignore":"0ec10d365e9851859624dbf3cdea3b996fd769e0","core-rust/crates/silent-exec-pc/src/config.rs":"dab6255688170270b70f8f763036ddcd308ea46d","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/src/chat_owned_transport.rs":"a84117c4d3bee91aa7150d6419a54dc6cb46c07d","desktop-app/src-tauri/src/chat_request_ticket.rs":"d77c29f66352625a37a88c08063a9d81f888014d","desktop-app/src-tauri/src/chat_stream_parser.rs":"1cec3c8caec88dbad420589f47edf6dd9af405d0","desktop-app/src-tauri/src/history_writer.rs":"ee2a142950cd0a9f04ecae6860ee98abbf43ca6b","desktop-app/src-tauri/src/local_chat_attachment.rs":"b0df24a4d59c52c48734c49aadc4f978ae99fc7d","desktop-app/src-tauri/src/local_chat_live.rs":"735887ffed573f74ee7e50e2853752e4ded27a79","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/main.rs":"9442074d1eb6f62b7b38d5188d277880488b7638","desktop-app/src-tauri/tests/chat_stream_ticket.rs":"f44474755d147c5cd971f81905530cda1dae68d1","desktop-app/src-tauri/tests/fixtures/chat_owned_transport.rs":"b73de68c2640c07335da28f65c21482b8dfac5fb","desktop-app/ui/src/App.tsx":"5e1cf4e3bf4d9ebab59df89761f66b0a269dcd06","desktop-app/ui/src/components/prompt-kit/PromptInput.tsx":"16b616e67badc1f205db6ff711be9562fdb2ddb2","desktop-app/ui/src/components/prompt-kit/ToolCallCard.tsx":"4f22c8c518939a2f72d751ac2dd207450e81a204","desktop-app/ui/src/components/Sidebar.tsx":"02b698079028e8d22193ae01a7de6680479e8ed0","desktop-app/ui/src/index.css":"1576e41135a777fbd5d9395e8dc2e13e686ba8b2","desktop-app/ui/src/types/tauri.ts":"39e7c2d22930d422db8320d7dd6bc373ff8c4c1c","desktop-app/ui/src/views/AgentView.tsx":"89189413972fbfa5978151b62a40374d8a7d5cd5","desktop-app/ui/src/views/ChatView.tsx":"a525d9a2f3fe81fec4adcae2ed8b290df27a263d","desktop-app/ui/src/views/McpToolsView.tsx":"4f27c464fa5b6168a55e963415f79b226267ae72","desktop-app/ui/src/views/ModelsView.tsx":"1cf168e96820307fbcdcb0dbf43962e9d517cf7f","desktop-app/ui/src/views/SettingsView.tsx":"a62060bc6538a3ed5f079bcc99b620ca6d2b19df","desktop-app/ui/tailwind.config.js":"29acafaa375f74e4cefea3451804b96dbe900cfb","desktop-app/ui/tests/ui_fixture.py":"e2339df6816a526edd13b4b4abcf8097a1f42af7","desktop-app/ui/tests/visual-requirements.txt":"fb43cfd36122eb4377fcd568f15eb83b3ca06c5c","core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-pc/Cargo.toml":"2fcf78b144f1049b87cde6c45c850d8d13124612","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/build.rs":"261851f6b60e0ae6f244b5469289870facc8c997","desktop-app/src-tauri/tauri.conf.json":"59473b506418a7a7d62fd710178a99d9e8bbc9db","desktop-app/ui/package-lock.json":"c7c63e347bde1938254570a1752163cd0460c8e2","desktop-app/ui/package.json":"0800ffc4ca7409a7110474703bffc93200aee668","desktop-app/ui/tsconfig.json":"9387615bf9ecc3665d6ff2abfaa91fde52948612","desktop-app/ui/vite.config.ts":"daa4e372eb284b24be5720bc695ec63fc945beeb"}
+          for path, blob in pins.items():
+              require(git("ls-tree","-z","HEAD","--",path) == ("100644 blob "+blob+"\t"+path+"\0").encode("utf-8"), "SOURCE_PIN_HOLD")
+          require(not git("ls-tree","-z","HEAD","--","desktop-app/ui/tsconfig.tsbuildinfo"), "REMOVED_PATH_HOLD")
+          require(not git("status","--porcelain=v1","-z","--untracked-files=all"), "DIRTY_TREE_HOLD")
+          print("DESKTOP_PR100_REVIEW_EXACT_SOURCE_PASS")
+          PY
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '22'
+          architecture: x64
+          package-manager-cache: false
+      - name: Set up Rust stable MSVC
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc +stable-x86_64-pc-windows-msvc --version
+          cargo +stable-x86_64-pc-windows-msvc --version
+      - name: Build locked UI
+        working-directory: desktop-app/ui
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check exact integrated Tauri source
+        run: cargo +stable-x86_64-pc-windows-msvc check --locked --all-targets --manifest-path desktop-app/src-tauri/Cargo.toml
+      - name: Exact targeted native Chat and held feature receipts
+        shell: pwsh
+        run: |
+          foreach ($name in @('SILENTEXEC_TEST_LOCK_PATH','SILENTEXEC_TEST_LOCK_EXPECT','SILENTEXEC_CHAT_LOCK_FIXTURE_DIR','SILENTEXEC_CHAT_LOCK_FIXTURE_EXPECT')) {
+            if (Test-Path ("Env:" + $name)) { throw "AMBIENT_FIXTURE_ENV_HOLD" }
+          }
+          function Run-ExactSuite($label, $manifest, $argsForCargo, $expected, $expectedIgnored, $argsForHarness) {
+            $lines = @()
+            cargo +stable-x86_64-pc-windows-msvc test --color never --locked --manifest-path $manifest @argsForCargo -- --test-threads=1 @argsForHarness | Tee-Object -Variable lines
+            if ($LASTEXITCODE -ne 0) { throw "NATIVE_SUITE_EXIT_HOLD_$label" }
+            $passed = @()
+            $ignored = @()
+            $summaries = @()
+            foreach ($line in @($lines)) {
+              if ($line -match '^test ([A-Za-z0-9_:]+) \.\.\. ok$') { $passed += $Matches[1] }
+              elseif ($line -match '^test ([A-Za-z0-9_:]+) \.\.\. ignored(?:, Only the exact owned synthetic parent launches this child)?$') { $ignored += $Matches[1] }
+              elseif ($line -match '^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; \d+ measured; \d+ filtered out; finished in [0-9.]+s$') {
+                $summaries += [pscustomobject]@{Passed=[int]$Matches[1];Ignored=[int]$Matches[2]}
+              }
+              elseif ($line -match '^test (?!result:)' -or $line -match '^test result:') { throw "NATIVE_UNKNOWN_TEST_ROW_HOLD_$label" }
+            }
+            if ($passed.Count -ne $expected.Count -or $ignored.Count -ne $expectedIgnored.Count -or $summaries.Count -ne 1) { throw "NATIVE_COUNT_HOLD_$label" }
+            if ((($passed | Sort-Object) -join '|') -cne (($expected | Sort-Object) -join '|') -or (($ignored | Sort-Object) -join '|') -cne (($expectedIgnored | Sort-Object) -join '|')) { throw "NATIVE_NAMES_HOLD_$label" }
+            if ($summaries[0].Passed -ne $expected.Count -or $summaries[0].Ignored -ne $expectedIgnored.Count) { throw "NATIVE_SUMMARY_HOLD_$label" }
+            Write-Output "DESKTOP_PR100_REVIEW_${label}_PASS count=$($passed.Count) ignored=$($ignored.Count)"
+          }
+          Run-ExactSuite 'CONFIG' 'core-rust/crates/silent-exec-pc/Cargo.toml' @('--lib','config::tests') @('config::tests::legacy_credential_survives_unrelated_edit_without_debug_exposure','config::tests::test_deduplicate_mcp_servers_by_signature_and_name') @() @()
+          Run-ExactSuite 'CHAT' 'desktop-app/src-tauri/Cargo.toml' @('--bin','silent-exec-desktop','local_chat::tests') @('local_chat::tests::legacy_capped_and_unknown_terminal_never_record_a_turn','local_chat::tests::archive_reclaims_count_and_keeps_exact_selected_data_and_unrelated_sessions','local_chat::tests::archive_reclaims_byte_capacity_without_pruning_other_sessions','local_chat::tests::archive_failed_active_save_never_discards_selected_conversation','local_chat::tests::duplicate_security_metadata_and_reply_keys_are_rejected_at_all_depths','local_chat::tests::temporary_attachment_isolation_followup_failure_and_restart','local_chat::tests::temporary_limits_preserve_evidence','local_chat::tests::exact_multiturn_context_and_isolation','local_chat::tests::failure_does_not_append_or_accept_non_assistant_reply','local_chat::tests::loopback_transport_posts_exact_payload','local_chat::tests::legacy_nonstream_command_is_explicitly_held','local_chat::tests::exact_model_name_must_be_unique_before_optional_alias_validation','local_chat::tests::rejects_cloud_metadata_before_any_chat','local_chat::tests::bounded_suffix_keeps_full_history_and_allows_followup_after_long_reply','local_chat::tests::context_uses_newest_complete_pairs_and_stops_at_first_oversized_pair','local_chat::tests::context_respects_encoded_transport_budget_without_skipping_or_truncating','local_chat::tests::persistence_and_corruption_do_not_reset') @() @('--skip','local_chat::tests::history_lock_child_fixture','--skip','local_chat::tests::real_cross_process_lock_blocks_until_owner_exit_and_preserves_history')
+          Run-ExactSuite 'HOLD' 'desktop-app/src-tauri/Cargo.toml' @('--bin','silent-exec-desktop','chat_only_tests') @('chat_only_tests::auxiliary_model_fence_serializes_agent_admission_and_retains_uncertain_cleanup','chat_only_tests::unqualified_agent_dispatch_is_held_before_rules_or_provider','chat_only_tests::mcp_status_and_all_admissions_are_fixed_without_legacy_metadata','chat_only_tests::chat_hint_requires_existing_config_and_explicit_model_field') @() @()
+          Run-ExactSuite 'WRITER' 'desktop-app/src-tauri/Cargo.toml' @('--bin','silent-exec-desktop','history_writer::tests') @('history_writer::tests::independent_process_writer_is_denied_then_reopens_without_deleting_lock','history_writer::tests::fallback_drive_classification_requires_fixed_and_rejects_unc_without_os_probe','history_writer::tests::missing_exact_fallback_parent_creates_only_fixed_directory_and_exclusive_writer','history_writer::tests::existing_plain_fallback_parent_preserves_unrelated_file','history_writer::tests::missing_unapproved_ancestor_and_nonplain_parent_are_not_created_or_removed','history_writer::tests::startup_refusal_copy_is_fixed_bilingual_and_non_sensitive') @('history_writer::tests::exact_history_writer_child') @()
+          Run-ExactSuite 'ATTACHMENT' 'desktop-app/src-tauri/Cargo.toml' @('--bin','silent-exec-desktop','local_chat_attachment::tests') @('local_chat_attachment::tests::utf8_bom_arabic_csv_is_literal_data_not_a_formula_engine','local_chat_attachment::tests::unsupported_binary_and_path_like_metadata_fail_closed_without_mutation','local_chat_attachment::tests::count_size_and_global_serialized_caps_are_enforced','local_chat_attachment::tests::explicit_selection_cross_session_stale_ids_and_restart','local_chat_attachment::tests::json_delimiting_budget_and_utf8_truncation_are_exact','local_chat_attachment::tests::invalid_persisted_set_is_not_treated_as_empty','local_chat_attachment::tests::prompt_preparation_is_read_only_and_debug_does_not_leak_text_or_name') @() @()
+          Run-ExactSuite 'LIVE' 'desktop-app/src-tauri/Cargo.toml' @('--bin','silent-exec-desktop','local_chat::live::tests') @('local_chat::live::tests::fixture_dirs_with_same_stamp_are_unique_and_preserve_occupied_path','local_chat::live::tests::explicit_chat_model_selection_is_independent_and_filters_unverified_tags','local_chat::live::tests::explicit_model_test_request_must_match_selection_before_dispatch','local_chat::live::tests::explicit_model_discovery_uses_owned_bounded_loopback_only','local_chat::live::tests::explicit_model_test_uses_chat_stream_receipt_without_user_history','local_chat::live::tests::auxiliary_boundary_reconciles_only_its_explicit_probe_ticket','local_chat::live::tests::explicit_model_test_rejects_remote_metadata_with_failed_receipt','local_chat::live::tests::renderer_baseline_denies_intervening_append_and_same_length_change_before_reserve','local_chat::live::tests::durable_real_stream_commits_full_pair_then_receipt_survives_result_drop','local_chat::live::tests::temporary_real_stream_cancel_and_channel_failure_then_retry_never_touch_disk','local_chat::live::tests::temporary_real_stream_reselects_csv_and_removal_keeps_only_prior_quotes','local_chat::live::tests::real_stream_model_revalidation_failure_keeps_durable_history','local_chat::live::tests::late_successful_preview_or_model_revalidation_cannot_save','local_chat::live::tests::valid_terminal_body_with_redirect_status_is_never_committed','local_chat::live::tests::duplicate_metadata_rejected_before_any_chat_request','local_chat::live::tests::externally_requested_stop_interrupts_stalled_metadata_in_hosted_blocking_worker','local_chat::live::tests::save_failure_after_commit_fence_keeps_prior_history_and_failed_receipt','local_chat::live::tests::durable_request_and_compare_share_one_snapshot_preserve_external_observed_change','local_chat::live::tests::capped_real_stream_preserves_preview_but_never_records_durable_or_temporary_turn','local_chat::live::tests::expired_final_commit_fence_does_not_consume_stop_authority') @() @()
+          Run-ExactSuite 'TICKET' 'desktop-app/src-tauri/Cargo.toml' @('--test','chat_stream_ticket') @('chat_stream_parser::tests::fragmented_unicode_and_coalesced_frames','chat_stream_parser::tests::incomplete_or_extra_terminal_data_fails','chat_stream_parser::tests::malformed_and_remote_and_non_text_fail','chat_stream_parser::tests::capped_terminal_preview_only_and_strict_finish','chat_stream_parser::tests::hard_wire_frame_and_generated_text_budgets','chat_stream_parser::tests::raw_duplicate_known_fields_are_rejected_before_preview','chat_stream_parser::tests::crlf_and_benign_metadata_null_and_empty_values','chat_stream_parser::tests::blank_missing_fields_invalid_utf8_and_thinking_only','chat_stream_parser::tests::late_remote_and_duplicate_terminal_poison_even_after_valid_preview','chat_stream_parser::tests::exact_bounds_are_accepted_and_one_extra_is_not','chat_request_ticket::tests::cancel_before_start_and_repeat_preserves_single_slot','chat_request_ticket::tests::wrong_session_stale_ticket_and_snapshot_mismatch_deny','chat_request_ticket::tests::deterministic_cancel_before_commit','chat_request_ticket::tests::deterministic_commit_before_cancel','chat_request_ticket::tests::cancel_and_commit_have_one_linearized_winner','chat_request_ticket::tests::after_commit_channel_failure_uses_authoritative_receipt','chat_request_ticket::tests::abandoned_cancelled_reservation_can_expire_but_active_cannot','chat_request_ticket::tests::capped_receipt_is_not_committed_and_cancel_wins','chat_request_ticket::tests::failed_save_during_commit_is_not_success','chat_owned_transport::tests::actual_loopback_delta_before_terminal_and_owned_successful_exit','chat_owned_transport::tests::actual_blocked_metadata_read_cancel_reaps_curl','chat_owned_transport::tests::actual_partial_stream_cancel_no_commit_receipt_then_retry','chat_owned_transport::tests::one_absolute_deadline_across_tags_show_and_chat','chat_owned_transport::tests::async_write_backpressure_cancellation_without_recreated_write_all','chat_owned_transport::tests::malformed_stream_kills_and_reaps_owned_curl','chat_owned_transport::tests::terminal_frame_with_failed_http_exit_is_not_committable','chat_owned_transport::tests::bounded_body_rejects_one_extra_byte','chat_owned_transport::tests::retained_owned_child_blocks_next_transfer_until_observed_exit','chat_owned_transport::tests::invalid_input_and_pre_cancel_do_not_spawn') @() @()
+
+      - name: Verify final exact reviewed source and clean worktree
+        if: always()
+        shell: bash
+        run: |
+          python -I -B - <<'PY'
+          import json, os, subprocess
+
+          def require(ok, stage):
+              if not ok:
+                  raise SystemExit(stage)
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          base = "fcfc9a9997de04e69fe3f8692758f992050251ff"
+          branch = "refs/heads/qualify/desktop-pr100-review-fcfc9a99-v2"
+          repo = "tahadeab-ai/silent-exec"
+          workflow = ".github/workflows/desktop-pr100-review-qualification.yml"
+          event = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))
+          head = os.environ["GITHUB_SHA"]
+          require(event.get("before") == "0"*40 and event.get("created") is True and event.get("deleted") is False and event.get("after") == head and event.get("ref") == branch, "FIRST_PUSH_HOLD")
+          require(os.environ["GITHUB_REF"] == branch and os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_WORKFLOW_REF"] == repo+"/"+workflow+"@"+branch and os.environ["GITHUB_WORKFLOW_SHA"] == head, "WORKFLOW_ID_HOLD")
+          require(event.get("sender",{}).get("login") == "tahadeab-ai" and type(event.get("sender",{}).get("id")) is int and event["sender"]["id"] == 298242713, "OWNER_HOLD")
+          require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "ATTEMPT_HOLD")
+          require(git("rev-parse","HEAD").decode().strip() == head and git("rev-list","--parents","-n","1","HEAD").decode().split() == [head, base], "PARENT_HOLD")
+          expected = {"desktop-app/ui/src/views/ChatView.tsx":"M","desktop-app/ui/src/components/Sidebar.tsx":"M","desktop-app/ui/src/index.css":"M","desktop-app/ui/tailwind.config.js":"M","desktop-app/ui/tests/ui_fixture.py":"M","desktop-app/src-tauri/src/history_writer.rs":"M","desktop-app/src-tauri/src/main.rs":"M",".github/workflows/desktop-pr100-review-qualification.yml":"A"}
+          raw = git("diff-tree","--no-commit-id","--name-status","--no-renames","-r","-z",base,"HEAD").split(b"\0")
+          require(raw[-1:] == [b""] and len(raw)==2*len(expected)+1, "DELTA_SIZE_HOLD")
+          actual = {raw[i+1].decode("utf-8"):raw[i].decode("ascii") for i in range(0,len(raw)-1,2)}
+          require(actual==expected, "DELTA_ID_HOLD")
+          pins = {".github/workflows/desktop-ci.yml":"ff1b93088382e3a8ec48fd1407e7b2e1ee1ff66b",".github/workflows/desktop-visual-ci.yml":"b066ab57563a193722e07936c2d5a8c8e7c0fc8f",".gitignore":"0ec10d365e9851859624dbf3cdea3b996fd769e0","core-rust/crates/silent-exec-pc/src/config.rs":"dab6255688170270b70f8f763036ddcd308ea46d","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/src/chat_owned_transport.rs":"a84117c4d3bee91aa7150d6419a54dc6cb46c07d","desktop-app/src-tauri/src/chat_request_ticket.rs":"d77c29f66352625a37a88c08063a9d81f888014d","desktop-app/src-tauri/src/chat_stream_parser.rs":"1cec3c8caec88dbad420589f47edf6dd9af405d0","desktop-app/src-tauri/src/history_writer.rs":"ee2a142950cd0a9f04ecae6860ee98abbf43ca6b","desktop-app/src-tauri/src/local_chat_attachment.rs":"b0df24a4d59c52c48734c49aadc4f978ae99fc7d","desktop-app/src-tauri/src/local_chat_live.rs":"735887ffed573f74ee7e50e2853752e4ded27a79","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/main.rs":"9442074d1eb6f62b7b38d5188d277880488b7638","desktop-app/src-tauri/tests/chat_stream_ticket.rs":"f44474755d147c5cd971f81905530cda1dae68d1","desktop-app/src-tauri/tests/fixtures/chat_owned_transport.rs":"b73de68c2640c07335da28f65c21482b8dfac5fb","desktop-app/ui/src/App.tsx":"5e1cf4e3bf4d9ebab59df89761f66b0a269dcd06","desktop-app/ui/src/components/prompt-kit/PromptInput.tsx":"16b616e67badc1f205db6ff711be9562fdb2ddb2","desktop-app/ui/src/components/prompt-kit/ToolCallCard.tsx":"4f22c8c518939a2f72d751ac2dd207450e81a204","desktop-app/ui/src/components/Sidebar.tsx":"02b698079028e8d22193ae01a7de6680479e8ed0","desktop-app/ui/src/index.css":"1576e41135a777fbd5d9395e8dc2e13e686ba8b2","desktop-app/ui/src/types/tauri.ts":"39e7c2d22930d422db8320d7dd6bc373ff8c4c1c","desktop-app/ui/src/views/AgentView.tsx":"89189413972fbfa5978151b62a40374d8a7d5cd5","desktop-app/ui/src/views/ChatView.tsx":"a525d9a2f3fe81fec4adcae2ed8b290df27a263d","desktop-app/ui/src/views/McpToolsView.tsx":"4f27c464fa5b6168a55e963415f79b226267ae72","desktop-app/ui/src/views/ModelsView.tsx":"1cf168e96820307fbcdcb0dbf43962e9d517cf7f","desktop-app/ui/src/views/SettingsView.tsx":"a62060bc6538a3ed5f079bcc99b620ca6d2b19df","desktop-app/ui/tailwind.config.js":"29acafaa375f74e4cefea3451804b96dbe900cfb","desktop-app/ui/tests/ui_fixture.py":"e2339df6816a526edd13b4b4abcf8097a1f42af7","desktop-app/ui/tests/visual-requirements.txt":"fb43cfd36122eb4377fcd568f15eb83b3ca06c5c","core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-pc/Cargo.toml":"2fcf78b144f1049b87cde6c45c850d8d13124612","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/build.rs":"261851f6b60e0ae6f244b5469289870facc8c997","desktop-app/src-tauri/tauri.conf.json":"59473b506418a7a7d62fd710178a99d9e8bbc9db","desktop-app/ui/package-lock.json":"c7c63e347bde1938254570a1752163cd0460c8e2","desktop-app/ui/package.json":"0800ffc4ca7409a7110474703bffc93200aee668","desktop-app/ui/tsconfig.json":"9387615bf9ecc3665d6ff2abfaa91fde52948612","desktop-app/ui/vite.config.ts":"daa4e372eb284b24be5720bc695ec63fc945beeb"}
+          for path, blob in pins.items():
+              require(git("ls-tree","-z","HEAD","--",path) == ("100644 blob "+blob+"\t"+path+"\0").encode("utf-8"), "SOURCE_PIN_HOLD")
+          require(not git("ls-tree","-z","HEAD","--","desktop-app/ui/tsconfig.tsbuildinfo"), "REMOVED_PATH_HOLD")
+          require(not git("status","--porcelain=v1","-z","--untracked-files=all"), "DIRTY_TREE_HOLD")
+          print("DESKTOP_PR100_REVIEW_FINAL_SOURCE_PASS")
+          PY
+      - name: Record completed native suite and final source receipt
+        run: Write-Output "DESKTOP_PR100_REVIEW_NATIVE_FINAL_PASS"
+  browser:
+    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.run_attempt == '1' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout without persistent credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact reviewed first-push tree
+        shell: bash
+        run: |
+          python -I -B - <<'PY'
+          import json, os, subprocess
+
+          def require(ok, stage):
+              if not ok:
+                  raise SystemExit(stage)
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          base = "fcfc9a9997de04e69fe3f8692758f992050251ff"
+          branch = "refs/heads/qualify/desktop-pr100-review-fcfc9a99-v2"
+          repo = "tahadeab-ai/silent-exec"
+          workflow = ".github/workflows/desktop-pr100-review-qualification.yml"
+          event = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))
+          head = os.environ["GITHUB_SHA"]
+          require(event.get("before") == "0"*40 and event.get("created") is True and event.get("deleted") is False and event.get("after") == head and event.get("ref") == branch, "FIRST_PUSH_HOLD")
+          require(os.environ["GITHUB_REF"] == branch and os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_WORKFLOW_REF"] == repo+"/"+workflow+"@"+branch and os.environ["GITHUB_WORKFLOW_SHA"] == head, "WORKFLOW_ID_HOLD")
+          require(event.get("sender",{}).get("login") == "tahadeab-ai" and type(event.get("sender",{}).get("id")) is int and event["sender"]["id"] == 298242713, "OWNER_HOLD")
+          require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "ATTEMPT_HOLD")
+          require(git("rev-parse","HEAD").decode().strip() == head and git("rev-list","--parents","-n","1","HEAD").decode().split() == [head, base], "PARENT_HOLD")
+          expected = {"desktop-app/ui/src/views/ChatView.tsx":"M","desktop-app/ui/src/components/Sidebar.tsx":"M","desktop-app/ui/src/index.css":"M","desktop-app/ui/tailwind.config.js":"M","desktop-app/ui/tests/ui_fixture.py":"M","desktop-app/src-tauri/src/history_writer.rs":"M","desktop-app/src-tauri/src/main.rs":"M",".github/workflows/desktop-pr100-review-qualification.yml":"A"}
+          raw = git("diff-tree","--no-commit-id","--name-status","--no-renames","-r","-z",base,"HEAD").split(b"\0")
+          require(raw[-1:] == [b""] and len(raw)==2*len(expected)+1, "DELTA_SIZE_HOLD")
+          actual = {raw[i+1].decode("utf-8"):raw[i].decode("ascii") for i in range(0,len(raw)-1,2)}
+          require(actual==expected, "DELTA_ID_HOLD")
+          pins = {".github/workflows/desktop-ci.yml":"ff1b93088382e3a8ec48fd1407e7b2e1ee1ff66b",".github/workflows/desktop-visual-ci.yml":"b066ab57563a193722e07936c2d5a8c8e7c0fc8f",".gitignore":"0ec10d365e9851859624dbf3cdea3b996fd769e0","core-rust/crates/silent-exec-pc/src/config.rs":"dab6255688170270b70f8f763036ddcd308ea46d","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/src/chat_owned_transport.rs":"a84117c4d3bee91aa7150d6419a54dc6cb46c07d","desktop-app/src-tauri/src/chat_request_ticket.rs":"d77c29f66352625a37a88c08063a9d81f888014d","desktop-app/src-tauri/src/chat_stream_parser.rs":"1cec3c8caec88dbad420589f47edf6dd9af405d0","desktop-app/src-tauri/src/history_writer.rs":"ee2a142950cd0a9f04ecae6860ee98abbf43ca6b","desktop-app/src-tauri/src/local_chat_attachment.rs":"b0df24a4d59c52c48734c49aadc4f978ae99fc7d","desktop-app/src-tauri/src/local_chat_live.rs":"735887ffed573f74ee7e50e2853752e4ded27a79","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/main.rs":"9442074d1eb6f62b7b38d5188d277880488b7638","desktop-app/src-tauri/tests/chat_stream_ticket.rs":"f44474755d147c5cd971f81905530cda1dae68d1","desktop-app/src-tauri/tests/fixtures/chat_owned_transport.rs":"b73de68c2640c07335da28f65c21482b8dfac5fb","desktop-app/ui/src/App.tsx":"5e1cf4e3bf4d9ebab59df89761f66b0a269dcd06","desktop-app/ui/src/components/prompt-kit/PromptInput.tsx":"16b616e67badc1f205db6ff711be9562fdb2ddb2","desktop-app/ui/src/components/prompt-kit/ToolCallCard.tsx":"4f22c8c518939a2f72d751ac2dd207450e81a204","desktop-app/ui/src/components/Sidebar.tsx":"02b698079028e8d22193ae01a7de6680479e8ed0","desktop-app/ui/src/index.css":"1576e41135a777fbd5d9395e8dc2e13e686ba8b2","desktop-app/ui/src/types/tauri.ts":"39e7c2d22930d422db8320d7dd6bc373ff8c4c1c","desktop-app/ui/src/views/AgentView.tsx":"89189413972fbfa5978151b62a40374d8a7d5cd5","desktop-app/ui/src/views/ChatView.tsx":"a525d9a2f3fe81fec4adcae2ed8b290df27a263d","desktop-app/ui/src/views/McpToolsView.tsx":"4f27c464fa5b6168a55e963415f79b226267ae72","desktop-app/ui/src/views/ModelsView.tsx":"1cf168e96820307fbcdcb0dbf43962e9d517cf7f","desktop-app/ui/src/views/SettingsView.tsx":"a62060bc6538a3ed5f079bcc99b620ca6d2b19df","desktop-app/ui/tailwind.config.js":"29acafaa375f74e4cefea3451804b96dbe900cfb","desktop-app/ui/tests/ui_fixture.py":"e2339df6816a526edd13b4b4abcf8097a1f42af7","desktop-app/ui/tests/visual-requirements.txt":"fb43cfd36122eb4377fcd568f15eb83b3ca06c5c","core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-pc/Cargo.toml":"2fcf78b144f1049b87cde6c45c850d8d13124612","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/build.rs":"261851f6b60e0ae6f244b5469289870facc8c997","desktop-app/src-tauri/tauri.conf.json":"59473b506418a7a7d62fd710178a99d9e8bbc9db","desktop-app/ui/package-lock.json":"c7c63e347bde1938254570a1752163cd0460c8e2","desktop-app/ui/package.json":"0800ffc4ca7409a7110474703bffc93200aee668","desktop-app/ui/tsconfig.json":"9387615bf9ecc3665d6ff2abfaa91fde52948612","desktop-app/ui/vite.config.ts":"daa4e372eb284b24be5720bc695ec63fc945beeb"}
+          for path, blob in pins.items():
+              require(git("ls-tree","-z","HEAD","--",path) == ("100644 blob "+blob+"\t"+path+"\0").encode("utf-8"), "SOURCE_PIN_HOLD")
+          require(not git("ls-tree","-z","HEAD","--","desktop-app/ui/tsconfig.tsbuildinfo"), "REMOVED_PATH_HOLD")
+          require(not git("status","--porcelain=v1","-z","--untracked-files=all"), "DIRTY_TREE_HOLD")
+          print("DESKTOP_PR100_REVIEW_EXACT_SOURCE_PASS")
+          PY
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '22'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Build locked desktop UI
+        working-directory: desktop-app/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Install hash-locked Playwright and official headless Chromium
+        run: |
+          python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r desktop-app/ui/tests/visual-requirements.txt
+          python -m playwright install --with-deps --only-shell chromium
+
+      - name: Exercise synthetic loopback-only UI and verify all nine screenshots
+        run: python -I desktop-app/ui/tests/ui_fixture.py --output-dir "$RUNNER_TEMP/silentexec-desktop-visual"
+
+      - name: Verify exact synthetic UI receipt and nine PNG digests
+        run: |
+          python -I -B - <<'PY'
+          import hashlib, json, os, struct
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "silentexec-desktop-visual"
+          expected_checks = ["chat-draft-isolation","agent-example-prefill-no-dispatch","agent-history-held-no-ipc","agent-new-task-draft-cancel-and-confirm","model-discovery-fixture","held-tool-start","appearance-light","agent-model-startup-hint-disclosed-bilingually","rtl-narrow-history-selection-draft-isolation","stream-rtl-short-stop-composer","temporary-four-long-filenames-rtl-short-composer","temporary-explicit-selection-retry-followup","temporary-cancel-remove-draft-isolation","length-limited-temporary-rtl-retains-selected-evidence","stale-renderer-baseline-reloads-before-explicit-resend","stale-reload-failure-blocks-send-until-authoritative-reload","stream-stop-before-start-and-stalled-metadata","stream-provisional-preview-navigation-authoritative-result","stream-lost-result-receipt-reload-stale-response-isolation","stream-stop-distinct-submit-control-no-implicit-retry","committed-saved-receipt-recovers-original-offset-and-full-later-history","committed-saved-receipt-refuses-prefix-original-offset-and-malformed-suffix","synthetic-process-reset-temporary-not-in-durable-history","history-reload-survives-creation-and-restores-complete-list","length-limited-receipt-retains-selectable-preview-and-draft-without-save","archive-confirmation-failure-reload-and-durable-history-isolation","agent-mode-pending-failed-and-acknowledged-dispatch-held","endpoint-draft-survives-pending-save-and-navigation","initial-unowned-draft-ordinary-new","initial-unowned-draft-temporary-new","forced-compact-sidebar-control-truth","warning-text-contrast-light-dark","enabled-stop-icon-contrast-light-dark"]
+          expected_files = ["chat-dark-en.png","agent-dark-en.png","agent-held-draft-dark-en.png","models-dark-en.png","tools-dark-en.png","settings-light-en.png","chat-light-en.png","settings-light-ar.png","chat-narrow-light-ar.png"]
+          assert root.is_dir() and not root.is_symlink()
+          assert {p.name for p in root.iterdir()} == {"manifest.json", *expected_files}
+          receipt = root / "manifest.json"
+          assert receipt.is_file() and not receipt.is_symlink() and 0 < receipt.stat().st_size <= 32768
+          data = json.loads(receipt.read_text(encoding="utf-8"))
+          assert set(data) == {"fixture_only","browser_version","checks","page_errors","external_requests","native_dispatch_calls","screenshots"}
+          assert data["fixture_only"] is True and data["browser_version"] == "151.0.7922.34"
+          assert data["checks"] == expected_checks and len(expected_checks) == 33
+          assert all(type(data[key]) is int and data[key] == 0 for key in ("page_errors","external_requests","native_dispatch_calls"))
+          rows = data["screenshots"]
+          assert len(rows) == 9 and {row["file"] for row in rows} == set(expected_files)
+          for row in rows:
+              assert set(row) == {"file","size_bytes","sha256","viewport"}
+              p = root / row["file"]
+              assert p.is_file() and not p.is_symlink() and 1024 <= p.stat().st_size <= 4*1024*1024
+              raw = p.read_bytes()
+              assert raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR"
+              assert row["size_bytes"] == len(raw) and row["sha256"] == hashlib.sha256(raw).hexdigest()
+              assert row["viewport"] == list(struct.unpack(">II", raw[16:24]))
+          print("DESKTOP_PR100_REVIEW_BROWSER_PASS checks=33 screenshots=9 native_dispatch=0")
+          PY
+
+      - name: Verify final exact reviewed source and clean worktree
+        if: always()
+        shell: bash
+        run: |
+          python -I -B - <<'PY'
+          import json, os, subprocess
+
+          def require(ok, stage):
+              if not ok:
+                  raise SystemExit(stage)
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          base = "fcfc9a9997de04e69fe3f8692758f992050251ff"
+          branch = "refs/heads/qualify/desktop-pr100-review-fcfc9a99-v2"
+          repo = "tahadeab-ai/silent-exec"
+          workflow = ".github/workflows/desktop-pr100-review-qualification.yml"
+          event = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))
+          head = os.environ["GITHUB_SHA"]
+          require(event.get("before") == "0"*40 and event.get("created") is True and event.get("deleted") is False and event.get("after") == head and event.get("ref") == branch, "FIRST_PUSH_HOLD")
+          require(os.environ["GITHUB_REF"] == branch and os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_WORKFLOW_REF"] == repo+"/"+workflow+"@"+branch and os.environ["GITHUB_WORKFLOW_SHA"] == head, "WORKFLOW_ID_HOLD")
+          require(event.get("sender",{}).get("login") == "tahadeab-ai" and type(event.get("sender",{}).get("id")) is int and event["sender"]["id"] == 298242713, "OWNER_HOLD")
+          require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "ATTEMPT_HOLD")
+          require(git("rev-parse","HEAD").decode().strip() == head and git("rev-list","--parents","-n","1","HEAD").decode().split() == [head, base], "PARENT_HOLD")
+          expected = {"desktop-app/ui/src/views/ChatView.tsx":"M","desktop-app/ui/src/components/Sidebar.tsx":"M","desktop-app/ui/src/index.css":"M","desktop-app/ui/tailwind.config.js":"M","desktop-app/ui/tests/ui_fixture.py":"M","desktop-app/src-tauri/src/history_writer.rs":"M","desktop-app/src-tauri/src/main.rs":"M",".github/workflows/desktop-pr100-review-qualification.yml":"A"}
+          raw = git("diff-tree","--no-commit-id","--name-status","--no-renames","-r","-z",base,"HEAD").split(b"\0")
+          require(raw[-1:] == [b""] and len(raw)==2*len(expected)+1, "DELTA_SIZE_HOLD")
+          actual = {raw[i+1].decode("utf-8"):raw[i].decode("ascii") for i in range(0,len(raw)-1,2)}
+          require(actual==expected, "DELTA_ID_HOLD")
+          pins = {".github/workflows/desktop-ci.yml":"ff1b93088382e3a8ec48fd1407e7b2e1ee1ff66b",".github/workflows/desktop-visual-ci.yml":"b066ab57563a193722e07936c2d5a8c8e7c0fc8f",".gitignore":"0ec10d365e9851859624dbf3cdea3b996fd769e0","core-rust/crates/silent-exec-pc/src/config.rs":"dab6255688170270b70f8f763036ddcd308ea46d","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/src/chat_owned_transport.rs":"a84117c4d3bee91aa7150d6419a54dc6cb46c07d","desktop-app/src-tauri/src/chat_request_ticket.rs":"d77c29f66352625a37a88c08063a9d81f888014d","desktop-app/src-tauri/src/chat_stream_parser.rs":"1cec3c8caec88dbad420589f47edf6dd9af405d0","desktop-app/src-tauri/src/history_writer.rs":"ee2a142950cd0a9f04ecae6860ee98abbf43ca6b","desktop-app/src-tauri/src/local_chat_attachment.rs":"b0df24a4d59c52c48734c49aadc4f978ae99fc7d","desktop-app/src-tauri/src/local_chat_live.rs":"735887ffed573f74ee7e50e2853752e4ded27a79","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/main.rs":"9442074d1eb6f62b7b38d5188d277880488b7638","desktop-app/src-tauri/tests/chat_stream_ticket.rs":"f44474755d147c5cd971f81905530cda1dae68d1","desktop-app/src-tauri/tests/fixtures/chat_owned_transport.rs":"b73de68c2640c07335da28f65c21482b8dfac5fb","desktop-app/ui/src/App.tsx":"5e1cf4e3bf4d9ebab59df89761f66b0a269dcd06","desktop-app/ui/src/components/prompt-kit/PromptInput.tsx":"16b616e67badc1f205db6ff711be9562fdb2ddb2","desktop-app/ui/src/components/prompt-kit/ToolCallCard.tsx":"4f22c8c518939a2f72d751ac2dd207450e81a204","desktop-app/ui/src/components/Sidebar.tsx":"02b698079028e8d22193ae01a7de6680479e8ed0","desktop-app/ui/src/index.css":"1576e41135a777fbd5d9395e8dc2e13e686ba8b2","desktop-app/ui/src/types/tauri.ts":"39e7c2d22930d422db8320d7dd6bc373ff8c4c1c","desktop-app/ui/src/views/AgentView.tsx":"89189413972fbfa5978151b62a40374d8a7d5cd5","desktop-app/ui/src/views/ChatView.tsx":"a525d9a2f3fe81fec4adcae2ed8b290df27a263d","desktop-app/ui/src/views/McpToolsView.tsx":"4f27c464fa5b6168a55e963415f79b226267ae72","desktop-app/ui/src/views/ModelsView.tsx":"1cf168e96820307fbcdcb0dbf43962e9d517cf7f","desktop-app/ui/src/views/SettingsView.tsx":"a62060bc6538a3ed5f079bcc99b620ca6d2b19df","desktop-app/ui/tailwind.config.js":"29acafaa375f74e4cefea3451804b96dbe900cfb","desktop-app/ui/tests/ui_fixture.py":"e2339df6816a526edd13b4b4abcf8097a1f42af7","desktop-app/ui/tests/visual-requirements.txt":"fb43cfd36122eb4377fcd568f15eb83b3ca06c5c","core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-pc/Cargo.toml":"2fcf78b144f1049b87cde6c45c850d8d13124612","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/build.rs":"261851f6b60e0ae6f244b5469289870facc8c997","desktop-app/src-tauri/tauri.conf.json":"59473b506418a7a7d62fd710178a99d9e8bbc9db","desktop-app/ui/package-lock.json":"c7c63e347bde1938254570a1752163cd0460c8e2","desktop-app/ui/package.json":"0800ffc4ca7409a7110474703bffc93200aee668","desktop-app/ui/tsconfig.json":"9387615bf9ecc3665d6ff2abfaa91fde52948612","desktop-app/ui/vite.config.ts":"daa4e372eb284b24be5720bc695ec63fc945beeb"}
+          for path, blob in pins.items():
+              require(git("ls-tree","-z","HEAD","--",path) == ("100644 blob "+blob+"\t"+path+"\0").encode("utf-8"), "SOURCE_PIN_HOLD")
+          require(not git("ls-tree","-z","HEAD","--","desktop-app/ui/tsconfig.tsbuildinfo"), "REMOVED_PATH_HOLD")
+          require(not git("status","--porcelain=v1","-z","--untracked-files=all"), "DIRTY_TREE_HOLD")
+          print("DESKTOP_PR100_REVIEW_FINAL_SOURCE_PASS")
+          PY
+
+      - name: Retain synthetic screenshots and checksum manifest
+        # Only fixture-created images after all checks pass; no user data, logs,
+        # models, binaries, release assets, credentials or native desktop captures.
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: desktop-pr100-review-synthetic-visual
+          path: |
+            ${{ runner.temp }}/silentexec-desktop-visual/*.png
+            ${{ runner.temp }}/silentexec-desktop-visual/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false

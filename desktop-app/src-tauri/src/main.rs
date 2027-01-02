@@ -589,10 +589,10 @@ fn held_system_health(safe_mode: bool) -> SystemHealthDto {
 // ---------------------------------------------------------
 
 fn main() {
-    let _history_writer = match history_writer::HistoryWriter::acquire(&AppConfig::default_config_dir()) {
+    let _history_writer = match history_writer::HistoryWriter::acquire_default(&AppConfig::default_config_dir()) {
         Ok(writer) => writer,
-        Err(reason) => {
-            eprintln!("{reason}");
+        Err(_) => {
+            history_writer::show_startup_refusal();
             std::process::exit(1);
         }
     };
