@@ -3,22 +3,74 @@
 @tailwind utilities;
 
 @layer base {
-  html,
-  body,
-  #root {
+  :root {
+    color-scheme: dark;
+    --canvas: 14 22 32; --card: 20 31 43; --border: 49 65 79;
+    --text: 234 242 247; --text-secondary: 211 223 232; --muted: 161 181 195;
+    --surface-hover: 34 48 62; --accent: 60 196 239; --accent-text: 111 216 245;
+    --positive: 96 224 165; --warning: 246 202 118; --danger: 255 160 166;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --canvas: 244 248 251; --card: 255 255 255; --border: 211 222 231;
+    --text: 20 37 53; --text-secondary: 43 64 80; --muted: 76 100 117;
+    --surface-hover: 229 239 245; --accent: 16 110 156; --accent-text: 11 91 133;
+    --positive: 5 110 68; --warning: 137 75 9; --danger: 164 37 55;
+  }
+  html, body, #root {
     height: 100%;
-    font-family: "IBM Plex Sans Arabic", "Cairo", system-ui, -apple-system, sans-serif;
+    font-family: system-ui, "Segoe UI", "Noto Sans Arabic", sans-serif;
+  }
+  body { margin: 0; background: rgb(var(--canvas)); color: rgb(var(--text)); }
+  button, input, textarea, select { font: inherit; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
+    outline: 2px solid rgb(var(--accent)); outline-offset: 3px;
   }
 }
-
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+.workspace-nav { width: 208px; }
+.workspace-nav[data-collapsed="true"] { width: 64px; }
+.workspace-nav[data-collapsed="true"] .nav-label,
+.workspace-nav[data-collapsed="true"] .nav-details { display: none; }
+.workspace-nav[data-collapsed="true"] .nav-button { justify-content: center; padding-inline: 0; }
+.workspace-page { max-width: 1120px; margin-inline: auto; padding: 24px; }
+.workspace-header { min-height: 68px; padding: 14px 24px; }
+.workspace-content { padding-inline: 24px; }
+.workspace-composer { padding: 12px 24px 20px; }
+.chat-workspace { min-width: 0; min-height: 0; }
+.chat-history { width: 216px; }
+.chat-history-compact { display: none; }
+.status-orb {
+  width: 84px; height: 84px; border-radius: 28px;
+  display: grid; place-items: center; color: rgb(var(--accent-text));
+  background: radial-gradient(circle at 30% 25%, rgb(var(--accent) / 0.24), transparent 64%), rgb(var(--card));
+  border: 1px solid rgb(var(--border)); box-shadow: 0 8px 26px rgb(3 15 25 / 0.12);
 }
-::-webkit-scrollbar-track {
-  background: transparent;
+@media (max-width: 1000px) {
+  .workspace-nav { width: 64px; }
+  .workspace-nav .nav-label, .workspace-nav .nav-details { display: none; }
+  .workspace-nav .nav-collapse-control { display: none; }
+  .workspace-nav .nav-button { justify-content: center; padding-inline: 0; }
+  .chat-history { width: 172px; }
+  .workspace-page { padding: 18px; }
+  .workspace-header, .workspace-content, .workspace-composer { padding-inline: 16px; }
 }
-::-webkit-scrollbar-thumb {
-  background: #1d2738;
-  border-radius: 9999px;
+@media (max-width: 720px) {
+  .workspace-nav, .workspace-nav[data-collapsed="true"] { width: 56px; }
+  .chat-workspace { flex-direction: column; }
+  .chat-history { width: 100%; display: flex; align-items: center; gap: 8px; flex-shrink: 0; border-inline-end: 0; border-bottom: 1px solid rgb(var(--border)); overflow: visible; }
+  .chat-history-heading, .chat-history-list { display: none; }
+  .chat-new-conversation { width: auto; flex: 0 0 auto; white-space: nowrap; }
+  .chat-history-compact { display: block; min-width: 0; max-width: 100%; }
+  .workspace-header { min-height: 56px; padding: 10px 12px; }
+  .workspace-content, .workspace-composer, .workspace-page { padding-inline: 12px; }
+  .status-orb { width: 60px; height: 60px; border-radius: 19px; }
+}
+@media (max-width: 420px) {
+  .chat-new-label { display: none; }
+}
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgb(var(--border)); border-radius: 9999px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }

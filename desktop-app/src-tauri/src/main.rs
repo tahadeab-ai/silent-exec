@@ -1,24 +1,19 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod local_chat;
+mod local_chat_attachment;
+mod history_writer;
+
 use serde::{Deserialize, Serialize};
-use silent_exec_core::{ActionCommand, ExecutionMode, SafetyDecision, SafetyGate};
 use silent_exec_pc::{
-    action_type_to_str, hidden_command, start_bridge_server, AiBackend, AppConfig, BridgeConfig,
-    ExecutionResult, FastRuleRouter, FileIndexer, GooseAcpRunner, GooseStatus, McpClient, McpHub,
-    McpHubServerEntry, McpHubTool, McpServerConfig, McpTool, MemoryItem, ModelDownloadInfo,
-    ModelManager, ModelReleaseInfo, PcAgentLoop, PcExecutor, RuntimeManager, SelfUpdater,
-    SetupResult,
+    AppConfig, GooseStatus, McpHubServerEntry, McpHubTool,
+    McpTool, MemoryItem, ModelDownloadInfo, ModelReleaseInfo, SelfUpdater, SetupResult,
 };
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,9 +57,7 @@ pub struct AppConfigDto {
     pub backend: String,
     pub ollama_url: String,
     pub ollama_model: String,
-    pub openai_api_base: String,
-    pub openai_api_model: String,
-    pub openai_api_key: String,
+    pub openai_api_key_saved: bool,
     pub bridge_running: bool,
     pub bridge_url: Option<String>,
     pub bridge_token: Option<String>,
@@ -72,6 +65,8 @@ pub struct AppConfigDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackendTestResult {
+    pub model: String,
+    pub request_id: u64,
     pub success: bool,
     pub latency_ms: u64,
     pub message: String,
@@ -102,31 +97,58 @@ pub struct RuntimeStatusDto {
     pub server_path: Option<String>,
 }
 
-type BridgeInstance = (SocketAddr, Arc<AtomicBool>, JoinHandle<()>);
-
 struct AppState {
-    bridge_handle: Mutex<Option<BridgeInstance>>,
-    pending_execution: Arc<Mutex<Option<(ActionCommand, ExecutionMode)>>>,
-    download_cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    mcp_hub: Arc<McpHub>,
-    task_cancelled: Arc<AtomicBool>,
+    agent_task: Arc<Mutex<AgentTaskState>>,
 }
 
-fn create_default_executor(dry_run: bool) -> PcExecutor {
-    let indexer = FileIndexer::new(FileIndexer::default_user_roots());
-    PcExecutor::new(indexer, dry_run)
+#[derive(Default)]
+struct AgentTaskState {
+    // Chat-only split: no production Agent lease, command or approval can
+    // populate these reservations. Keep the verified auxiliary fence shape.
+    busy: bool,
+    auxiliary_probe_active: bool,
+    auxiliary_probe_blocked: bool,
+    pending: Option<()>,
 }
 
-fn format_execution_result(res: ExecutionResult) -> (String, String) {
-    match res {
-        ExecutionResult::Success { details, .. } => ("completed".to_string(), details),
-        ExecutionResult::DryRun { message, .. } => {
-            ("completed".to_string(), format!("Simulation: {}", message))
+// Models discovery/test owns no Agent task or approval. Reserve only this
+// independent admission fence while the ChatStore lock serializes Chat.
+// Agent admission checks the same state atomically; the mutex is not held
+// across model IO. An uncertain auxiliary cleanup leaves the fence blocked.
+struct AuxiliaryAgentFence(Arc<Mutex<AgentTaskState>>);
+impl AuxiliaryAgentFence {
+    fn begin(state: Arc<Mutex<AgentTaskState>>) -> Result<Self, String> {
+        {
+            let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
+            if task.busy || task.pending.is_some() || task.auxiliary_probe_active {
+                return Err("Finish the existing Agent or model request first.".into());
+            }
+            task.auxiliary_probe_active = true;
+            task.auxiliary_probe_blocked = true;
         }
-        ExecutionResult::Error { message, .. } => ("failed".to_string(), message),
-        ExecutionResult::Blocked { reason, .. } => ("blocked".to_string(), reason),
-        ExecutionResult::ConfirmationRequired { prompt, .. } => {
-            ("awaiting_confirm".to_string(), prompt)
+        Ok(Self(state))
+    }
+    fn finish_verified_idle(&self) -> Result<(), String> {
+        let mut task = self.0.lock().map_err(|_| "Agent state unavailable")?;
+        if !task.auxiliary_probe_active || task.busy || task.pending.is_some() {
+            return Err("Auxiliary model admission no longer valid.".into());
+        }
+        task.auxiliary_probe_blocked = false;
+        Ok(())
+    }
+    fn require_clear(state: &Mutex<AgentTaskState>) -> Result<(), String> {
+        let task = state.lock().map_err(|_| "Agent state unavailable")?;
+        if task.auxiliary_probe_active || task.auxiliary_probe_blocked {
+            return Err("Previous model probe cleanup is unverified. Choose Refresh or Test in Models.".into());
+        }
+        Ok(())
+    }
+}
+impl Drop for AuxiliaryAgentFence {
+    fn drop(&mut self) {
+        if let Ok(mut task) = self.0.lock() {
+            task.auxiliary_probe_active = false;
+            // blocked remains until exact auxiliary idle was observed.
         }
     }
 }
@@ -137,17 +159,10 @@ fn format_execution_result(res: ExecutionResult) -> (String, String) {
 
 #[tauri::command]
 async fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigDto, String> {
-    let bridge_guard = state.bridge_handle.lock().unwrap();
-    let (running, url, token) = match &*bridge_guard {
-        Some((addr, _, _)) => (
-            true,
-            Some(format!("http://{}", addr)),
-            Some("silent-exec-secret".to_string()),
-        ),
-        None => (false, None, None),
-    };
-
-    let cfg = AppConfig::load();
+    let _ = state;
+    let cfg = AppConfig::load_for_edit(&AppConfig::default_config_path())
+        .map_err(|_| "Settings unavailable; no settings were changed.")?;
+    let openai_api_key_saved = cfg.has_legacy_openai_key();
     Ok(AppConfigDto {
         language: cfg.language,
         mode: cfg.mode,
@@ -159,13 +174,41 @@ async fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigDto, Stri
         backend: cfg.backend,
         ollama_url: cfg.ollama_url,
         ollama_model: cfg.ollama_model,
-        openai_api_base: cfg.openai_api_base,
-        openai_api_model: cfg.openai_api_model,
-        openai_api_key: cfg.openai_api_key,
-        bridge_running: running,
-        bridge_url: url,
-        bridge_token: token,
+        openai_api_key_saved,
+        bridge_running: false,
+        bridge_url: None,
+        bridge_token: None,
     })
+}
+
+// Serialize native settings read-modify-save transactions within this desktop process.
+static CONFIG_EDIT_LOCK: Mutex<()> = Mutex::new(());
+
+// The legacy AppConfig loader deduplicates MCP entries and typed reserialization
+// can discard unknown fields. Hold ordinary settings edits if any embedded MCP
+// entry exists rather than rewriting those entries as a side effect.
+fn load_chat_settings_for_edit(path: &std::path::Path) -> Result<AppConfig, String> {
+    const HOLD: &str = "Settings edits are held because existing MCP configuration must be preserved. No settings were changed.";
+    match path.try_exists() {
+        Ok(false) => return Ok(AppConfig::default()),
+        Ok(true) => {}
+        Err(_) => return Err("Settings unavailable; no settings were changed.".into()),
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|_| "Settings unavailable; no settings were changed.")?;
+    let cfg: AppConfig = serde_json::from_str(&text)
+        .map_err(|_| "Invalid settings; no settings were changed.")?;
+    let raw: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| "Invalid settings; no settings were changed.")?;
+    match raw.get("mcp_servers") {
+        None => {}
+        Some(serde_json::Value::Array(entries)) if entries.is_empty() => {}
+        Some(_) => return Err(HOLD.into()),
+    }
+    if !cfg.mcp_servers.is_empty() {
+        return Err(HOLD.into());
+    }
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -180,12 +223,10 @@ async fn save_app_config(
     backend: Option<String>,
     ollama_url: Option<String>,
     ollama_model: Option<String>,
-    openai_api_base: Option<String>,
-    openai_api_model: Option<String>,
-    openai_api_key: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = AppConfig::load();
+        let _edit = CONFIG_EDIT_LOCK.lock().map_err(|_| "Settings lock unavailable; no settings were changed.")?;
+        let mut cfg = load_chat_settings_for_edit(&AppConfig::default_config_path())?;
         if let Some(l) = language {
             cfg.language = l;
         }
@@ -208,6 +249,9 @@ async fn save_app_config(
             cfg.disabled_tools = tools;
         }
         if let Some(b) = backend {
+            if b == "openai_compat" && cfg.backend != b {
+                return Err("OpenAI-compatible provider is unavailable pending secure credential qualification.".into());
+            }
             cfg.backend = b;
         }
         if let Some(ou) = ollama_url {
@@ -216,26 +260,29 @@ async fn save_app_config(
         if let Some(om) = ollama_model {
             cfg.ollama_model = om;
         }
-        if let Some(oab) = openai_api_base {
-            cfg.openai_api_base = oab;
-        }
-        if let Some(oam) = openai_api_model {
-            cfg.openai_api_model = oam;
-        }
-        if let Some(oak) = openai_api_key {
-            cfg.openai_api_key = oak;
-        }
-
-        let path = AppConfig::default_config_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        Ok(())
+        // No ordinary settings mutation updates or clears the legacy credential.
+        cfg.save()
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
+}
+
+// The current desktop Agent model loop is not qualified (including its
+// local URL and PATH-based transport). The old fast-router default is not
+// an explicit rule-only action selection. Hold all task dispatch before
+// either route, while leaving stored preferences/history intact.
+fn agent_dispatch_admission<T>() -> Result<T, String> {
+    Err("Agent execution is held pending provider and action qualification. No provider request or action was dispatched.".into())
+}
+
+// Seed only an explicitly present field from a successfully parsed existing
+// config, never AppConfig::load() fallback defaults or a missing field.
+fn initial_chat_model_hint(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let config: AppConfig = serde_json::from_str(&text).ok()?;
+    let raw: serde_json::Value = serde_json::from_str(&text).ok()?;
+    (raw.get("ollama_model")?.as_str()? == config.ollama_model.as_str())
+        .then_some(config.ollama_model)
 }
 
 #[tauri::command]
@@ -244,172 +291,8 @@ async fn execute_query(
     mode: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ExecutionReport, String> {
-    let pending_exec = state.pending_execution.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return Err("Query cannot be empty".to_string());
-        }
-
-        let cfg = AppConfig::load();
-        let exec_mode = match mode.as_deref().unwrap_or(&cfg.mode) {
-            "interactive" => ExecutionMode::Interactive,
-            "dry_run" => ExecutionMode::DryRun,
-            _ => ExecutionMode::Silent,
-        };
-
-        let mut steps_out = Vec::new();
-        let executor = create_default_executor(exec_mode == ExecutionMode::DryRun);
-
-        // 1. Fast Rule Router check (if single command and enabled)
-        if cfg.fast_router_enabled {
-            if let Some(cmd) = FastRuleRouter::route(trimmed) {
-                let target_str = cmd.target.as_deref().unwrap_or("").to_string();
-                steps_out.push(StepInfo {
-                    thought: cmd.thought.clone(),
-                    step_index: 1,
-                    total_steps: 1,
-                    stage: "understanding".to_string(),
-                    description: "Fast Rule Router matched (<15ms)".to_string(),
-                    action: Some(action_type_to_str(cmd.action).to_string()),
-                    details: Some(format!("Target: {}", target_str)),
-                });
-
-                let decision = SafetyGate::evaluate(&cmd);
-                match decision {
-                    SafetyDecision::Block { reason } => {
-                        steps_out.push(StepInfo {
-                            step_index: 1,
-                            total_steps: 1,
-                            stage: "blocked".to_string(),
-                            description: "Blocked by Safety Gate".to_string(),
-                            action: Some(action_type_to_str(cmd.action).to_string()),
-                            details: Some(reason.clone()),
-
-                            thought: cmd.thought.clone(),
-                        });
-                        return Ok(ExecutionReport {
-                            success: false,
-                            query: query.clone(),
-                            steps: steps_out,
-                            message: format!("Blocked: {}", reason),
-                            requires_confirm: false,
-                            pending_step_index: None,
-                        });
-                    }
-                    SafetyDecision::RequireConfirm { reason } => {
-                        if exec_mode != ExecutionMode::DryRun {
-                            *pending_exec.lock().unwrap() = Some((cmd.clone(), exec_mode));
-                            steps_out.push(StepInfo {
-                                step_index: 1,
-                                total_steps: 1,
-                                stage: "awaiting_confirm".to_string(),
-                                description: "User confirmation required".to_string(),
-                                action: Some(action_type_to_str(cmd.action).to_string()),
-                                details: Some(reason.clone()),
-
-                                thought: cmd.thought.clone(),
-                            });
-                            return Ok(ExecutionReport {
-                                success: true,
-                                query: query.clone(),
-                                steps: steps_out,
-                                message: format!("Confirmation required: {}", reason),
-                                requires_confirm: true,
-                                pending_step_index: Some(1),
-                            });
-                        }
-                    }
-                    SafetyDecision::AllowSilent => {}
-                }
-
-                if exec_mode == ExecutionMode::Interactive {
-                    *pending_exec.lock().unwrap() = Some((cmd.clone(), exec_mode));
-                    steps_out.push(StepInfo {
-                        thought: cmd.thought.clone(),
-                        step_index: 1,
-                        total_steps: 1,
-                        stage: "awaiting_confirm".to_string(),
-                        description: "Interactive mode: Confirm step".to_string(),
-                        action: Some(action_type_to_str(cmd.action).to_string()),
-                        details: Some(format!("Target: {}", target_str)),
-                    });
-                    return Ok(ExecutionReport {
-                        success: true,
-                        query: query.clone(),
-                        steps: steps_out,
-                        message: "Interactive mode confirmation".to_string(),
-                        requires_confirm: true,
-                        pending_step_index: Some(1),
-                    });
-                }
-
-                let dry_run = exec_mode == ExecutionMode::DryRun;
-                let result = executor.execute(&cmd, dry_run);
-                let (stage, details) = format_execution_result(result);
-
-                steps_out.push(StepInfo {
-                    thought: cmd.thought.clone(),
-                    step_index: 1,
-                    total_steps: 1,
-                    stage,
-                    description: format!("Execute action '{}'", action_type_to_str(cmd.action)),
-                    action: Some(action_type_to_str(cmd.action).to_string()),
-                    details: Some(details),
-                });
-
-                return Ok(ExecutionReport {
-                    success: true,
-                    query: query.clone(),
-                    steps: steps_out,
-                    message: "Completed successfully".to_string(),
-                    requires_confirm: false,
-                    pending_step_index: None,
-                });
-            }
-        }
-
-        // 2. Real Problem-Solving Agent Loop (PcAgentLoop: Local GGUF / Ollama / OpenAI / Goose + Pro Tools + MCP)
-        let dry_run = exec_mode == ExecutionMode::DryRun;
-        let (loop_steps, summary, pending_cmd) =
-            PcAgentLoop::run(trimmed, &cfg, &executor, dry_run, 8)?;
-
-        let total = loop_steps.len().max(1);
-        for s in loop_steps {
-            steps_out.push(StepInfo {
-                thought: s.thought,
-                step_index: s.step_index,
-                total_steps: total,
-                stage: s.stage,
-                description: format!("Step {}: {}", s.step_index, s.action_label),
-                action: Some(s.action_label),
-                details: Some(s.details),
-            });
-        }
-
-        if let Some(cmd) = pending_cmd {
-            *pending_exec.lock().unwrap() = Some((cmd, exec_mode));
-            return Ok(ExecutionReport {
-                success: true,
-                query,
-                steps: steps_out,
-                message: summary,
-                requires_confirm: true,
-                pending_step_index: Some(total),
-            });
-        }
-
-        Ok(ExecutionReport {
-            success: true,
-            query,
-            steps: steps_out,
-            message: summary,
-            requires_confirm: false,
-            pending_step_index: None,
-        })
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = (query, mode, state);
+    agent_dispatch_admission()
 }
 
 #[tauri::command]
@@ -418,7 +301,8 @@ async fn run_agent_plan(
     mode: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ExecutionReport, String> {
-    execute_query(query, mode, state).await
+    let _ = (query, mode, state);
+    agent_dispatch_admission()
 }
 
 #[tauri::command]
@@ -427,115 +311,30 @@ async fn confirm_step(
     proceed: bool,
     state: State<'_, AppState>,
 ) -> Result<ExecutionReport, String> {
-    let pending = state.pending_execution.lock().unwrap().take();
-    let (cmd, mode) = match pending {
-        Some(p) => p,
-        None => return Err("No pending step awaiting confirmation".to_string()),
-    };
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut steps_out = Vec::new();
-        if !proceed {
-            steps_out.push(StepInfo {
-                thought: cmd.thought.clone(),
-                step_index,
-                total_steps: step_index,
-                stage: "failed".to_string(),
-                description: format!("Step {} skipped or cancelled by user", step_index),
-                action: Some(action_type_to_str(cmd.action).to_string()),
-                details: Some("User chose not to proceed".to_string()),
-            });
-            return Ok(ExecutionReport {
-                success: false,
-                query: "User skipped".to_string(),
-                steps: steps_out,
-                message: "Step skipped".to_string(),
-                requires_confirm: false,
-                pending_step_index: None,
-            });
-        }
-
-        let executor = create_default_executor(mode == ExecutionMode::DryRun);
-        let dry_run = mode == ExecutionMode::DryRun;
-        let res = executor.execute(&cmd, dry_run);
-        let (stage, details) = format_execution_result(res);
-        let step_ok = stage != "failed" && stage != "blocked";
-        let summary_msg = if step_ok {
-            "Step executed successfully".to_string()
-        } else {
-            details.clone()
-        };
-
-        steps_out.push(StepInfo {
-            thought: cmd.thought.clone(),
-            step_index,
-            total_steps: step_index,
-            stage,
-            description: format!(
-                "Confirmed and executed '{}'",
-                action_type_to_str(cmd.action)
-            ),
-            action: Some(action_type_to_str(cmd.action).to_string()),
-            details: Some(details),
-        });
-
-        Ok(ExecutionReport {
-            success: step_ok,
-            query: "Confirmed step".to_string(),
-            steps: steps_out,
-            message: summary_msg,
-            requires_confirm: false,
-            pending_step_index: None,
-        })
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = (step_index, proceed, state);
+    agent_dispatch_admission()
 }
 
 #[tauri::command]
 async fn list_models() -> Result<Vec<ModelReleaseInfo>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let cfg = AppConfig::load();
-        let mgr = ModelManager::new(None)?;
-        mgr.list_available_models(cfg.active_model_tag.as_deref())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    Err("Managed runtime and model operations are held pending artifact and owned execution qualification. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
 async fn check_runtime_status() -> Result<RuntimeStatusDto, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mgr = RuntimeManager::new(None)?;
-        let server_path = mgr
-            .find_llama_server_binary()
-            .map(|p| p.to_string_lossy().to_string());
-        let health_url = "http://127.0.0.1:8080/health";
-        let is_running =
-            silent_exec_pc::check_health_http(health_url, std::time::Duration::from_millis(500));
-        Ok(RuntimeStatusDto {
-            is_running,
-            endpoint: "http://127.0.0.1:8080".to_string(),
-            server_path,
-        })
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    Err("Managed runtime and model operations are held pending artifact and owned execution qualification. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
 async fn run_setup(model_tag: Option<String>) -> Result<SetupResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let tag = model_tag.unwrap_or_else(|| "v0.3.0-model".to_string());
-        silent_exec_pc::run_setup(Some(&tag), None, None).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = model_tag;
+    Err("Managed runtime and model operations are held pending artifact and owned execution qualification. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
 async fn setup_runtime(model_tag: Option<String>) -> Result<SetupResult, String> {
-    run_setup(model_tag).await
+    let _ = model_tag;
+    Err("Managed runtime and model operations are held pending artifact and owned execution qualification. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
@@ -544,103 +343,16 @@ async fn start_model_download(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<ModelDownloadInfo, String> {
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut cancellations = state.download_cancellations.lock().unwrap();
-        cancellations.insert(tag.clone(), cancel_flag.clone());
-    }
-
-    let tag_clone = tag.clone();
-    let cancel_clone = cancel_flag.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        let mgr = ModelManager::new(None)?;
-        let models = mgr.list_available_models(None)?;
-        let target_model = models
-            .into_iter()
-            .find(|m| m.tag == tag_clone)
-            .ok_or_else(|| format!("Model with tag {} not found", tag_clone))?;
-
-        let filename = target_model.filename.clone();
-        let (download_url, sha256_val) = if let Some(url) = target_model.download_url {
-            (url, "SKIP".to_string())
-        } else {
-            let base_url = format!(
-                "https://github.com/{}/releases/download/{}",
-                "tahadeab-ai/silent-exec", tag_clone
-            );
-            let dl_url = format!("{}/{}", base_url, filename);
-            let checksums_url = format!("{}/SHA256SUMS.txt", base_url);
-            let out = hidden_command("curl")
-                .args(["-sSfL", &checksums_url])
-                .output()
-                .map_err(|e| format!("Failed to fetch SHA256SUMS.txt: {}", e))?;
-
-            if !out.status.success() {
-                return Err(format!(
-                    "Failed to download checksums from {}",
-                    checksums_url
-                ));
-            }
-
-            let sums_text = String::from_utf8_lossy(&out.stdout);
-            let mut expected_hash = None;
-            for line in sums_text.lines() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 2 && (parts[1] == filename || parts[1].ends_with(&filename)) {
-                    expected_hash = Some(parts[0].to_string());
-                    break;
-                }
-            }
-
-            let hash = expected_hash.unwrap_or_else(|| "SKIP".to_string());
-            (dl_url, hash)
-        };
-
-        let final_path = mgr.cache_dir().join(&filename);
-        let part_path = mgr.cache_dir().join(format!("{}.part", filename));
-
-        let tag_for_event = tag_clone.clone();
-        let window_clone = window.clone();
-        ModelManager::download_resumable_file(
-            &download_url,
-            &part_path,
-            &final_path,
-            &sha256_val,
-            cancel_clone,
-            move |progress| {
-                let _ =
-                    window_clone.emit(&format!("download-progress:{}", tag_for_event), progress);
-            },
-        )?;
-
-        let size_bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
-        Ok(ModelDownloadInfo {
-            tag: tag_clone,
-            filename,
-            path: final_path,
-            sha256: sha256_val,
-            size_bytes,
-            already_cached: false,
-        })
-    })
-    .await
-    .map_err(|e| format!("Task execution error: {}", e))?;
-
-    {
-        let mut cancellations = state.download_cancellations.lock().unwrap();
-        cancellations.remove(&tag);
-    }
-
-    res
+    // Preserve the public command signature but deny admission before catalog,
+    // checksum, progress, cancellation-map, or filesystem operations.
+    let _ = (tag, window, state);
+    Err("Managed model download unavailable: a trusted pinned artifact manifest is required. Existing model files and partial downloads are unchanged.".into())
 }
 
 #[tauri::command]
 async fn pause_model_download(tag: String, state: State<'_, AppState>) -> Result<(), String> {
-    let mut cancellations = state.download_cancellations.lock().unwrap();
-    if let Some(flag) = cancellations.remove(&tag) {
-        flag.store(true, Ordering::SeqCst);
-    }
-    Ok(())
+    let _ = (tag, state);
+    Err("No managed download is admitted. Existing partial files are unchanged.".into())
 }
 
 #[tauri::command]
@@ -654,128 +366,13 @@ async fn resume_model_download(
 
 #[tauri::command]
 async fn cancel_model_download(tag: String, state: State<'_, AppState>) -> Result<(), String> {
-    {
-        let mut cancellations = state.download_cancellations.lock().unwrap();
-        if let Some(flag) = cancellations.remove(&tag) {
-            flag.store(true, Ordering::SeqCst);
-        }
-    }
-
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(mgr) = ModelManager::new(None) {
-            if let Ok(models) = mgr.list_available_models(None) {
-                if let Some(m) = models.into_iter().find(|m| m.tag == tag) {
-                    let part_path = mgr.cache_dir().join(format!("{}.part", m.filename));
-                    if part_path.exists() {
-                        let _ = std::fs::remove_file(&part_path);
-                    }
-                }
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
-}
-
-#[tauri::command]
-async fn list_ollama_models(ollama_url: Option<String>) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let base_url = ollama_url
-            .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| AppConfig::load().ollama_url);
-        let endpoint = format!("{}/api/tags", base_url.trim().trim_end_matches('/'));
-
-        let output = hidden_command("curl")
-            .args(["-sSf", "--connect-timeout", "3", &endpoint])
-            .output()
-            .map_err(|e| format!("Failed to query Ollama at {}: {}", endpoint, e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "Ollama /api/tags failed ({}): {}",
-                endpoint,
-                stderr.trim()
-            ));
-        }
-
-        let body = String::from_utf8_lossy(&output.stdout);
-        let parsed: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|e| format!("Invalid Ollama /api/tags JSON: {}", e))?;
-
-        let models = parsed
-            .get("models")
-            .and_then(|m| m.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        item.get("name")
-                            .and_then(|n| n.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Ok(models)
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
-}
-
-#[tauri::command]
-async fn test_ai_backend() -> Result<BackendTestResult, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let cfg = AppConfig::load();
-        let start = std::time::Instant::now();
-
-        let backend = match cfg.backend.as_str() {
-            "ollama" => AiBackend::new_ollama(Some(&cfg.ollama_url), Some(&cfg.ollama_model)),
-            "openai_compat" => AiBackend::new_openai_compat(
-                Some(&cfg.openai_api_base),
-                Some(&cfg.openai_api_model),
-                Some(&cfg.openai_api_key),
-            ),
-            _ => AiBackend::new_local_llama(None, None),
-        };
-
-        match backend.infer("ping") {
-            Ok(_) => Ok(BackendTestResult {
-                success: true,
-                latency_ms: start.elapsed().as_millis() as u64,
-                message: format!("Backend '{}' responded successfully", cfg.backend),
-            }),
-            Err(e) => Ok(BackendTestResult {
-                success: false,
-                latency_ms: start.elapsed().as_millis() as u64,
-                message: format!("Backend test failed: {}", e),
-            }),
-        }
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = (tag, state);
+    Err("No managed download is admitted. Existing partial files are unchanged.".into())
 }
 
 #[tauri::command]
 async fn list_mcp_servers() -> Result<Vec<McpServerDto>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let cfg = AppConfig::load();
-        Ok(cfg
-            .mcp_servers
-            .into_iter()
-            .map(|s| McpServerDto {
-                name: s.name,
-                command: s.command,
-                args: s.args,
-                enabled: s.enabled,
-            })
-            .collect())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    mcp_dispatch_admission()
 }
 
 #[tauri::command]
@@ -785,58 +382,20 @@ async fn save_mcp_server(
     args: Vec<String>,
     enabled: bool,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = AppConfig::load();
-        cfg.upsert_mcp_server(McpServerConfig {
-            name,
-            command,
-            args,
-            enabled,
-        });
-
-        let path = AppConfig::default_config_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = (name, command, args, enabled);
+    mcp_dispatch_admission()
 }
 
 #[tauri::command]
 async fn delete_mcp_server(name: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = AppConfig::load();
-        cfg.mcp_servers.retain(|s| s.name != name);
-        let path = AppConfig::default_config_path();
-        let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = name;
+    mcp_dispatch_admission()
 }
 
 #[tauri::command]
 async fn test_mcp_server(name: String) -> Result<Vec<McpTool>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cfg = AppConfig::load();
-        let s_cfg = cfg
-            .mcp_servers
-            .into_iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| format!("Server '{}' not found", name))?;
-
-        let mut client = McpClient::new(s_cfg);
-        client.start()?;
-        let _ = client.initialize()?;
-        client.list_tools()
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = name;
+    mcp_dispatch_admission()
 }
 
 #[tauri::command]
@@ -873,100 +432,20 @@ pub struct UpdateProgressEvent {
 
 #[tauri::command]
 async fn install_desktop_update(tag: String, app: tauri::AppHandle) -> Result<(), String> {
-    let app_handle = app.clone();
-    let tag_clone = tag.clone();
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let updater = SelfUpdater::default();
-        let _ = app_handle.emit(
-            "update-progress",
-            UpdateProgressEvent {
-                tag: tag_clone.clone(),
-                percent: 0.0,
-                speed_mbps: 0.0,
-                eta_seconds: 0,
-                status: "downloading".to_string(),
-            },
-        );
-
-        let app_for_cb = app_handle.clone();
-        let tag_for_cb = tag_clone.clone();
-        updater.download_and_schedule_desktop_update(&tag_clone, cancel_flag, move |prog| {
-            let percent = if prog.total_bytes > 0 {
-                (prog.downloaded_bytes as f64 / prog.total_bytes as f64) * 100.0
-            } else {
-                0.0
-            };
-            let status_str = match prog.status {
-                silent_exec_pc::DownloadStatus::Downloading => "downloading",
-                silent_exec_pc::DownloadStatus::Paused => "paused",
-                silent_exec_pc::DownloadStatus::Verifying => "verifying",
-                silent_exec_pc::DownloadStatus::Completed => "restarting",
-                silent_exec_pc::DownloadStatus::Cancelled => "cancelled",
-            };
-            let _ = app_for_cb.emit(
-                "update-progress",
-                UpdateProgressEvent {
-                    tag: tag_for_cb.clone(),
-                    percent,
-                    speed_mbps: prog.speed_mbps,
-                    eta_seconds: prog.eta_seconds,
-                    status: status_str.to_string(),
-                },
-            );
-        })?;
-
-        let _ = app_handle.emit(
-            "update-progress",
-            UpdateProgressEvent {
-                tag: tag_clone,
-                percent: 100.0,
-                speed_mbps: 0.0,
-                eta_seconds: 0,
-                status: "restarting".to_string(),
-            },
-        );
-
-        app_handle.exit(0);
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Update task failed: {}", e))?
+    let _ = (tag, app);
+    Err("Desktop update installation is held pending artifact and update qualification.".into())
 }
 
 #[tauri::command]
 async fn activate_model(tag: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = AppConfig::load();
-        cfg.active_model_tag = Some(tag);
-        let path = AppConfig::default_config_path();
-        let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = tag;
+    Err("Managed runtime and model operations are held pending artifact and owned execution qualification. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
 async fn delete_model(tag: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mgr = ModelManager::new(None)?;
-        let models = mgr.list_available_models(None)?;
-        for m in models {
-            if m.tag == tag {
-                let file_path = mgr.cache_dir().join(&m.filename);
-                if file_path.exists() {
-                    std::fs::remove_file(&file_path).map_err(|e| e.to_string())?;
-                }
-                return Ok(());
-            }
-        }
-        Err(format!("Model with tag {} not found", tag))
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = tag;
+    Err("Managed runtime and model operations are held pending artifact and owned execution qualification. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
@@ -974,55 +453,17 @@ async fn toggle_lan_bridge(
     enable: bool,
     state: State<'_, AppState>,
 ) -> Result<BridgeStatusResponse, String> {
-    let mut guard = state.bridge_handle.lock().unwrap();
-
+    let _ = state;
     if enable {
-        if guard.is_some() {
-            let (addr, _, _) = guard.as_ref().unwrap();
-            return Ok(BridgeStatusResponse {
-                is_running: true,
-                address: Some(format!("http://{}", addr)),
-                token: Some("silent-exec-secret".to_string()),
-            });
-        }
-
-        let config = BridgeConfig {
-            host: "0.0.0.0".to_string(),
-            port: 8765,
-            token: "silent-exec-secret".to_string(),
-            dry_run: false,
-            server_url: None,
-            roots: vec![PathBuf::from(".")],
-            ws_port: 8081,
-            ..Default::default()
-        };
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let (addr, handle) = start_bridge_server(config, Some(shutdown.clone()))?;
-        *guard = Some((addr, shutdown, handle));
-
-        Ok(BridgeStatusResponse {
-            is_running: true,
-            address: Some(format!("http://{}", addr)),
-            token: Some("silent-exec-secret".to_string()),
-        })
+        Err("LAN bridge startup is held pending authentication and owned endpoint qualification.".into())
     } else {
-        if let Some((_, shutdown, handle)) = guard.take() {
-            shutdown.store(true, Ordering::SeqCst);
-            let _ = handle.join();
-        }
-        Ok(BridgeStatusResponse {
-            is_running: false,
-            address: None,
-            token: None,
-        })
+        Ok(BridgeStatusResponse { is_running: false, address: None, token: None })
     }
 }
 
 #[tauri::command]
 async fn list_memories() -> Result<Vec<MemoryItem>, String> {
-    tauri::async_runtime::spawn_blocking(|| silent_exec_pc::list_memories())
-        .await
-        .map_err(|e| format!("Task execution failed: {}", e))?
+    Err("Agent memory is not enabled in this Chat-only build. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
@@ -1031,61 +472,38 @@ async fn save_memory(
     content: String,
     category: Option<String>,
 ) -> Result<MemoryItem, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        silent_exec_pc::save_memory(&key, &content, category.as_deref())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = (key, content, category);
+    Err("Agent memory is not enabled in this Chat-only build. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
 async fn delete_memory(id_or_key: String) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || silent_exec_pc::delete_memory(&id_or_key))
-        .await
-        .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = id_or_key;
+    Err("Agent memory is not enabled in this Chat-only build. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
 async fn get_goose_status() -> Result<GooseStatus, String> {
-    tauri::async_runtime::spawn_blocking(GooseAcpRunner::status)
-        .await
-        .map_err(|e| format!("Task execution failed: {}", e))
+    Err("Goose runtime status is held in this Chat-only build.".into())
 }
 
 #[tauri::command]
 async fn install_goose_cli() -> Result<GooseStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        GooseAcpRunner::install_from_github()?;
-        Ok(GooseAcpRunner::status())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    Err("Goose installation and Agent execution are held in this Chat-only build.".into())
 }
 
 #[tauri::command]
 async fn list_mcp_tools(server_name: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cfg = AppConfig::load();
-        let srv = cfg
-            .mcp_servers
-            .into_iter()
-            .find(|s| s.name == server_name)
-            .ok_or_else(|| format!("MCP server '{}' not found", server_name))?;
-        let mut client = McpClient::new(srv);
-        client.start()?;
-        client.initialize()?;
-        let tools = client.list_tools()?;
-        Ok(tools.into_iter().map(|t| t.name).collect())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = server_name;
+    Err("MCP process discovery is unavailable until safe executable admission and cancellation are qualified.".to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemHealthDto {
     pub windows_mcp_cmd: String,
     pub safe_mode: bool,
-    pub ollama_reachable: bool,
+    // No automatic provider network probe; null means not checked.
+    pub ollama_reachable: Option<bool>,
     pub mcp_servers: Vec<McpHubServerEntry>,
 }
 
@@ -1095,22 +513,20 @@ async fn toggle_mcp_server(
     name: String,
     enabled: bool,
 ) -> Result<Vec<McpHubServerEntry>, String> {
-    let entries = state.mcp_hub.toggle_server(&name, enabled).await?;
-    if enabled {
-        let _ = state.mcp_hub.start_server(&name).await;
-    }
-    Ok(entries)
+    let _ = (state, name, enabled);
+    mcp_dispatch_admission()
 }
 
 #[tauri::command]
 async fn restart_mcp_server(state: State<'_, AppState>, name: String) -> Result<(), String> {
-    state.mcp_hub.restart_server(&name).await
+    let _ = (state, name);
+    mcp_dispatch_admission()
 }
 
 #[tauri::command]
 async fn list_available_tools(state: State<'_, AppState>) -> Result<Vec<McpHubTool>, String> {
-    state.mcp_hub.ensure_enabled_servers_started().await;
-    Ok(state.mcp_hub.list_tools().await)
+    let _ = state;
+    mcp_dispatch_admission()
 }
 
 #[tauri::command]
@@ -1119,47 +535,53 @@ async fn run_agent_task(
     state: State<'_, AppState>,
     query: String,
 ) -> Result<ExecutionReport, String> {
-    state.task_cancelled.store(false, Ordering::SeqCst);
-    let hub = state.mcp_hub.clone();
-    hub.ensure_enabled_servers_started().await;
-    let res = execute_query(query.clone(), None, state.clone()).await;
-    if let Err(ref err) = res {
-        if err.contains("USER_CONTROL") || err.contains("CONTROL_DENIED") {
-            let _ = app.emit("agent://human-takeover", err.clone());
-        }
-    }
-    res
+    let _ = (app, state, query);
+    agent_dispatch_admission()
 }
 
 #[tauri::command]
 async fn cancel_agent_task(state: State<'_, AppState>) -> Result<(), String> {
-    state.task_cancelled.store(true, Ordering::SeqCst);
-    Ok(())
+    let _ = state;
+    Err("No Agent task is admitted in this Chat-only build.".into())
+}
+
+#[tauri::command]
+async fn list_agent_history(
+    state: State<'_, AppState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let _ = state;
+    Err("Agent history is not enabled in this Chat-only build. Existing files are unchanged.".into())
 }
 
 #[tauri::command]
 async fn approve_tool_call(
     state: State<'_, AppState>,
     approved: bool,
+    approval_token: usize,
 ) -> Result<ExecutionReport, String> {
-    confirm_step(0, approved, state).await
+    let _ = (state, approved, approval_token);
+    agent_dispatch_admission()
 }
 
 #[tauri::command]
 async fn check_system_health(state: State<'_, AppState>) -> Result<SystemHealthDto, String> {
-    let cfg = AppConfig::load();
-    let (win_cmd, _) = McpHub::detect_windows_mcp_command();
-    let entries = state.mcp_hub.list_entries().await;
-    let ollama_ok = silent_exec_pc::check_health_http(
-        &format!("{}/api/tags", cfg.ollama_url.trim_end_matches('/')),
-        std::time::Duration::from_secs(2),
-    );
-    Ok(SystemHealthDto {
-        windows_mcp_cmd: win_cmd,
-        safe_mode: cfg.safe_mode,
-        ollama_reachable: ollama_ok,
-        mcp_servers: entries,
-    })
+    let _ = state;
+    let cfg = AppConfig::load_for_edit(&AppConfig::default_config_path())
+        .map_err(|_| "Settings unavailable; no settings were changed.")?;
+    Ok(held_system_health(cfg.safe_mode))
+}
+
+fn mcp_dispatch_admission<T>() -> Result<T, String> {
+    Err("MCP configuration and execution are held in this Chat-only build. Existing files are unchanged.".into())
+}
+
+fn held_system_health(safe_mode: bool) -> SystemHealthDto {
+    SystemHealthDto {
+        windows_mcp_cmd: String::new(),
+        safe_mode,
+        ollama_reachable: None,
+        mcp_servers: Vec::new(),
+    }
 }
 
 // ---------------------------------------------------------
@@ -1167,18 +589,21 @@ async fn check_system_health(state: State<'_, AppState>) -> Result<SystemHealthD
 // ---------------------------------------------------------
 
 fn main() {
-    let cfg = AppConfig::load();
-    let mcp_hub = Arc::new(McpHub::new_default(cfg.safe_mode));
+    let _history_writer = match history_writer::HistoryWriter::acquire_default(&AppConfig::default_config_dir()) {
+        Ok(writer) => writer,
+        Err(_) => {
+            history_writer::show_startup_refusal();
+            std::process::exit(1);
+        }
+    };
+    let initial_chat_model = initial_chat_model_hint(&AppConfig::default_config_path());
     let app_state = AppState {
-        bridge_handle: Mutex::new(None),
-        pending_execution: Arc::new(Mutex::new(None)),
-        download_cancellations: Mutex::new(HashMap::new()),
-        mcp_hub: mcp_hub.clone(),
-        task_cancelled: Arc::new(AtomicBool::new(false)),
+        agent_task: Arc::new(Mutex::new(AgentTaskState::default())),
     };
 
     tauri::Builder::default()
         .manage(app_state)
+        .manage(local_chat::ChatStore::with_initial_model(initial_chat_model))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             // Setup Tray Icon & Context Menu
@@ -1250,6 +675,19 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            local_chat::live::local_chat_stream_reserve,
+            local_chat::live::local_chat_stream_start,
+            local_chat::live::local_chat_stream_cancel,
+            local_chat::live::local_chat_stream_receipt,
+            local_chat::live::local_chat_stream_reconcile,
+            local_chat::local_chat_list,
+            local_chat::local_chat_new,
+            local_chat::local_chat_archive,
+            local_chat::local_chat_send,
+            local_chat::local_chat_temporary_new,
+            local_chat::local_chat_attachment_add,
+            local_chat::local_chat_attachment_remove,
+            local_chat::local_chat_temporary_close,
             get_app_config,
             save_app_config,
             execute_query,
@@ -1268,8 +706,10 @@ fn main() {
             check_updates,
             check_app_update,
             install_desktop_update,
-            list_ollama_models,
-            test_ai_backend,
+            local_chat::live::local_chat_model_selected,
+            local_chat::live::local_chat_model_discover,
+            local_chat::live::local_chat_model_select,
+            local_chat::live::local_chat_model_test,
             list_mcp_servers,
             save_mcp_server,
             delete_mcp_server,
@@ -1286,17 +726,91 @@ fn main() {
             list_available_tools,
             run_agent_task,
             cancel_agent_task,
+            list_agent_history,
             approve_tool_call,
             check_system_health
         ])
         .build(tauri::generate_context!())
         .expect("error while building SilentExec Desktop application")
-        .run(move |_app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
-                let hub = mcp_hub.clone();
-                tauri::async_runtime::block_on(async move {
-                    hub.shutdown_all().await;
-                });
+        .run(|_app_handle, _event| {});
+}
+
+#[cfg(test)]
+mod chat_only_tests {
+    use super::*;
+    #[test]
+    fn auxiliary_model_fence_serializes_agent_admission_and_retains_uncertain_cleanup() {
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        state.lock().unwrap().busy = true;
+        assert!(AuxiliaryAgentFence::begin(state.clone()).is_err());
+        state.lock().unwrap().busy = false;
+        let auxiliary = AuxiliaryAgentFence::begin(state.clone()).unwrap();
+        assert!(AuxiliaryAgentFence::require_clear(&state).is_err());
+        assert!(AuxiliaryAgentFence::begin(state.clone()).is_err());
+        drop(auxiliary);
+        assert!(AuxiliaryAgentFence::require_clear(&state).is_err());
+        let reconcile = AuxiliaryAgentFence::begin(state.clone()).unwrap();
+        reconcile.finish_verified_idle().unwrap();
+        assert!(AuxiliaryAgentFence::require_clear(&state).is_err());
+        drop(reconcile);
+        assert!(AuxiliaryAgentFence::require_clear(&state).is_ok());
+    }
+    #[test]
+    fn unqualified_agent_dispatch_is_held_before_rules_or_provider() {
+        assert!(agent_dispatch_admission::<()>().unwrap_err().contains("No provider request or action was dispatched"));
+    }
+    #[test]
+    fn mcp_status_and_all_admissions_are_fixed_without_legacy_metadata() {
+        assert!(mcp_dispatch_admission::<()>().unwrap_err().contains("Existing files are unchanged"));
+        for safe_mode in [true, false] {
+            let status = serde_json::to_value(held_system_health(safe_mode)).unwrap();
+            assert_eq!(status, serde_json::json!({
+                "windows_mcp_cmd": "", "safe_mode": safe_mode,
+                "ollama_reachable": null, "mcp_servers": []
+            }));
+        }
+    }
+    #[test]
+    fn chat_hint_requires_existing_config_and_explicit_model_field() {
+        static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir=(0..128).find_map(|_| {
+            let n=NONCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            let dir=std::env::temp_dir().join(format!("silentexec-chat-hint-{}-{n}",std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(())=>Some(dir),
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>None,
+                Err(_)=>panic!("Could not create exact fixture"),
             }
-        });
+        }).expect("Could not allocate exact fixture");
+        let path=dir.join("config.json");
+        assert_eq!(initial_chat_model_hint(&path),None);
+        assert!(load_chat_settings_for_edit(&path).is_ok());
+        for raw in [r#"{}"#,r#"{"ollama_model":null}"#,r#"{"ollama_model":"one","ollama_model":"two"}"#,r#"{"ollama_model":"valid","mode":7}"#,"{"] {
+            std::fs::write(&path,raw).unwrap();
+            assert_eq!(initial_chat_model_hint(&path),None);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(),raw);
+        }
+        for raw in [
+            r#"{"mcp_servers":[{"name":"fixture","command":"private","args":["private-arg"],"enabled":true}]}"#,
+            r#"{"mcp_servers":[{"name":"fixture","command":"private","args":[],"enabled":true},{"name":"fixture","command":"private","args":[],"enabled":false}]}"#,
+            r#"{"mcp_servers":[{"name":"fixture","command":"private","args":[],"enabled":true,"unknown":"preserve"}]}"#,
+            r#"{"mcp_servers":null}"#,
+            r#"{"mcp_servers":[],"mcp_servers":[]}"#,
+        ] {
+            std::fs::write(&path,raw).unwrap();
+            assert!(load_chat_settings_for_edit(&path).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(),raw);
+        }
+        for raw in [r#"{}"#, r#"{"mcp_servers":[]}"#] {
+            std::fs::write(&path,raw).unwrap();
+            assert!(load_chat_settings_for_edit(&path).is_ok());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(),raw);
+        }
+        let raw=r#"{"ollama_model":"explicit:tag","ollama_url":"https://example.invalid"}"#;
+        std::fs::write(&path,raw).unwrap();
+        assert_eq!(initial_chat_model_hint(&path).as_deref(),Some("explicit:tag"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),raw);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }
