@@ -1,16 +1,16 @@
-name: Arabic OCR host CPU synthetic diagnostic
+name: Arabic OCR CPU frozen synthetic corpus diagnostic
 on:
   push:
-    branches: ['qualify/android-arabic-ocr-cpu-9e8dfde5-v2']
+    branches: ['qualify/android-arabic-ocr-cpu-frozen-9b703677-v1']
     paths: ['.github/workflows/android-arabic-ocr-cpu-diagnostic.yml']
 permissions:
   contents: read
 concurrency:
-  group: arabic-ocr-cpu-9e8dfde5-v2
+  group: arabic-ocr-cpu-frozen-9b703677-v1
   cancel-in-progress: false
 jobs:
   diagnostic:
-    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qualify/android-arabic-ocr-cpu-9e8dfde5-v2' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.run_attempt == '1' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qualify/android-arabic-ocr-cpu-frozen-9b703677-v1' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.run_attempt == '1' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -30,8 +30,8 @@ jobs:
           def g(*a): return subprocess.check_output(["git",*a],text=True).strip()
           def need(ok):
               if not ok: raise ValueError("OCR exact source HOLD")
-          base="9e8dfde503851a7bd516aa55f0e9b18fe6cafc65"
-          branch="refs/heads/qualify/android-arabic-ocr-cpu-9e8dfde5-v2"
+          base="9b7036771a7d87ab322740f52dc89df21a682aed"
+          branch="refs/heads/qualify/android-arabic-ocr-cpu-frozen-9b703677-v1"
           script="scripts/arabic_ocr_cpu_diagnostic.py"
           workflow=".github/workflows/android-arabic-ocr-cpu-diagnostic.yml"
           pins={".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-scoped-reader-regression.yml":"37b13f55d6bbbb4209914b1b2a027853a38db8ef",".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/release-android.yml":"b6d13d8e5a31343936ba960550301cff264a7956",".github/workflows/release-pc.yml":"21833001364291f96b58433049a588850c1093d8",".github/workflows/release.yml":"5bef56782940745dece03609b6c8349a855d3151","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/core/AttachmentExtractor.kt":"d78dfb0bf921024893d14cead232576058cc3799","android-agent/app/src/main/java/com/silentexec/android/core/ChatAttachmentEvidence.kt":"552e40e76f5bd6a780197ec0754114b30755cb0d","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/androidTest/java/com/silentexec/android/ChatImageOcrEvidenceFixtureTest.kt":"2284699a4eeadceb585093105936474adf7bbc6a"}
@@ -45,24 +45,30 @@ jobs:
                os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_REF"]==branch and
                os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]==
                "tahadeab-ai/silent-exec/"+workflow+"@"+branch)
-          need(sorted(g("diff","--name-status","--no-renames",base,"HEAD").splitlines())==sorted(["A\t"+script,"A\t"+workflow]))
-          need(len(pins)==14 and all(not g("ls-tree",base,"--",p) for p in (script,workflow)))
+          carriers={"scripts/fixtures/arabic-ocr-frozen-v1/AR1.png.b64":"4bdb2a24048b76168ea8535a92f99bb5eb8bed78","scripts/fixtures/arabic-ocr-frozen-v1/AR2.png.b64":"f91bcfbece4eba19c493975779cc0f6b878e5a1e","scripts/fixtures/arabic-ocr-frozen-v1/AR3.png.b64":"6a7b5238cbfe56d37608550e5ce057ebaf9e153f","scripts/fixtures/arabic-ocr-frozen-v1/AR4.png.b64":"6ca86b5047beb8ad409391568b419d9c538276e6","scripts/fixtures/arabic-ocr-frozen-v1/EN1.png.b64":"7ccfc0a6246e3b8498f05d656bba641269c661a7","scripts/fixtures/arabic-ocr-frozen-v1/EN2.png.b64":"19bdfb9de29b1a25dc1e0b2ea24dde574b8e6a50","scripts/fixtures/arabic-ocr-frozen-v1/EN3.png.b64":"de3ea901100b05a130c602d1dd3ae1b69a21bb00","scripts/fixtures/arabic-ocr-frozen-v1/EN4.png.b64":"eae02b84e5facfe07a599a52ced0bcc578151275","scripts/fixtures/arabic-ocr-frozen-v1/MX1.png.b64":"20dfbd7e5642b0e233d893799f45c829f4500d24","scripts/fixtures/arabic-ocr-frozen-v1/MX2.png.b64":"a4d1b970064a2e431634b73c5d716e22edb8b4f6","scripts/fixtures/arabic-ocr-frozen-v1/MX3.png.b64":"b7686c1fb3197f43f1c9717fa35ff177e9e122e9","scripts/fixtures/arabic-ocr-frozen-v1/MX4.png.b64":"e221cb77a5c178c43354eb1c45e73ddc5ed12642","scripts/fixtures/arabic-ocr-frozen-v1/BLANK1.png.b64":"d36a0ef38a914258f801ce27a05a295197979c8e","scripts/fixtures/arabic-ocr-frozen-v1/BLANK2.png.b64":"d36a0ef38a914258f801ce27a05a295197979c8e"}
+          need(len(carriers)==14 and sorted(g("diff","--name-status","--no-renames",base,"HEAD").splitlines())==
+               sorted(["M\t"+script,"M\t"+workflow]+["A\t"+p for p in carriers]))
+          need(len(pins)==14 and g("rev-parse",base+":"+script)=="2bc61071497f27d1edad48d1cf9fb01ae87a1cba" and
+               g("rev-parse",base+":"+workflow)=="cabf589669d37ea415095f631d4892efeb5ec729")
+          for path,sha in carriers.items():
+              need(not g("ls-tree",base,"--",path) and stat.S_ISREG(Path(path).lstat().st_mode) and
+                   g("rev-parse","HEAD:"+path)==sha and g("hash-object","--no-filters",path)==sha)
           for path,sha in pins.items():
               need(stat.S_ISREG(Path(path).lstat().st_mode) and g("rev-parse",base+":"+path)==sha and
                    g("rev-parse","HEAD:"+path)==sha and g("hash-object","--no-filters",path)==sha)
-          need(g("rev-parse","HEAD:"+script)=="2bc61071497f27d1edad48d1cf9fb01ae87a1cba")
+          need(g("rev-parse","HEAD:"+script)=="8c4e421f01844d7bab06f7bd75395eb4b90874ed")
           for p in (script,workflow):
               need(stat.S_ISREG(Path(p).lstat().st_mode) and g("hash-object","--no-filters",p)==g("rev-parse","HEAD:"+p))
           need(not g("status","--porcelain","--untracked-files=all"))
-          print("OCR_CPU_EXACT_SOURCE_PASS pins=14 delta=2")
+          print("OCR_CPU_EXACT_SOURCE_PASS pins=14 carriers=14 delta=16")
           PY
-      - name: Authenticated private inputs then isolated host CPU OCR (no Android)
+      - name: Authenticate frozen corpus and exact CPU runtime, then offline OCR (no Android)
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           script="$(pwd -P)/scripts/arabic_ocr_cpu_diagnostic.py"
-          test "$(git hash-object --no-filters "$script")" = "2bc61071497f27d1edad48d1cf9fb01ae87a1cba"
+          test "$(git hash-object --no-filters "$script")" = "8c4e421f01844d7bab06f7bd75395eb4b90874ed"
           # Only the known disposable GitHub runner's private temp.
           test "$(realpath -e "$RUNNER_TEMP")" = "$RUNNER_TEMP"
           test -d "$RUNNER_TEMP"
@@ -109,8 +115,8 @@ jobs:
           def g(*a): return subprocess.check_output(["git",*a],text=True).strip()
           def need(ok):
               if not ok: raise ValueError("OCR exact source HOLD")
-          base="9e8dfde503851a7bd516aa55f0e9b18fe6cafc65"
-          branch="refs/heads/qualify/android-arabic-ocr-cpu-9e8dfde5-v2"
+          base="9b7036771a7d87ab322740f52dc89df21a682aed"
+          branch="refs/heads/qualify/android-arabic-ocr-cpu-frozen-9b703677-v1"
           script="scripts/arabic_ocr_cpu_diagnostic.py"
           workflow=".github/workflows/android-arabic-ocr-cpu-diagnostic.yml"
           pins={".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-scoped-reader-regression.yml":"37b13f55d6bbbb4209914b1b2a027853a38db8ef",".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/release-android.yml":"b6d13d8e5a31343936ba960550301cff264a7956",".github/workflows/release-pc.yml":"21833001364291f96b58433049a588850c1093d8",".github/workflows/release.yml":"5bef56782940745dece03609b6c8349a855d3151","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/core/AttachmentExtractor.kt":"d78dfb0bf921024893d14cead232576058cc3799","android-agent/app/src/main/java/com/silentexec/android/core/ChatAttachmentEvidence.kt":"552e40e76f5bd6a780197ec0754114b30755cb0d","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/androidTest/java/com/silentexec/android/ChatImageOcrEvidenceFixtureTest.kt":"2284699a4eeadceb585093105936474adf7bbc6a"}
@@ -124,15 +130,21 @@ jobs:
                os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_REF"]==branch and
                os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]==
                "tahadeab-ai/silent-exec/"+workflow+"@"+branch)
-          need(sorted(g("diff","--name-status","--no-renames",base,"HEAD").splitlines())==sorted(["A\t"+script,"A\t"+workflow]))
-          need(len(pins)==14 and all(not g("ls-tree",base,"--",p) for p in (script,workflow)))
+          carriers={"scripts/fixtures/arabic-ocr-frozen-v1/AR1.png.b64":"4bdb2a24048b76168ea8535a92f99bb5eb8bed78","scripts/fixtures/arabic-ocr-frozen-v1/AR2.png.b64":"f91bcfbece4eba19c493975779cc0f6b878e5a1e","scripts/fixtures/arabic-ocr-frozen-v1/AR3.png.b64":"6a7b5238cbfe56d37608550e5ce057ebaf9e153f","scripts/fixtures/arabic-ocr-frozen-v1/AR4.png.b64":"6ca86b5047beb8ad409391568b419d9c538276e6","scripts/fixtures/arabic-ocr-frozen-v1/EN1.png.b64":"7ccfc0a6246e3b8498f05d656bba641269c661a7","scripts/fixtures/arabic-ocr-frozen-v1/EN2.png.b64":"19bdfb9de29b1a25dc1e0b2ea24dde574b8e6a50","scripts/fixtures/arabic-ocr-frozen-v1/EN3.png.b64":"de3ea901100b05a130c602d1dd3ae1b69a21bb00","scripts/fixtures/arabic-ocr-frozen-v1/EN4.png.b64":"eae02b84e5facfe07a599a52ced0bcc578151275","scripts/fixtures/arabic-ocr-frozen-v1/MX1.png.b64":"20dfbd7e5642b0e233d893799f45c829f4500d24","scripts/fixtures/arabic-ocr-frozen-v1/MX2.png.b64":"a4d1b970064a2e431634b73c5d716e22edb8b4f6","scripts/fixtures/arabic-ocr-frozen-v1/MX3.png.b64":"b7686c1fb3197f43f1c9717fa35ff177e9e122e9","scripts/fixtures/arabic-ocr-frozen-v1/MX4.png.b64":"e221cb77a5c178c43354eb1c45e73ddc5ed12642","scripts/fixtures/arabic-ocr-frozen-v1/BLANK1.png.b64":"d36a0ef38a914258f801ce27a05a295197979c8e","scripts/fixtures/arabic-ocr-frozen-v1/BLANK2.png.b64":"d36a0ef38a914258f801ce27a05a295197979c8e"}
+          need(len(carriers)==14 and sorted(g("diff","--name-status","--no-renames",base,"HEAD").splitlines())==
+               sorted(["M\t"+script,"M\t"+workflow]+["A\t"+p for p in carriers]))
+          need(len(pins)==14 and g("rev-parse",base+":"+script)=="2bc61071497f27d1edad48d1cf9fb01ae87a1cba" and
+               g("rev-parse",base+":"+workflow)=="cabf589669d37ea415095f631d4892efeb5ec729")
+          for path,sha in carriers.items():
+              need(not g("ls-tree",base,"--",path) and stat.S_ISREG(Path(path).lstat().st_mode) and
+                   g("rev-parse","HEAD:"+path)==sha and g("hash-object","--no-filters",path)==sha)
           for path,sha in pins.items():
               need(stat.S_ISREG(Path(path).lstat().st_mode) and g("rev-parse",base+":"+path)==sha and
                    g("rev-parse","HEAD:"+path)==sha and g("hash-object","--no-filters",path)==sha)
-          need(g("rev-parse","HEAD:"+script)=="2bc61071497f27d1edad48d1cf9fb01ae87a1cba")
+          need(g("rev-parse","HEAD:"+script)=="8c4e421f01844d7bab06f7bd75395eb4b90874ed")
           for p in (script,workflow):
               need(stat.S_ISREG(Path(p).lstat().st_mode) and g("hash-object","--no-filters",p)==g("rev-parse","HEAD:"+p))
           need(not g("status","--porcelain","--untracked-files=all"))
-          print("OCR_CPU_EXACT_SOURCE_PASS pins=14 delta=2")
+          print("OCR_CPU_EXACT_SOURCE_PASS pins=14 carriers=14 delta=16")
           PY
           printf '%s\n' OCR_CPU_FINAL_CHECKOUT_SOURCE_UNCHANGED

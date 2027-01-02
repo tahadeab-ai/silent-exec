@@ -1,6 +1,10 @@
-"""Host-only deterministic Arabic OCR evidence. No Android/model/provider code.
-Run only in the dedicated owned disposable qualification after source review.
+"""Host-only Arabic OCR on exact frozen synthetic raster bytes.
+No renderer, font transfer, Android, owner data or upload. Fixture generated
+with stock DejaVu Sans Book 2.37 (Bitstream Vera/Arev permissive; DejaVu
+additions public domain) and Pillow13/RAQM0.11 in a separate private host.
+See https://dejavu-fonts.github.io/License.html. No font software included.
 """
+import base64
 import ctypes
 import io
 import hashlib
@@ -17,6 +21,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+import zlib
 from urllib.parse import urlsplit
 import tarfile
 import posixpath
@@ -27,8 +32,6 @@ PACKS={
     "eng":(4113088,"bbef4675053b5b468cdb477053e28b1c698ba08e"),
 }
 DATA_BASE="https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/"
-FONT_BASE="https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosansarabic/"
-FONT=("NotoSansArabic%5Bwdth%2Cwght%5D.ttf",844676,"f1d01edce4ebaedcbe9a06fc75fec07b304ec3df")
 PACKAGES={
     "tesseract-ocr":("5.3.4-1build5","pool/universe/t/tesseract/",327852,"2dfac382d77215aee0c3de4a2a2205505d5f2195e72e79b54ad32154fc08da77"),
     "libtesseract5":("5.3.4-1build5","pool/universe/t/tesseract/",1291308,"a38438115dc203b5abc1e6a6b24eb5273ba82161a11faa2f619bf5f7622efb14"),
@@ -404,32 +407,161 @@ def runtime_reproof(root,phase):
     expected=json.loads(file_data(root/"runtime-proof.json",131072))
     need(loader_proof(root,phase)==expected,"RUNTIME_REPROOF")
 
-def stock_renderer(root,phase):
-    # Fixture-only preinstalled Ubuntu renderer. Never fetch or install
-    # Pillow, RAQM, HarfBuzz, FriBidi, or an LGPL dependency in this run.
-    import importlib.util
-    spec=importlib.util.find_spec("PIL")
-    p=Path("/usr/lib/python3/dist-packages/PIL/__init__.py")
-    need(spec is not None and spec.origin==str(p) and trusted_path(p,root)==p,"STOCK_RENDERER_ABSENT")
-    owner=package_owner(p,root,clean_env(root/"home"),phase+"-renderer",set())
-    need(owner[0] in ("python3-pil","python3-pil:amd64"),"STOCK_RENDERER_PACKAGE")
-    import PIL
-    from PIL import Image, ImageDraw, ImageFont, features
-    need(Path(PIL.__file__)==p and all(features.check(x) for x in ("raqm","harfbuzz","fribidi")),
-         "STOCK_RENDERER_SHAPING")
-    return [*owner,PIL.__version__,*[str(features.version(x)) for x in ("raqm","harfbuzz","fribidi")]]
+FROZEN={
+    "AR1": [
+        20001,
+        "81426d49f1c02ba8fdf42a4eafa52fc14a11253fd303d138ce0faf19792e2487",
+        "ef324d79fae0b32657b7454857ea7bae14624c5a",
+        26668,
+        "0bc1ede70082d74bd7ecd0f293721ecc0a9d6ffd015f2cfbe3f8e94e1bdd26a6"
+    ],
+    "AR2": [
+        15266,
+        "c299ea291ecb04c6a69ca3db0d013cfe359fcc2b2d8afc2983c5edcaba1ac79c",
+        "3cbd19de709451aeff01883f18408c3734877d64",
+        20356,
+        "ef3a1adcf60b7172b750e303682be066713c290b7198ed4beb0d84c85e9bd9cc"
+    ],
+    "AR3": [
+        16833,
+        "a08465d83e2d9f51ad4b42a08803f75b9a707c155fc32636d65c6430bf397c15",
+        "cd502c3b0f20e8412b1dda7c995851b80464deea",
+        22444,
+        "7cae13694c4f9db4f25040194ac276d704ddeff95fab3d75c3fc62c15d38cab5"
+    ],
+    "AR4": [
+        16080,
+        "4b99422c782c981d658a7fe8bc138f4e4fbb0450948085acb61f73d05f27297b",
+        "3c9d08ff6358f8597607652928a6431eced5bfd4",
+        21440,
+        "6e7d2106041d3cacac75a5d47ea9b62a96dea5158c68a7bc304c123adfa600a4"
+    ],
+    "EN1": [
+        18660,
+        "1a0ba361473f39a8dedf5cf3e04fe5551f1b04ce4102aeed207665db9078cd4f",
+        "f4b92028abd3d027211dfac791c2790b2291e13b",
+        24880,
+        "ffbbe34d7c5c116bdd183dbdbc1b2708d8ef023102cee371db518754af941547"
+    ],
+    "EN2": [
+        14722,
+        "1f0c77a46f456941fb1db5f44befa43b28f2d6f8883755f10f67482f18790bc0",
+        "4d322350f0ee230e528e5e98d46d8fb9218ec50e",
+        19632,
+        "1d3153d313e2894e16f8a5a815d76f0918c3927d501776e1df017fec3b66ec4d"
+    ],
+    "EN3": [
+        18321,
+        "3fa82d1a699ccabc07dddb90ab8fe258fa26f094a4dff1c6059c241ff3ba8720",
+        "14663351bd3c4bfef8afb406c63b0a7e233ff4bf",
+        24428,
+        "be917b26f3c23ec5c65d7e23ea41ff996d51b6529ecc8ce6341bdba0466680df"
+    ],
+    "EN4": [
+        16444,
+        "6f49ebeb6c8933432a06591d17a342f96202065ca6ecd17e736198068b34ea29",
+        "0bdb7083ab4aba56e353e5ad2d68a331abaabdf4",
+        21928,
+        "e5562acb1681bc92f09cc8992cce3f884be5303d217a63672b82d2e64c522e5e"
+    ],
+    "MX1": [
+        17968,
+        "4a18e251cc79d809e52fa4656e9bf89451e424c0afe9888b050c103a3ab5d310",
+        "e46bff9d080e4efa8bb73fab7a18a7ebe278880a",
+        23960,
+        "163cf841f53bf7c68ed7982dff16c6a28000450e241134004ef73f277cc9f1d2"
+    ],
+    "MX2": [
+        17933,
+        "4058411f5ce5656cda6d30578d02bd52a9c9b29ee79fd0d35a25aec95334ecfa",
+        "e266bfda1fa53af4f126438defe0133447f98e6d",
+        23912,
+        "c7b5164d30e0dfa7509bd4d54ab574ffc12ef610232e18925f3110e1832c8286"
+    ],
+    "MX3": [
+        15292,
+        "eaa631a1967ed20ea62e61d6e7c276b323adf576643bbfb22a05ceeadb594cc3",
+        "25f456092a58e46260443f10953daf5e25d709cf",
+        20392,
+        "4ad421405829faf6006dee2f34c9de62bb1025b10242cbd2f4f094c9cdaba649"
+    ],
+    "MX4": [
+        16763,
+        "c1a4771cdd0983772c4e778e0cd0ac12bc9eb0114145ab5d40b3abda76c5f4ce",
+        "6fe3937d961043952aa2bbf93390099c0b65698e",
+        22352,
+        "150ecd0e9005a1efc4df8f4a5e6d1c26115faaf5c3cb59b16996356384958538"
+    ],
+    "BLANK1": [
+        2247,
+        "81f3962ff8b51a58b9f4d8585b74c73a35a0c4dfd67bbcfebc54e3c0602f0fe6",
+        "dc9b698286d1edcb7d6a823667970510de7361ea",
+        2996,
+        "8de42e4c4f6bc1311f8bc88cb4beb33db0fad9853e0a03b1c975d20935d73bbf"
+    ],
+    "BLANK2": [
+        2247,
+        "81f3962ff8b51a58b9f4d8585b74c73a35a0c4dfd67bbcfebc54e3c0602f0fe6",
+        "dc9b698286d1edcb7d6a823667970510de7361ea",
+        2996,
+        "8de42e4c4f6bc1311f8bc88cb4beb33db0fad9853e0a03b1c975d20935d73bbf"
+    ]
+}
+def verify_png(data):
+    need(data[:8]==b"\x89PNG\r\n\x1a\n","CORPUS_PNG_MAGIC")
+    off=8; kinds=[]
+    while off<len(data):
+        need(off+12<=len(data),"CORPUS_PNG_SECTION")
+        count=int.from_bytes(data[off:off+4],"big");kind=data[off+4:off+8]
+        end=off+12+count
+        need(0<=count<=2*1024*1024 and end<=len(data) and len(kinds)<512 and
+             kind in (b"IHDR",b"pHYs",b"IDAT",b"IEND"),"CORPUS_PNG_CHUNK")
+        body=data[off+8:end-4]
+        need(zlib.crc32(kind+body)&0xffffffff==int.from_bytes(data[end-4:end],"big"),"CORPUS_PNG_CRC")
+        if kind==b"IHDR":
+            need(body==b"\x00\x00\x05\x00\x00\x00\x01\xa4\x08\x02\x00\x00\x00","CORPUS_PNG_FORMAT")
+        elif kind==b"pHYs":
+            need(body==(11811).to_bytes(4,"big")*2+b"\x01","CORPUS_PNG_DPI")
+        elif kind==b"IEND":
+            need(not body and end==len(data),"CORPUS_PNG_END")
+        kinds.append(kind);off=end
+    need(kinds[:2]==[b"IHDR",b"pHYs"] and kinds[-1:]==[b"IEND"] and len(kinds)>=4 and
+         all(k==b"IDAT" for k in kinds[2:-1]),"CORPUS_PNG_LAYOUT")
+
+def frozen_images(root):
+    source=Path(__file__).absolute()
+    need(source.resolve(strict=True)==source and source.is_file(),"FIXTURE_SOURCE")
+    carrier=source.parent/"fixtures"/"arabic-ocr-frozen-v1"
+    need(carrier.resolve(strict=True)==carrier and carrier.is_dir() and
+         set(os.listdir(carrier))=={n+".png.b64" for n in FROZEN},"FIXTURE_CARRIER_INVENTORY")
+    images=mk(root/"images")
+    for name,(size,sha,git,b64_size,b64_sha) in FROZEN.items():
+        raw=file_data(carrier/(name+".png.b64"),b64_size)
+        need(len(raw)==b64_size and digest(raw)==b64_sha,"FIXTURE_CARRIER_BYTES")
+        data=base64.b64decode(raw,validate=True)
+        need(len(data)==size and digest(data)==sha and git_blob(data)==git and
+             base64.b64encode(data)==raw,"FIXTURE_DECODE")
+        verify_png(data)
+        new_file(images/(name+".png"),data)
+    verify_images(root)
+    print("OCR_CPU_FROZEN_CORPUS_PASS renderer=PRE_RENDERED_DEJAVU2_37_PILLOW13 clean=12 blank=2 bytes=208777",flush=True)
+
+def verify_images(root):
+    images=root/"images";own_dir(images)
+    need(set(os.listdir(images))=={n+".png" for n in FROZEN},"FIXTURE_INVENTORY")
+    for name,(size,sha,git,_,_) in FROZEN.items():
+        data=file_data(images/(name+".png"),size)
+        need(len(data)==size and digest(data)==sha and git_blob(data)==git,"FIXTURE_REPROOF")
+        verify_png(data)
 
 def inputs_reproof(root,phase):
     for name,(size,sha) in PACKS.items():
         b=file_data(root/"tessdata"/(name+".traineddata"),size)
         need(len(b)==size and git_blob(b)==sha,"PACK_REPROOF")
     need(set(os.listdir(root/"tessdata"))=={name+".traineddata" for name in PACKS},"PACK_INVENTORY")
-    b=file_data(root/"font.ttf",FONT[1])
-    need(len(b)==FONT[1] and git_blob(b)==FONT[2],"FONT_REPROOF")
-    need(git_blob(file_data(root/"font-OFL.txt",4382))=="14c589f6384505ede3f8e52627d397513af3662d","FONT_LICENSE")
     need(git_blob(file_data(root/"tessdata-LICENSE",11358))=="d645695673349e3947e8e5ae42332d0ac3164cd7","PACK_LICENSE")
     runtime_reproof(root,phase)
-    need(stock_renderer(root,phase)==json.loads(file_data(root/"renderer-proof.json",4096)),"STOCK_RENDERER_REPROOF")
+    verify_images(root)
 
 def prepare(root,uid,gid):
     global STAGE
@@ -445,28 +577,17 @@ def prepare(root,uid,gid):
     subreaper()
     home=mk(root/"home")
     env=clean_env(home)
-    # Stock host renderer availability is never assumed. Test first, before
-    # any package, font or OCR pack transfer, so unsupported runners HOLD.
-    STAGE="STOCK_RENDERER"
-    proof=stock_renderer(root,"pre")
-    new_file(root/"renderer-proof.json",json.dumps(proof).encode())
-    print("OCR_CPU_STOCK_RENDERER_PASS",flush=True)
+    STAGE="FROZEN_CORPUS"
+    frozen_images(root)
     STAGE="RUNTIME_PACKAGES"
     runtime,lib,lept=packages(root,env)
     STAGE="RUNTIME_LOADER"
     proof=loader_proof(root,"pre")
     new_file(root/"runtime-proof.json",json.dumps(proof).encode())
     print("OCR_CPU_LOADER_OBSERVED count="+str(len(proof)-1)+" sha256="+digest(json.dumps([(r[0],r[3],r[4],r[5],r[6]) for r in proof]).encode()),flush=True)
-    STAGE="FONT"
-    b=fetch(FONT_BASE+FONT[0],root/"font.ttf",FONT[1],env,"raw.githubusercontent.com",FONT[1],expected_git=FONT[2])
-    fetch(FONT_BASE+"OFL.txt",root/"font-OFL.txt",4382,env,"raw.githubusercontent.com",4382,
-          expected_git="14c589f6384505ede3f8e52627d397513af3662d")
-    print(f"OCR_CPU_FONT_AUTHENTICATED bytes={len(b)} sha256={digest(b)}",flush=True)
     STAGE="PRE_PACK_REPROOF"
     runtime_reproof(root,"before-packs")
-    need(stock_renderer(root,"before-packs")==json.loads(file_data(root/"renderer-proof.json",4096)) and
-         git_blob(file_data(root/"font.ttf",FONT[1]))==FONT[2] and
-         git_blob(file_data(root/"font-OFL.txt",4382))=="14c589f6384505ede3f8e52627d397513af3662d","PRE_PACK_INPUTS")
+    verify_images(root)
     print("OCR_CPU_PRE_PACK_REPROOF_PASS",flush=True)
     STAGE="DATA"
     td=mk(root/"tessdata")
@@ -478,9 +599,8 @@ def prepare(root,uid,gid):
     children_absent()
     print("OCR_CPU_INPUTS_AUTHENTICATED model_packs=2",flush=True)
 
-# Entire corpus is synthetic, fixed and clean printed text. No datasets or
-# images are fetched. Every line is rendered separately with the stated
-# paragraph direction, avoiding ambiguous multiline layout expectations.
+# Exact frozen synthetic corpus references. No external datasets. The fixed
+# pixels were rendered from these lines and directions before this run.
 CASES=(
  ("AR1","ara","rtl",("فاتورة رقم 1234","الكمية 37 وحدة","الإجمالي 275 ريال"),("1234","37","275")),
  ("AR2","ara","rtl",("رقم الطلب ٤٢٧","السعر ١٥٠ ريال","تاريخ ٢٠٢٦"),("٤٢٧","١٥٠","٢٠٢٦")),
@@ -562,30 +682,10 @@ def evaluate(root,old_ns,uid,gid):
     lang_rows=names.decode("utf-8").splitlines()
     need(len(lang_rows)==3 and lang_rows[0].startswith("List of available languages") and
          lang_rows[0].endswith("(2):") and lang_rows[1:]==["ara","eng"],"TESS_LANGS")
-    from PIL import Image, ImageDraw, ImageFont
-    print("OCR_CPU_TESSERACT_5_3_4_RAQM_PASS",flush=True)
-    STAGE="SYNTHETIC_CORPUS"
-    images=mk(root/"images")
-    font=ImageFont.truetype(str(root/"font.ttf"),46,layout_engine=ImageFont.Layout.RAQM)
-    for name,lang,direction,lines,locked in CASES:
-        im=Image.new("RGB",(1280,420),"white")
-        draw=ImageDraw.Draw(im)
-        for row,line in enumerate(lines):
-            # English-only lines within mixed Arabic pages remain LTR.
-            d="rtl" if any("\u0600"<=c<="\u06ff" for c in line) else "ltr"
-            box=draw.textbbox((0,0),line,font=font,direction=d)
-            need(0<box[2]-box[0]<=1160 and 0<box[3]-box[1]<=90,"TEXT_SHAPE")
-            x=1220-box[2] if direction=="rtl" else 60-box[0]
-            y=56+row*108-box[1]
-            need(0<=x+box[0]<x+box[2]<=1280 and 0<=y+box[1]<y+box[3]<=420,"TEXT_FIT")
-            draw.text((x,y),line,font=font,fill="black",direction=d)
-        need(im.getextrema()==((0,255),(0,255),(0,255)),"SYNTHETIC_PIXELS")
-        with (images/(name+".png")).open("xb") as f: im.save(f,format="PNG",compress_level=9,dpi=(300,300))
-    for name,lang in BLANKS:
-        with (images/(name+".png")).open("xb") as f:
-            Image.new("RGB",(1280,420),"white").save(f,format="PNG",compress_level=9,dpi=(300,300))
-    need(len(CASES)==12 and len(BLANKS)==2 and len(list(images.iterdir()))==14,"CORPUS_COUNT")
-    print("OCR_CPU_SYNTHETIC_CORPUS_PASS clean=12 blank=2",flush=True)
+    print("OCR_CPU_TESSERACT_5_3_4_LANGUAGES_PASS",flush=True)
+    images=root/"images"
+    need(len(CASES)==12 and len(BLANKS)==2 and set(FROZEN)=={r[0] for r in (*CASES,*BLANKS)},"CORPUS_COUNT")
+    verify_images(root)
     STAGE="OCR_EVAL"
     need(digits(("رقم ٤٢٧",))!=digits(("رقم 427",)) and digits(("12","13"))!=digits(("13","12"))
          and distance("ABC","ABC")==0 and distance("ABC","AB")==1 and norm_lines("\n\t")==()
