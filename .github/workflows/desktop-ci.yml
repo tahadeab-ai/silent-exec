@@ -1,0 +1,103 @@
+name: Desktop CI (Windows)
+
+on:
+  push:
+    branches:
+      - main
+      - 'dot/desktop-*'
+      - 'feat/desktop-*'
+      - 'fix/desktop-*'
+      - 'ci/desktop-*'
+    paths:
+      - 'desktop-app/**'
+      - 'core-rust/**'
+      - '.github/workflows/desktop-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'desktop-app/**'
+      - 'core-rust/**'
+      - '.github/workflows/desktop-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 2
+
+jobs:
+  windows-source-checks:
+    name: Windows x64 source checks
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source without persistent credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '22'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Set up Rust stable MSVC
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          rustc +stable-x86_64-pc-windows-msvc --version
+          cargo +stable-x86_64-pc-windows-msvc --version
+
+      - name: Install locked frontend dependencies
+        working-directory: desktop-app/ui
+        run: npm ci --no-audit --no-fund
+
+      - name: Build desktop frontend
+        working-directory: desktop-app/ui
+        run: npm run build
+
+      - name: Check Tauri desktop for Windows
+        run: cargo +stable-x86_64-pc-windows-msvc check --locked --all-targets --manifest-path desktop-app/src-tauri/Cargo.toml
+
+      - name: Test isolated PC configuration compatibility
+        # The Chat split does not admit the old core Agent/GUI paths.
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path core-rust/crates/silent-exec-pc/Cargo.toml --lib config::tests
+
+      - name: Test desktop local Chat and held Agent boundary
+        run: |
+          foreach ($name in @('SILENTEXEC_TEST_LOCK_PATH','SILENTEXEC_TEST_LOCK_EXPECT','SILENTEXEC_CHAT_LOCK_FIXTURE_DIR','SILENTEXEC_CHAT_LOCK_FIXTURE_EXPECT')) {
+            if (Test-Path ("Env:" + $name)) { throw "AMBIENT_FIXTURE_ENV_HOLD" }
+          }
+          # The unbounded legacy parent and ambient no-op child are kept as
+          # historical source only. Qualify the new exact bounded two-process fixture.
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml local_chat::tests -- --skip local_chat::tests::history_lock_child_fixture --skip local_chat::tests::real_cross_process_lock_blocks_until_owner_exit_and_preserves_history
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml chat_only_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml history_writer::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml local_chat_attachment::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test isolated local Chat stream parser and request tickets
+        # Test-only modules; no production registration, native actions or provider.
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml --test chat_stream_ticket
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output "SILENTEXEC_LOCAL_CHAT_STREAM_TICKET_FIXTURE_PASS"
+          Write-Output "SILENTEXEC_LOCAL_CHAT_OWNED_TRANSPORT_FIXTURE_PASS"
+
+      - name: Test local Chat stream backend with native loopback and isolated history
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml local_chat::live::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output "SILENTEXEC_LOCAL_CHAT_STREAM_BACKEND_FIXTURE_PASS"
+
+      - name: Verify dependency lockfiles were not changed
+        run: git diff --exit-code -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json

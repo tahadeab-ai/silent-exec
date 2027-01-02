@@ -1,4 +1,5 @@
 # Build outputs
+/desktop-app/ui/tsconfig.tsbuildinfo
 target/
 *.exe
 *.dll

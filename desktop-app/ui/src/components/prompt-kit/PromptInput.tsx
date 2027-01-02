@@ -1,5 +1,5 @@
 import React from "react";
-import { Send, Square, ShieldCheck, Zap, Brain } from "lucide-react";
+import { Send, Square, ShieldCheck } from "lucide-react";
 
 interface PromptInputProps {
   value: string;
@@ -7,100 +7,44 @@ interface PromptInputProps {
   onSubmit: () => void;
   onStop: () => void;
   isRunning: boolean;
-  safeMode: boolean;
-  disableThinking: boolean;
-  onToggleThinking: () => void;
+  approvalPending: boolean;
+  submissionBlocked?: boolean;
+  mode: string;
   isArabic?: boolean;
 }
 
 export const PromptInput: React.FC<PromptInputProps> = ({
-  value,
-  onChange,
-  onSubmit,
-  onStop,
-  isRunning,
-  safeMode,
-  disableThinking,
-  onToggleThinking,
-  isArabic = true,
+  value, onChange, onSubmit, onStop, isRunning, approvalPending, submissionBlocked = false, mode, isArabic = true,
 }) => {
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      if (!isRunning && value.trim()) {
-        onSubmit();
-      }
-    }
-  };
-
+  const t = (ar: string, en: string) => isArabic ? ar : en;
+  const modeLabel = mode === "dry_run" ? t("معاينة فقط", "Preview only") :
+    mode === "interactive" ? t("تأكيد الخطوة", "Step confirmation") : t("تنفيذ مباشر", "Direct dispatch");
   return (
-    <div className="rounded-2xl border border-borderSubtle bg-card p-3 space-y-2.5 shadow-lg">
-      <textarea
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={handleKeyDown}
-        rows={2}
-        dir="auto"
-        placeholder={
-          isArabic
-            ? "اطلب من SilentExec تنفيذ مهمة على سطح المكتب، المتصفح، أو الهاتف..."
-            : "Ask SilentExec to automate desktop, browser, or connected phone..."
-        }
-        className="w-full resize-none bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none px-1"
-      />
-      <div className="flex items-center justify-between gap-2 pt-1 border-t border-borderSubtle/70">
-        <div className="flex items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border ${
-              safeMode
-                ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
-                : "bg-amber-500/10 text-amber-400 border-amber-500/30"
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>{safeMode ? (isArabic ? "الوضع الآمن" : "Safe Mode") : isArabic ? "وضع متقدم" : "Advanced"}</span>
-          </span>
-
-          <button
-            type="button"
-            onClick={onToggleThinking}
-            className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border transition-colors ${
-              disableThinking
-                ? "bg-sky-500/10 text-sky-400 border-sky-500/30"
-                : "bg-purple-500/15 text-purple-300 border-purple-500/30"
-            }`}
-          >
-            {disableThinking ? <Zap className="w-3.5 h-3.5" /> : <Brain className="w-3.5 h-3.5" />}
-            <span>
-              {disableThinking
-                ? isArabic
-                  ? "تفكير سريع"
-                  : "Fast Mode"
-                : isArabic
-                ? "تفكير عميق"
-                : "Deep Think"}
-            </span>
-          </button>
+    <div className="rounded-2xl border border-borderSubtle bg-card p-3 space-y-2">
+      {approvalPending && <p role="status" className="text-sm text-amber-400">{t("أجب عن التأكيد المعلّق أولًا.", "Resolve the pending confirmation first.")}</p>}
+      <textarea value={value} onChange={(event) => onChange(event.target.value)} rows={2} dir="auto"
+        disabled={isRunning || approvalPending}
+        aria-label={t("هدف المهمة", "Task goal")}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            if (!isRunning && !approvalPending && !submissionBlocked && value.trim()) onSubmit();
+          }
+        }}
+        placeholder={t("صف هدف المهمة...", "Describe the task goal...")}
+        className="w-full resize-none bg-transparent text-sm p-2" />
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-borderSubtle pt-2">
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <ShieldCheck size={16} aria-hidden="true" /><span>{modeLabel}</span>
         </div>
-
         {isRunning ? (
-          <button
-            type="button"
-            onClick={onStop}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors"
-          >
-            <Square className="w-3.5 h-3.5" />
-            <span>{isArabic ? "إيقاف" : "Stop"}</span>
+          <button type="button" onClick={onStop} className="min-h-10 flex items-center gap-2 px-4 rounded-lg bg-rose-600 text-white text-sm">
+            <Square size={15} aria-hidden="true" />{t("طلب إيقاف", "Request stop")}
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={onSubmit}
-            disabled={!value.trim()}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 text-xs font-semibold transition-colors"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>{isArabic ? "تنفيذ" : "Send"}</span>
+          <button type="button" onClick={onSubmit} disabled={!value.trim() || approvalPending || submissionBlocked}
+            className="min-h-10 flex items-center gap-2 px-4 rounded-lg bg-sky-500 text-slate-950 text-sm font-medium disabled:opacity-40">
+            <Send size={15} aria-hidden="true" />{t("بدء المهمة", "Start task")}
           </button>
         )}
       </div>
