@@ -1,0 +1,360 @@
+name: Desktop PR100 remaining native and browser qualification
+on:
+  push:
+    branches: ['qualify/desktop-pr100-final-ca0c4c7d-v1']
+    paths: ['.github/workflows/desktop-pr100-final-qualification.yml']
+permissions:
+  contents: read
+concurrency:
+  group: desktop-pr100-final-ca0c4c7d-v1
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 2
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+jobs:
+  native:
+    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qualify/desktop-pr100-final-ca0c4c7d-v1' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.run_attempt == '1' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact branch without persisted credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact first-push and clean source
+        id: initial
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard INITIAL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '22.24.0'
+          architecture: x64
+          package-manager-cache: false
+      - name: Install pinned Rust MSVC toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version=rustc +1.101.0-x86_64-pc-windows-msvc --version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'rustc 1.101.0 (4fe83d837 2026-12-22)') { throw 'RUST_VERSION_HOLD' }
+      - name: Source clean before locked npm
+        id: pre_npm
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard PRE_NPM
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install locked UI dependency set
+        id: npm_ci
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source hygiene after npm ci
+        id: post_npm
+        if: always() && steps.initial.outcome == 'success' && steps.npm_ci.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard POST_NPM_CI
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build locked UI for Tauri frontend asset compile
+        id: ui_build
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source hygiene after UI build
+        id: post_ui
+        if: always() && steps.initial.outcome == 'success' && steps.ui_build.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard POST_UI_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source clean before native compile
+        id: pre_native
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard PRE_NATIVE_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile only exact locked remaining native test targets
+        id: native_build
+        shell: pwsh
+        run: |
+          cargo +1.101.0-x86_64-pc-windows-msvc test --color never --locked --no-run --manifest-path desktop-app/src-tauri/Cargo.toml --bin silent-exec-desktop --test chat_stream_ticket
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source hygiene after native compile
+        id: post_native
+        if: always() && steps.initial.outcome == 'success' && steps.native_build.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard POST_NATIVE_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source clean before remaining native test suites
+        id: pre_remaining
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard PRE_REMAINING
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run exact remaining 56 native tests
+        id: remaining_suite
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($name in @('SILENTEXEC_TEST_LOCK_PATH','SILENTEXEC_TEST_LOCK_EXPECT','SILENTEXEC_CHAT_LOCK_FIXTURE_DIR','SILENTEXEC_CHAT_LOCK_FIXTURE_EXPECT')) {
+            if (Test-Path ("Env:" + $name)) { throw "AMBIENT_FIXTURE_ENV_HOLD" }
+          }
+          function Run-ExactSuite($label, $manifest, $argsForCargo, $expected, $expectedIgnored, $argsForHarness) {
+            $lines = @()
+            cargo +1.101.0-x86_64-pc-windows-msvc test --color never --locked --manifest-path $manifest @argsForCargo -- --test-threads=1 @argsForHarness | Tee-Object -Variable lines
+            if ($LASTEXITCODE -ne 0) { throw "NATIVE_SUITE_EXIT_HOLD_$label" }
+            $passed = @()
+            $ignored = @()
+            $summaries = @()
+            foreach ($line in @($lines)) {
+              if ($line -match '^test ([A-Za-z0-9_:]+) \.\.\. ok$') { $passed += $Matches[1] }
+              elseif ($line -match '^test ([A-Za-z0-9_:]+) \.\.\. ignored(?:, Only the exact owned synthetic parent launches this child)?$') { $ignored += $Matches[1] }
+              elseif ($line -match '^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; \d+ measured; \d+ filtered out; finished in [0-9.]+s$') {
+                $summaries += [pscustomobject]@{Passed=[int]$Matches[1];Ignored=[int]$Matches[2]}
+              }
+              elseif ($line -match '^test (?!result:)' -or $line -match '^test result:') { throw "NATIVE_UNKNOWN_TEST_ROW_HOLD_$label" }
+            }
+            if ($passed.Count -ne $expected.Count -or $ignored.Count -ne $expectedIgnored.Count -or $summaries.Count -ne 1) { throw "NATIVE_COUNT_HOLD_$label" }
+            if ((($passed | Sort-Object) -join '|') -cne (($expected | Sort-Object) -join '|') -or (($ignored | Sort-Object) -join '|') -cne (($expectedIgnored | Sort-Object) -join '|')) { throw "NATIVE_NAMES_HOLD_$label" }
+            if ($summaries[0].Passed -ne $expected.Count -or $summaries[0].Ignored -ne $expectedIgnored.Count) { throw "NATIVE_SUMMARY_HOLD_$label" }
+            Write-Output "DESKTOP_PR100_FINAL_${label}_PASS count=$($passed.Count) ignored=$($ignored.Count)"
+          }
+          Run-ExactSuite 'ATTACHMENT' 'desktop-app/src-tauri/Cargo.toml' @('--bin','silent-exec-desktop','local_chat_attachment::tests') @('local_chat_attachment::tests::utf8_bom_arabic_csv_is_literal_data_not_a_formula_engine','local_chat_attachment::tests::unsupported_binary_and_path_like_metadata_fail_closed_without_mutation','local_chat_attachment::tests::count_size_and_global_serialized_caps_are_enforced','local_chat_attachment::tests::explicit_selection_cross_session_stale_ids_and_restart','local_chat_attachment::tests::json_delimiting_budget_and_utf8_truncation_are_exact','local_chat_attachment::tests::invalid_persisted_set_is_not_treated_as_empty','local_chat_attachment::tests::prompt_preparation_is_read_only_and_debug_does_not_leak_text_or_name') @() @()
+          Run-ExactSuite 'LIVE' 'desktop-app/src-tauri/Cargo.toml' @('--bin','silent-exec-desktop','local_chat::live::tests') @('local_chat::live::tests::fixture_dirs_with_same_stamp_are_unique_and_preserve_occupied_path','local_chat::live::tests::explicit_chat_model_selection_is_independent_and_filters_unverified_tags','local_chat::live::tests::explicit_model_test_request_must_match_selection_before_dispatch','local_chat::live::tests::explicit_model_discovery_uses_owned_bounded_loopback_only','local_chat::live::tests::explicit_model_test_uses_chat_stream_receipt_without_user_history','local_chat::live::tests::auxiliary_boundary_reconciles_only_its_explicit_probe_ticket','local_chat::live::tests::explicit_model_test_rejects_remote_metadata_with_failed_receipt','local_chat::live::tests::renderer_baseline_denies_intervening_append_and_same_length_change_before_reserve','local_chat::live::tests::durable_real_stream_commits_full_pair_then_receipt_survives_result_drop','local_chat::live::tests::temporary_real_stream_cancel_and_channel_failure_then_retry_never_touch_disk','local_chat::live::tests::temporary_real_stream_reselects_csv_and_removal_keeps_only_prior_quotes','local_chat::live::tests::real_stream_model_revalidation_failure_keeps_durable_history','local_chat::live::tests::late_successful_preview_or_model_revalidation_cannot_save','local_chat::live::tests::valid_terminal_body_with_redirect_status_is_never_committed','local_chat::live::tests::duplicate_metadata_rejected_before_any_chat_request','local_chat::live::tests::externally_requested_stop_interrupts_stalled_metadata_in_hosted_blocking_worker','local_chat::live::tests::save_failure_after_commit_fence_keeps_prior_history_and_failed_receipt','local_chat::live::tests::durable_request_and_compare_share_one_snapshot_preserve_external_observed_change','local_chat::live::tests::capped_real_stream_preserves_preview_but_never_records_durable_or_temporary_turn','local_chat::live::tests::expired_final_commit_fence_does_not_consume_stop_authority') @() @()
+          Run-ExactSuite 'TICKET' 'desktop-app/src-tauri/Cargo.toml' @('--test','chat_stream_ticket') @('chat_stream_parser::tests::fragmented_unicode_and_coalesced_frames','chat_stream_parser::tests::incomplete_or_extra_terminal_data_fails','chat_stream_parser::tests::malformed_and_remote_and_non_text_fail','chat_stream_parser::tests::capped_terminal_preview_only_and_strict_finish','chat_stream_parser::tests::hard_wire_frame_and_generated_text_budgets','chat_stream_parser::tests::raw_duplicate_known_fields_are_rejected_before_preview','chat_stream_parser::tests::crlf_and_benign_metadata_null_and_empty_values','chat_stream_parser::tests::blank_missing_fields_invalid_utf8_and_thinking_only','chat_stream_parser::tests::late_remote_and_duplicate_terminal_poison_even_after_valid_preview','chat_stream_parser::tests::exact_bounds_are_accepted_and_one_extra_is_not','chat_request_ticket::tests::cancel_before_start_and_repeat_preserves_single_slot','chat_request_ticket::tests::wrong_session_stale_ticket_and_snapshot_mismatch_deny','chat_request_ticket::tests::deterministic_cancel_before_commit','chat_request_ticket::tests::deterministic_commit_before_cancel','chat_request_ticket::tests::cancel_and_commit_have_one_linearized_winner','chat_request_ticket::tests::after_commit_channel_failure_uses_authoritative_receipt','chat_request_ticket::tests::abandoned_cancelled_reservation_can_expire_but_active_cannot','chat_request_ticket::tests::capped_receipt_is_not_committed_and_cancel_wins','chat_request_ticket::tests::failed_save_during_commit_is_not_success','chat_owned_transport::tests::actual_loopback_delta_before_terminal_and_owned_successful_exit','chat_owned_transport::tests::actual_blocked_metadata_read_cancel_reaps_curl','chat_owned_transport::tests::actual_partial_stream_cancel_no_commit_receipt_then_retry','chat_owned_transport::tests::one_absolute_deadline_across_tags_show_and_chat','chat_owned_transport::tests::async_write_backpressure_cancellation_without_recreated_write_all','chat_owned_transport::tests::malformed_stream_kills_and_reaps_owned_curl','chat_owned_transport::tests::terminal_frame_with_failed_http_exit_is_not_committable','chat_owned_transport::tests::bounded_body_rejects_one_extra_byte','chat_owned_transport::tests::retained_owned_child_blocks_next_transfer_until_observed_exit','chat_owned_transport::tests::invalid_input_and_pre_cancel_do_not_spawn') @() @()
+      - name: Source hygiene after remaining native test suites
+        id: post_remaining
+        if: always() && steps.initial.outcome == 'success' && steps.remaining_suite.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard POST_REMAINING
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Final exact source and locks gate, no cleanup
+        id: final_guard
+        if: always() && steps.initial.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '78d415dab0ff4281140b1276fb4cf006ccf1b1e2') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard FINAL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  browser:
+    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qualify/desktop-pr100-final-ca0c4c7d-v1' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.run_attempt == '1' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout without persistent credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact first-push and clean source
+        id: initial
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" INITIAL
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '22.24.0'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Source clean before locked npm
+        id: pre_npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" PRE_NPM
+      - name: Install locked UI dependency set
+        id: npm_ci
+        working-directory: desktop-app/ui
+        run: npm ci --no-audit --no-fund
+      - name: Source hygiene after npm ci
+        id: post_npm
+        if: always() && steps.initial.outcome == 'success' && steps.npm_ci.outcome != 'skipped'
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" POST_NPM_CI
+      - name: Build locked desktop UI
+        id: ui_build
+        working-directory: desktop-app/ui
+        run: npm run build
+      - name: Source hygiene after UI build
+        id: post_ui
+        if: always() && steps.initial.outcome == 'success' && steps.ui_build.outcome != 'skipped'
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" POST_UI_BUILD
+      - name: Source clean before browser dependencies
+        id: pre_browser_deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" PRE_BROWSER_DEPS
+
+      - name: Install hash-locked Playwright and official headless Chromium
+        id: browser_deps
+        run: |
+          python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r desktop-app/ui/tests/visual-requirements.txt
+          python -m playwright install --with-deps --only-shell chromium
+
+      - name: Source hygiene after browser dependencies
+        id: post_browser_deps
+        if: always() && steps.initial.outcome == 'success' && steps.browser_deps.outcome != 'skipped'
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" POST_BROWSER_DEPS
+      - name: Source clean before browser fixture
+        id: pre_browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" PRE_BROWSER
+      - name: Exercise synthetic loopback-only UI and verify all nine screenshots
+        id: browser_fixture
+        run: python -I desktop-app/ui/tests/ui_fixture.py --output-dir "$RUNNER_TEMP/silentexec-desktop-visual"
+      - name: Source hygiene after browser fixture
+        id: post_browser
+        if: always() && steps.initial.outcome == 'success' && steps.browser_fixture.outcome != 'skipped'
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" POST_BROWSER
+
+      - name: Verify exact synthetic UI receipt and nine PNG digests
+        run: |
+          python -I -B - <<'PY'
+          import hashlib, json, os, struct
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "silentexec-desktop-visual"
+          expected_checks = ["chat-draft-isolation","agent-example-prefill-no-dispatch","agent-history-held-no-ipc","agent-new-task-draft-cancel-and-confirm","model-discovery-fixture","held-tool-start","appearance-light","agent-model-startup-hint-disclosed-bilingually","rtl-narrow-history-selection-draft-isolation","stream-rtl-short-stop-composer","temporary-four-long-filenames-rtl-short-composer","temporary-explicit-selection-retry-followup","temporary-cancel-remove-draft-isolation","length-limited-temporary-rtl-retains-selected-evidence","stale-renderer-baseline-reloads-before-explicit-resend","stale-reload-failure-blocks-send-until-authoritative-reload","stream-stop-before-start-and-stalled-metadata","stream-provisional-preview-navigation-authoritative-result","stream-lost-result-receipt-reload-stale-response-isolation","stream-stop-distinct-submit-control-no-implicit-retry","committed-saved-receipt-recovers-original-offset-and-full-later-history","committed-saved-receipt-refuses-prefix-original-offset-and-malformed-suffix","synthetic-process-reset-temporary-not-in-durable-history","history-reload-survives-creation-and-restores-complete-list","length-limited-receipt-retains-selectable-preview-and-draft-without-save","archive-confirmation-failure-reload-and-durable-history-isolation","agent-mode-pending-failed-and-acknowledged-dispatch-held","endpoint-draft-survives-pending-save-and-navigation","initial-unowned-draft-ordinary-new","forced-compact-sidebar-control-truth","initial-unowned-draft-temporary-new","warning-text-contrast-light-dark","enabled-stop-icon-contrast-light-dark"]
+          expected_files = ["chat-dark-en.png","agent-dark-en.png","agent-held-draft-dark-en.png","models-dark-en.png","tools-dark-en.png","settings-light-en.png","chat-light-en.png","settings-light-ar.png","chat-narrow-light-ar.png"]
+          assert root.is_dir() and not root.is_symlink()
+          assert {p.name for p in root.iterdir()} == {"manifest.json", *expected_files}
+          receipt = root / "manifest.json"
+          assert receipt.is_file() and not receipt.is_symlink() and 0 < receipt.stat().st_size <= 32768
+          data = json.loads(receipt.read_text(encoding="utf-8"))
+          assert set(data) == {"fixture_only","browser_version","checks","page_errors","external_requests","native_dispatch_calls","screenshots"}
+          assert data["fixture_only"] is True and data["browser_version"] == "151.0.7922.34"
+          assert data["checks"] == expected_checks and len(expected_checks) == 33
+          assert all(type(data[key]) is int and data[key] == 0 for key in ("page_errors","external_requests","native_dispatch_calls"))
+          rows = data["screenshots"]
+          assert len(rows) == 9 and {row["file"] for row in rows} == set(expected_files)
+          for row in rows:
+              assert set(row) == {"file","size_bytes","sha256","viewport"}
+              p = root / row["file"]
+              assert p.is_file() and not p.is_symlink() and 1024 <= p.stat().st_size <= 4*1024*1024
+              raw = p.read_bytes()
+              assert raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR"
+              assert row["size_bytes"] == len(raw) and row["sha256"] == hashlib.sha256(raw).hexdigest()
+              assert row["viewport"] == list(struct.unpack(">II", raw[16:24]))
+          print("DESKTOP_PR100_FINAL_BROWSER_PASS checks=33 screenshots=9 native_dispatch=0")
+          PY
+
+      - name: Final exact source and locks gate, no cleanup
+        id: final_guard
+        if: always() && steps.initial.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          guard='desktop-app/tests/pr100_final_qualification_guard.py'
+          blob=$(git hash-object --no-filters "$guard")
+          test "$blob" = '78d415dab0ff4281140b1276fb4cf006ccf1b1e2'
+          python -I -B "$guard" FINAL
+
+      - name: Retain synthetic screenshots and checksum manifest
+        # Only fixture-created images after all checks pass; no user data, logs,
+        # models, binaries, release assets, credentials or native desktop captures.
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: desktop-pr100-final-synthetic-visual
+          path: |
+            ${{ runner.temp }}/silentexec-desktop-visual/*.png
+            ${{ runner.temp }}/silentexec-desktop-visual/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false
