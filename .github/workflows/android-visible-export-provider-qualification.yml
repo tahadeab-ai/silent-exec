@@ -1,23 +1,23 @@
 name: Android visible response export provider API31 qualification
 on:
   push:
-    branches: ['qual/visible-export-provider-1d348c41-v2']
+    branches: ['qual/visible-export-provider-b25f0642-v4']
     paths: ['.github/workflows/android-visible-export-provider-qualification.yml']
 permissions:
   contents: read
 concurrency:
-  group: visible-export-provider-1d348c41-v2
+  group: visible-export-provider-b25f0642-v4
   cancel-in-progress: false
 jobs:
   provider:
-    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/visible-export-provider-1d348c41-v2' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/visible-export-provider-b25f0642-v4' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 5
           persist-credentials: false
       - name: Exact primary source and first owner push
         id: initial
@@ -32,14 +32,24 @@ jobs:
               if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_PRIMARY_HOLD")
           base="96e9a2b304a92b3c9d4d1fdee7ec576902af8160"
           failed_parent="1d348c411212cc19c2cdd158aca2ea69bca7c214"
-          branch="refs/heads/qual/visible-export-provider-1d348c41-v2"
+          provider_parent="6f5b1a542f0efb2db8735f36670b1a342ed702b8"
+          dry_parent="b25f064237db77d46c6f82468362acdbbcd2622d"
+          dry_workflow=".github/workflows/android-visible-export-cmake-staging-dry.yml"
+          branch="refs/heads/qual/visible-export-provider-b25f0642-v4"
           workflow=".github/workflows/android-visible-export-provider-qualification.yml"
           head=git("rev-parse","HEAD")
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==head+" "+failed_parent)
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==head+" "+dry_parent)
           need(git("rev-list","--parents","-n","1",failed_parent)==failed_parent+" "+base)
           need(git("rev-parse",failed_parent+":"+workflow)=="b4c31eaad866818831eecb5d84b1e26284428045")
-          need(git("diff","--name-status","--no-renames",failed_parent,head)=="M\t"+workflow)
+          need(git("rev-list","--parents","-n","1",provider_parent)==provider_parent+" "+failed_parent)
+          need(git("rev-list","--parents","-n","1",dry_parent)==dry_parent+" "+provider_parent)
+          need(git("rev-parse",provider_parent+":"+workflow)=="167f9d60b041a510cba0b7ce92ef8b3299d32b99")
+          need(git("diff","--name-status","--no-renames",failed_parent,provider_parent)=="M\t"+workflow)
+          need(git("diff","--name-status","--no-renames",provider_parent,dry_parent)=="A\t"+dry_workflow)
+          need(git("rev-parse",dry_parent+":"+dry_workflow)=="7ae9ea6ef31be9e9b65b3ec3417d875b15f7c8ee")
+          need(git("rev-parse",dry_parent+":"+workflow)=="167f9d60b041a510cba0b7ce92ef8b3299d32b99")
+          need(git("diff","--name-status","--no-renames",dry_parent,head)=="M\t"+workflow)
           need(event.get("before")=="0"*40 and event.get("after")==head and event.get("created") is True and event.get("deleted") is False and event.get("ref")==branch)
           need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
           need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
@@ -50,7 +60,7 @@ jobs:
           targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
           need(len(delta)==4 and len(pins)==25 and len(carriers)==3 and len(targets)==6)
           need(sorted(git("diff","--name-status","--no-renames",base,failed_parent).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
-          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
+          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted([f"{status}\t{path}" for path,status in delta.items()]+["A\t"+dry_workflow]))
           for path in (*delta,*targets):
               need(not git("ls-tree",base,"--",path))
           for path in targets: need(not git("ls-tree",head,"--",path))
@@ -59,9 +69,10 @@ jobs:
               p=Path(path)
               need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p.absolute())
               need(git("rev-parse",head+":"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          need(stat.S_ISREG(Path(dry_workflow).lstat().st_mode) and Path(dry_workflow).resolve(strict=True)==Path(dry_workflow).absolute() and git("hash-object","--no-filters",dry_workflow)==git("rev-parse","HEAD:"+dry_workflow)=="7ae9ea6ef31be9e9b65b3ec3417d875b15f7c8ee")
           need(stat.S_ISREG(Path(workflow).lstat().st_mode) and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
           need(not git("status","--porcelain","--untracked-files=all","--ignored=matching"))
-          print("VISIBLE_EXPORT_PROVIDER_PRIMARY_PASS original_delta=4 correction_delta=1 pins=28")
+          print("VISIBLE_EXPORT_PROVIDER_PRIMARY_PASS original_delta=4 dry_delta=1 correction_delta=1 pins=29")
           PY
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
@@ -182,7 +193,7 @@ jobs:
           need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
           need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
           need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
-          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96",".github/workflows/android-visible-export-cmake-staging-dry.yml":"7ae9ea6ef31be9e9b65b3ec3417d875b15f7c8ee"}
           targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
           mode=os.environ["EXPORT_STAGE_MODE"]
           need(mode in ("baseline","assembled"))
@@ -212,7 +223,7 @@ jobs:
           except UnicodeError:
               print("VISIBLE_EXPORT_PROVIDER_STAGE_STATUS_ENCODING_HOLD")
               need(False)
-          allowed={"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"}
+          allowed={"!! android-agent/app/build/","!! android-agent/build/"}
           if not (expected<=status and status-expected <= allowed):
               extra=status-expected-allowed
               counts={"MISSING_STAGED":len(expected-status),"CXX":0,"PROJECT_CACHE":0,
@@ -226,7 +237,7 @@ jobs:
                   else: kind="OTHER_STATUS"
                   counts[kind]+=1
               print("VISIBLE_EXPORT_PROVIDER_STAGE_STATUS_HOLD "+" ".join(k+"="+str(counts[k]) for k in counts))
-          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"})
+          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/"})
           for path,digest in pins.items():
               p=stage/path
               need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
@@ -238,7 +249,7 @@ jobs:
           for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
               p=root/name
               need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
-          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin"):
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin",stage/"android-agent/app/.cxx"):
               need(not p.exists() and not p.is_symlink())
           if mode=="baseline":
               p=stage/"android-agent/app/src/debug/AndroidManifest.xml"
@@ -316,7 +327,7 @@ jobs:
           need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
           need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
           need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
-          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96",".github/workflows/android-visible-export-cmake-staging-dry.yml":"7ae9ea6ef31be9e9b65b3ec3417d875b15f7c8ee"}
           targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
           mode=os.environ["EXPORT_STAGE_MODE"]
           need(mode in ("baseline","assembled"))
@@ -346,7 +357,7 @@ jobs:
           except UnicodeError:
               print("VISIBLE_EXPORT_PROVIDER_STAGE_STATUS_ENCODING_HOLD")
               need(False)
-          allowed={"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"}
+          allowed={"!! android-agent/app/build/","!! android-agent/build/"}
           if not (expected<=status and status-expected <= allowed):
               extra=status-expected-allowed
               counts={"MISSING_STAGED":len(expected-status),"CXX":0,"PROJECT_CACHE":0,
@@ -360,7 +371,7 @@ jobs:
                   else: kind="OTHER_STATUS"
                   counts[kind]+=1
               print("VISIBLE_EXPORT_PROVIDER_STAGE_STATUS_HOLD "+" ".join(k+"="+str(counts[k]) for k in counts))
-          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"})
+          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/"})
           for path,digest in pins.items():
               p=stage/path
               need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
@@ -372,7 +383,7 @@ jobs:
           for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
               p=root/name
               need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
-          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin"):
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin",stage/"android-agent/app/.cxx"):
               need(not p.exists() and not p.is_symlink())
           if mode=="baseline":
               p=stage/"android-agent/app/src/debug/AndroidManifest.xml"
@@ -380,6 +391,7 @@ jobs:
           print("VISIBLE_EXPORT_PROVIDER_STAGED_PASS mode="+mode+" additions="+str(len(targets)))
           PY
       - name: Assemble exact debug and instrumentation x86_64 APKs (no model)
+        id: assemble
         shell: bash
         run: |
           set -euo pipefail
@@ -389,150 +401,304 @@ jobs:
           export TMPDIR="$root/java-tmp"
           cd "$root/stage/android-agent"
           test ! -e app/build/outputs/apk
-          # Prove the exact CMake output directory is absent before the new
-          # build. Preserve the owner and both parent inode identities.
-          python3 -B -I - <<'PY'
-          import json,os,stat,subprocess
+          # Native outputs are born in the fresh private external directory.
+          # Public finalizeDsl/Cmake.buildStagingDirectory readback was proven
+          # on exact b25f0642 by run 53274072027, job 164981264288.
+          test ! -e app/.cxx
+          test ! -L app/.cxx
+          test ! -e "$root/native-build-output"
+          test ! -L "$root/native-build-output"
+          mkdir -m 700 "$root/native-build-output"
+          set -C
+          cat > "$root/external-native.init.gradle" <<'GROOVY'
+          import org.gradle.api.Action
+          import java.util.concurrent.atomic.AtomicInteger
+          def require = { boolean ok ->
+              if (!ok) throw new GradleException("VISIBLE_EXPORT_PROVIDER_EXTERNAL_DSL_HOLD")
+          }
+          def root = new File(System.getenv("EXPORT_PROVIDER_STAGE_ROOT"))
+          def expectedApp = new File(root,"stage/android-agent/app")
+          def expectedNative = new File(root,"native-build-output")
+          def expectedCmake = new File(expectedApp,"src/main/cpp/CMakeLists.txt")
+          require(root.absolute && root.canonicalFile == root && root.isDirectory())
+          require(expectedApp.canonicalFile == expectedApp && expectedNative.canonicalFile == expectedNative && expectedNative.isDirectory())
+          require(expectedCmake.canonicalFile == expectedCmake && expectedCmake.isFile())
+          require(gradle.startParameter.taskNames == [":app:assembleDebug",":app:assembleDebugAndroidTest"])
+          require(!gradle.startParameter.dryRun)
+          require(!gradle.startParameter.offline)
+          def callbacks = new AtomicInteger(0)
+          gradle.beforeProject { project ->
+              if (project.path == ":app") {
+                  require(project.projectDir.canonicalFile == expectedApp)
+                  project.pluginManager.withPlugin("com.android.application", ({ ignored ->
+                      def components = project.extensions.getByName("androidComponents")
+                      components.finalizeDsl(({ dsl ->
+                          require(callbacks.incrementAndGet() == 1)
+                          def cmake = dsl.externalNativeBuild.cmake
+                          require(cmake.path.canonicalFile == expectedCmake)
+                          def prior = cmake.buildStagingDirectory
+                          require(prior == null || prior.canonicalFile == new File(expectedApp,".cxx"))
+                          cmake.buildStagingDirectory = expectedNative
+                          require(cmake.buildStagingDirectory == expectedNative &&
+                                  cmake.buildStagingDirectory.canonicalFile == expectedNative &&
+                                  cmake.path.canonicalFile == expectedCmake)
+                          println("VISIBLE_EXPORT_PROVIDER_EXTERNAL_DSL_READBACK_PASS")
+                      }) as Action)
+                  }) as Action)
+              }
+          }
+          gradle.taskGraph.whenReady { graph ->
+              def paths = graph.allTasks.collect { it.path }
+              require(callbacks.get() == 1)
+              def required = [":app:configureCMakeDebug[x86_64]",":app:buildCMakeDebug[x86_64]",":app:assembleDebug",":app:assembleDebugAndroidTest"]
+              require(paths.size() >= 4 && paths.size() <= 512 && paths.toSet().size() == paths.size() && paths.containsAll(required))
+              require(paths.findAll { it.contains("CMake") && it.contains("[") }.every { it.contains("x86_64") })
+              println("VISIBLE_EXPORT_PROVIDER_EXTERNAL_GRAPH_PASS")
+          }
+          GROOVY
+          cat > "$root/external-native-guard.py" <<'PY'
+          import hashlib,json,os,re,stat,subprocess,sys
           from pathlib import Path
           def need(ok):
-              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_NATIVE_OUTPUT_ADMISSION_HOLD")
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_EXTERNAL_NATIVE_HOLD")
           root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
           app=root/"stage/android-agent/app"
-          def owned_dir(p):
-              q=p.lstat()
-              need(stat.S_ISDIR(q.st_mode) and q.st_uid==os.getuid() and p.resolve(strict=True)==p)
-              return [q.st_dev,q.st_ino,q.st_uid,stat.S_IMODE(q.st_mode)]
-          def absent(p):
-              try: p.lstat()
+          native=root/"native-build-output"
+          init=root/"external-native.init.gradle"
+          admission=root/"external-native-admission.json"
+          def directory(path):
+              st=path.lstat()
+              need(stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and path.resolve(strict=True)==path)
+              return [st.st_dev,st.st_ino,st.st_uid,stat.S_IMODE(st.st_mode)]
+          def absent(path):
+              try: path.lstat()
               except FileNotFoundError: return
               need(False)
-          receipt={"root":owned_dir(root),"app":owned_dir(app),"head":os.environ["GITHUB_SHA"]}
-          need(receipt["root"][0]==receipt["app"][0] and receipt["root"][3]==0o700)
-          absent(app/".cxx")
-          absent(root/"native-build-output")
-          need(subprocess.check_output(["git","-C",str(root/"stage"),"ls-tree","HEAD","--","android-agent/app/.cxx"])==b"")
-          with (root/"native-output-admission.json").open("xb") as f:
-              f.write(json.dumps(receipt,sort_keys=True,separators=(",",":")).encode("ascii"))
-          print("VISIBLE_EXPORT_PROVIDER_NATIVE_OUTPUT_ADMISSION_PASS")
-          PY
-          timeout --signal=TERM --kill-after=30s 1200s bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon \
-            --console=plain --no-build-cache --project-cache-dir "$root/project-cache" -Pkotlin.project.persistent.dir="$root/kotlin-cache" -Pkotlin.compiler.execution.strategy=in-process
-          llama_list="$(find app/.cxx -type d -path '*/x86_64/_deps/llama_cpp-src' -prune -print)"
-          mapfile -t llama_sources <<< "$llama_list"
-          test "${#llama_sources[@]}" = 1
-          llama_source="${llama_sources[0]}"
-          test -d "$llama_source/.git"
-          test ! -L "$llama_source"
-          test "$(git -C "$llama_source" rev-parse HEAD)" = 1579b02545274244eb159d204218d8dfab37baf0
-          llama_status="$(git -C "$llama_source" status --porcelain --untracked-files=no)"
-          test -z "$llama_status"
-          test "$(git -C "$llama_source" hash-object --no-filters include/llama.h)" = 9cc17a82b529098c8849f3f023f22818bf3d64eb
-          echo VISIBLE_EXPORT_PROVIDER_PINNED_NATIVE_BUILD_SOURCE_PASS
-          # Retire only the exact freshly generated CMake directory to an
-          # absent private sibling after the pinned llama source proof. This
-          # does not delete or ignore anything, change the APK, or alter the
-          # original source acceptance predicate.
-          python3 -B -I - <<'PY'
-          import ctypes,hashlib,json,os,re,stat
-          from pathlib import Path
-          def need(ok,label):
-              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_NATIVE_OUTPUT_"+label+"_HOLD")
-          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
-          app=root/"stage/android-agent/app"
-          src=app/".cxx"
-          dst=root/"native-build-output"
-          def directory(p):
-              q=p.lstat()
-              need(stat.S_ISDIR(q.st_mode) and q.st_uid==os.getuid() and p.resolve(strict=True)==p,"PARENT")
-              return [q.st_dev,q.st_ino,q.st_uid,stat.S_IMODE(q.st_mode)]
-          def absent(p):
-              try: p.lstat()
-              except FileNotFoundError: return
-              need(False,"DESTINATION")
-          def no_mounts(base):
-              with Path("/proc/self/mountinfo").open("rb") as f: data=f.read(1048577)
-              need(0<len(data)<=1048576 and data.endswith(b"\n"),"MOUNTINFO_CAP")
-              for row in data.splitlines():
+          def plain(path,cap):
+              st=path.lstat()
+              need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_uid==os.getuid() and
+                   path.resolve(strict=True)==path and 0<st.st_size<=cap)
+              with path.open("rb") as f: raw=f.read(cap+1)
+              need(len(raw)==st.st_size)
+              return raw
+          def no_mounts():
+              with Path("/proc/self/mountinfo").open("rb") as f: raw=f.read(1048577)
+              need(0<len(raw)<=1048576 and raw.endswith(b"\n"))
+              for row in raw.splitlines():
                   fields=row.split(b" ")
-                  need(len(fields)>=10 and b"-" in fields and fields[4].startswith(b"/"),"MOUNTINFO_SCHEMA")
-                  path=Path(os.fsdecode(re.sub(rb"\\([0-7]{3})",lambda m:bytes([int(m[1],8)]),fields[4])))
-                  need(path!=base and base not in path.parents,"MOUNT")
-          receipt_path=root/"native-output-admission.json"
-          st=receipt_path.lstat()
-          need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_uid==os.getuid() and
-               receipt_path.resolve(strict=True)==receipt_path and 0<st.st_size<=1024,"RECEIPT")
-          with receipt_path.open("rb") as f: data=f.read(1025)
-          need(len(data)==st.st_size,"RECEIPT_SIZE")
-          known=json.loads(data)
-          need(known=={"root":directory(root),"app":directory(app),"head":os.environ["GITHUB_SHA"]},"PARENT_IDENTITY")
-          source_stamp=directory(src)
-          need(source_stamp[0]==known["root"][0]==known["app"][0] and known["root"][3]==0o700,"FILESYSTEM")
-          absent(dst)
-          def inventory(base):
-              no_mounts(base)
-              entries=[]; total=0
-              def fail_walk(exc): raise RuntimeError("VISIBLE_EXPORT_PROVIDER_NATIVE_OUTPUT_WALK_HOLD")
-              for current,dirs,files in os.walk(base,followlinks=False,onerror=fail_walk):
-                  parent=Path(current)
-                  for p in [parent]+[parent/name for name in files]:
-                      info=p.lstat()
-                      need(info.st_uid==os.getuid() and info.st_dev==source_stamp[0],"ENTRY_IDENTITY")
-                      if p==parent:
-                          need(stat.S_ISDIR(info.st_mode),"DIRECTORY")
-                      else:
-                          need(stat.S_ISREG(info.st_mode) and info.st_nlink==1,"REGULAR_SINGLE_LINK")
-                          total+=info.st_size
-                      need(p.resolve(strict=True)==p,"ENTRY_PATH")
-                      entries.append((os.fsencode(p.relative_to(base).as_posix()),info.st_dev,info.st_ino,
-                           info.st_uid,info.st_mode,info.st_nlink,info.st_size,info.st_mtime_ns))
-                      need(len(entries)<=30000 and total<=2147483648,"INVENTORY_CAP")
-                  for name in dirs:
-                      p=parent/name
-                      info=p.lstat()
-                      need(stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and
-                           info.st_dev==source_stamp[0] and p.resolve(strict=True)==p,"DIRECTORY_LINK")
-              need(len(entries)>1 and total>0,"EMPTY")
-              h=hashlib.sha256()
-              for name,*stamps in sorted(entries):
-                  h.update(len(name).to_bytes(4,"big")); h.update(name)
-                  h.update((":".join(str(x) for x in stamps)+"\n").encode("ascii"))
-              return len(entries),total,h.digest()
-          before=inventory(src)
-          # Linux renameat2(RENAME_NOREPLACE): never adopt/overwrite any leaf.
-          root_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-          app_fd=os.open(app,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-          src_fd=os.open(".cxx",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=app_fd)
-          try:
-              def fd_stamp(fd):
-                  q=os.fstat(fd)
-                  return [q.st_dev,q.st_ino,q.st_uid,stat.S_IMODE(q.st_mode)]
-              need(fd_stamp(root_fd)==known["root"] and fd_stamp(app_fd)==known["app"] and
-                   fd_stamp(src_fd)==source_stamp,"FD_IDENTITY")
-              need(directory(root)==known["root"] and directory(app)==known["app"] and directory(src)==source_stamp,"PATH_REPROOF")
-              absent(dst)
-              libc=ctypes.CDLL(None,use_errno=True)
-              rename=libc.renameat2
-              rename.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
-              rename.restype=ctypes.c_int
-              need(rename(app_fd,b".cxx",root_fd,b"native-build-output",1)==0,"NOREPLACE_RENAME")
-              absent(src)
-              need(directory(dst)==source_stamp and fd_stamp(src_fd)==source_stamp and
-                   directory(root)==known["root"] and directory(app)==known["app"],"RETIRED_IDENTITY")
-              need(inventory(dst)==before,"RETIRED_INVENTORY")
-          finally:
-              os.close(src_fd); os.close(app_fd); os.close(root_fd)
-          print("VISIBLE_EXPORT_PROVIDER_NATIVE_OUTPUT_RETIRED_PASS")
+                  need(len(fields)>=10 and b"-" in fields and fields[4].startswith(b"/"))
+                  p=Path(os.fsdecode(re.sub(rb"\\([0-7]{3})",lambda m:bytes([int(m[1],8)]),fields[4])))
+                  need(p!=root and root not in p.parents)
+          def git(path,*args):
+              result=subprocess.run(["/usr/bin/git","-C",str(path),*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
+              need(result.returncode==0 and not result.stderr and len(result.stdout)<=65536)
+              return result.stdout
+          def identity():
+              need(root.parent==Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and root.name.startswith("visible-export-provider."))
+              ds=[directory(root),directory(app),directory(native)]
+              need(ds[0][0]==ds[1][0]==ds[2][0] and ds[0][3]==ds[2][3]==0o700)
+              absent(app/".cxx")
+              no_mounts()
+              return {"dirs":ds,"init":hashlib.sha256(plain(init,65536)).hexdigest(),"head":os.environ["GITHUB_SHA"]}
+          def source():
+              # Only descend a bounded exact AGP per-variant path, never inventory,
+              # follow, move, or delete any unrelated generated output.
+              debug=native/"Debug"
+              directory(debug)
+              selected=[]
+              with os.scandir(debug) as entries:
+                  for i,entry in enumerate(entries):
+                      need(i<16 and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",entry.name) is not None)
+                      branch=debug/entry.name
+                      directory(branch)
+                      abi=branch/"x86_64"
+                      if not abi.exists() and not abi.is_symlink(): continue
+                      directory(abi)
+                      deps=abi/"_deps"
+                      directory(deps)
+                      path=deps/"llama_cpp-src"
+                      directory(path)
+                      selected.append(path)
+              need(len(selected)==1)
+              llama=selected[0]
+              directory(llama/".git")
+              need(git(llama,"rev-parse","--show-toplevel").strip()==os.fsencode(llama))
+              need(git(llama,"rev-parse","HEAD").strip()==b"1579b02545274244eb159d204218d8dfab37baf0")
+              need(not git(llama,"status","--porcelain","--untracked-files=no"))
+              directory(llama/"include")
+              header=llama/"include/llama.h"
+              st=header.lstat()
+              need(stat.S_ISREG(st.st_mode) and header.resolve(strict=True)==header and st.st_uid==os.getuid())
+              need(git(llama,"hash-object","--no-filters","include/llama.h").strip()==b"9cc17a82b529098c8849f3f023f22818bf3d64eb")
+              return {"relative":str(llama.relative_to(native)),"directory":directory(llama),"git":directory(llama/".git")}
+          mode=sys.argv[1]
+          need(mode in ("before","after","final"))
+          current=identity()
+          if mode=="before":
+              with os.scandir(native) as entries: need(next(entries,None) is None)
+              need(not git(root/"stage","ls-tree","HEAD","--","android-agent/app/.cxx"))
+              with admission.open("xb") as f: f.write(json.dumps(current,sort_keys=True,separators=(",",":")).encode("ascii"))
+              print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_NATIVE_ADMISSION_PASS")
+          else:
+              need(json.loads(plain(admission,2048))==current)
+              pinned=source()
+              need(identity()==current)
+              receipt=root/"external-native-source.json"
+              if mode=="after":
+                  with receipt.open("xb") as f: f.write(json.dumps(pinned,sort_keys=True,separators=(",",":")).encode("ascii"))
+                  print("VISIBLE_EXPORT_PROVIDER_PINNED_NATIVE_BUILD_SOURCE_PASS")
+                  print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_NATIVE_REPROOF_PASS")
+              else:
+                  need(json.loads(plain(receipt,2048))==pinned)
+                  print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_NATIVE_FINAL_PASS")
           PY
-          native_rel="${llama_source#app/.cxx/}"
-          test "$native_rel" != "$llama_source"
-          retired_llama="$root/native-build-output/$native_rel"
-          test -d "$retired_llama/.git"
-          test ! -L "$retired_llama"
-          test "$(git -C "$retired_llama" rev-parse HEAD)" = 1579b02545274244eb159d204218d8dfab37baf0
-          retired_status="$(git -C "$retired_llama" status --porcelain --untracked-files=no)"
-          test -z "$retired_status"
-          test "$(git -C "$retired_llama" hash-object --no-filters include/llama.h)" = 9cc17a82b529098c8849f3f023f22818bf3d64eb
-          echo VISIBLE_EXPORT_PROVIDER_RETIRED_NATIVE_SOURCE_REPROOF_PASS
+          cat > "$root/external-build-collector.py" <<'PY'
+          import os,stat,sys
+          from pathlib import Path
+          cap=4194304
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+          if len(sys.argv)!=2 or sys.argv[1] not in {"build"}:
+              raise SystemExit(1)
+          path=root/(sys.argv[1]+".log")
+          try:
+              st=root.lstat()
+              assert stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700 and root.resolve(strict=True)==root
+              fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+              with os.fdopen(fd,"wb") as out:
+                  total=0
+                  while total<=cap:
+                      chunk=sys.stdin.buffer.read(min(65536,cap+1-total))
+                      if not chunk: break
+                      out.write(chunk)
+                      total+=len(chunk)
+                  out.flush()
+                  info=os.fstat(out.fileno())
+                  assert stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and info.st_nlink==1 and info.st_size==total
+              if total>cap:
+                  print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_BUILD_LOG_CAP_HOLD",flush=True)
+                  raise SystemExit(1)
+              print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_BUILD_LOG_BOUNDED",flush=True)
+          except (OSError,AssertionError):
+              print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_BUILD_LOG_IO_HOLD",flush=True)
+              raise SystemExit(1) from None
+          PY
+          set +C
+          python3 -B -I - before <<'PY'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_HOLD")
+          def stamp(st):
+              return (st.st_dev,st.st_ino,st.st_uid,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns)
+          def verify():
+              phase=sys.argv[1]
+              need(phase in ("before","after","final"))
+              root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+              need(root.is_absolute() and root.parent==Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and
+                   root.name.startswith("visible-export-provider.") and root.resolve(strict=True)==root)
+              root_info=root.lstat()
+              need(stat.S_ISDIR(root_info.st_mode) and root_info.st_uid==os.getuid() and stat.S_IMODE(root_info.st_mode)==0o700)
+              root_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+              try:
+                  def dir_stamp(st): return (st.st_dev,st.st_ino,st.st_uid,st.st_mode)
+                  need(dir_stamp(os.fstat(root_fd))==dir_stamp(root_info))
+                  def read(name,cap,expected_size=None):
+                      path=root/name
+                      need(path.resolve(strict=True)==path)
+                      pre=os.stat(name,dir_fd=root_fd,follow_symlinks=False)
+                      need(stat.S_ISREG(pre.st_mode) and pre.st_uid==os.getuid() and pre.st_nlink==1 and
+                           stat.S_IMODE(pre.st_mode)==0o600 and 0<pre.st_size<=cap and
+                           (expected_size is None or pre.st_size==expected_size))
+                      fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root_fd)
+                      with os.fdopen(fd,"rb") as f:
+                          need(stamp(os.fstat(f.fileno()))==stamp(pre))
+                          raw=f.read(cap+1)
+                          need(len(raw)==pre.st_size and stamp(os.fstat(f.fileno()))==stamp(pre))
+                      need(stamp(os.stat(name,dir_fd=root_fd,follow_symlinks=False))==stamp(pre) and path.resolve(strict=True)==path)
+                      return raw
+                  for name,size,sha in (
+                      ("external-native.init.gradle",2597,"4ef204cd53cc8506016bb9b3046c9766864be74740a7677d449b74d54dd91f5f"),
+                      ("external-native-guard.py",4567,"810668ff17d5dad224e3bdd6a715b61049b2b29963ebcd7c780d812396239cfa"),
+                      ("external-build-collector.py",1198,"b9ca2c07ccaa6fd916b0ac9eed80b8dd2109f8807bddb266652e15b6ab60224b"),
+                  ):
+                      need(hashlib.sha256(read(name,65536,size)).hexdigest()==sha)
+                  if phase=="after":
+                      raw=read("build.log",4194304)
+                      rows=raw.split(b"\n")
+                      need(rows.count(b"VISIBLE_EXPORT_PROVIDER_EXTERNAL_DSL_READBACK_PASS")==1)
+                      need(rows.count(b"VISIBLE_EXPORT_PROVIDER_EXTERNAL_GRAPH_PASS")==1)
+                      print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_BUILD_LOG_RECEIPT_PASS")
+                  need(dir_stamp(os.fstat(root_fd))==dir_stamp(root_info) and dir_stamp(root.lstat())==dir_stamp(root_info))
+              finally:
+                  os.close(root_fd)
+              print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_REPROOF_PASS_"+phase.upper())
+          try:
+              verify()
+          except Exception:
+              raise SystemExit("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_HOLD") from None
+          PY
+          python3 -B -I "$root/external-native-guard.py" before
+          set +e
+          timeout --signal=TERM --kill-after=30s 1200s bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon \
+            --no-configuration-cache --console=plain --no-build-cache --project-cache-dir "$root/project-cache" -Pkotlin.project.persistent.dir="$root/kotlin-cache" -Pkotlin.compiler.execution.strategy=in-process -Pandroid.builder.sdkDownload=false --init-script "$root/external-native.init.gradle" 2>&1 | python3 -B -I "$root/external-build-collector.py" build
+          codes=("${PIPESTATUS[@]}")
+          set -e
+          test "${#codes[@]}" = 2 && test "${codes[0]}" = 0 && test "${codes[1]}" = 0 || { echo VISIBLE_EXPORT_PROVIDER_EXTERNAL_BUILD_HOLD; exit 1; }
+          python3 -B -I - after <<'PY'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_HOLD")
+          def stamp(st):
+              return (st.st_dev,st.st_ino,st.st_uid,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns)
+          def verify():
+              phase=sys.argv[1]
+              need(phase in ("before","after","final"))
+              root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+              need(root.is_absolute() and root.parent==Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and
+                   root.name.startswith("visible-export-provider.") and root.resolve(strict=True)==root)
+              root_info=root.lstat()
+              need(stat.S_ISDIR(root_info.st_mode) and root_info.st_uid==os.getuid() and stat.S_IMODE(root_info.st_mode)==0o700)
+              root_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+              try:
+                  def dir_stamp(st): return (st.st_dev,st.st_ino,st.st_uid,st.st_mode)
+                  need(dir_stamp(os.fstat(root_fd))==dir_stamp(root_info))
+                  def read(name,cap,expected_size=None):
+                      path=root/name
+                      need(path.resolve(strict=True)==path)
+                      pre=os.stat(name,dir_fd=root_fd,follow_symlinks=False)
+                      need(stat.S_ISREG(pre.st_mode) and pre.st_uid==os.getuid() and pre.st_nlink==1 and
+                           stat.S_IMODE(pre.st_mode)==0o600 and 0<pre.st_size<=cap and
+                           (expected_size is None or pre.st_size==expected_size))
+                      fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root_fd)
+                      with os.fdopen(fd,"rb") as f:
+                          need(stamp(os.fstat(f.fileno()))==stamp(pre))
+                          raw=f.read(cap+1)
+                          need(len(raw)==pre.st_size and stamp(os.fstat(f.fileno()))==stamp(pre))
+                      need(stamp(os.stat(name,dir_fd=root_fd,follow_symlinks=False))==stamp(pre) and path.resolve(strict=True)==path)
+                      return raw
+                  for name,size,sha in (
+                      ("external-native.init.gradle",2597,"4ef204cd53cc8506016bb9b3046c9766864be74740a7677d449b74d54dd91f5f"),
+                      ("external-native-guard.py",4567,"810668ff17d5dad224e3bdd6a715b61049b2b29963ebcd7c780d812396239cfa"),
+                      ("external-build-collector.py",1198,"b9ca2c07ccaa6fd916b0ac9eed80b8dd2109f8807bddb266652e15b6ab60224b"),
+                  ):
+                      need(hashlib.sha256(read(name,65536,size)).hexdigest()==sha)
+                  if phase=="after":
+                      raw=read("build.log",4194304)
+                      rows=raw.split(b"\n")
+                      need(rows.count(b"VISIBLE_EXPORT_PROVIDER_EXTERNAL_DSL_READBACK_PASS")==1)
+                      need(rows.count(b"VISIBLE_EXPORT_PROVIDER_EXTERNAL_GRAPH_PASS")==1)
+                      print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_BUILD_LOG_RECEIPT_PASS")
+                  need(dir_stamp(os.fstat(root_fd))==dir_stamp(root_info) and dir_stamp(root.lstat())==dir_stamp(root_info))
+              finally:
+                  os.close(root_fd)
+              print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_REPROOF_PASS_"+phase.upper())
+          try:
+              verify()
+          except Exception:
+              raise SystemExit("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_HOLD") from None
+          PY
+          python3 -B -I "$root/external-native-guard.py" after
           host_list="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk')"
           mapfile -t hosts <<< "$host_list"
           test_list="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -type f -name '*.apk')"
@@ -592,7 +758,7 @@ jobs:
           need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
           need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
           need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
-          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96",".github/workflows/android-visible-export-cmake-staging-dry.yml":"7ae9ea6ef31be9e9b65b3ec3417d875b15f7c8ee"}
           targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
           mode=os.environ["EXPORT_STAGE_MODE"]
           need(mode in ("baseline","assembled"))
@@ -622,7 +788,7 @@ jobs:
           except UnicodeError:
               print("VISIBLE_EXPORT_PROVIDER_STAGE_STATUS_ENCODING_HOLD")
               need(False)
-          allowed={"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"}
+          allowed={"!! android-agent/app/build/","!! android-agent/build/"}
           if not (expected<=status and status-expected <= allowed):
               extra=status-expected-allowed
               counts={"MISSING_STAGED":len(expected-status),"CXX":0,"PROJECT_CACHE":0,
@@ -636,7 +802,7 @@ jobs:
                   else: kind="OTHER_STATUS"
                   counts[kind]+=1
               print("VISIBLE_EXPORT_PROVIDER_STAGE_STATUS_HOLD "+" ".join(k+"="+str(counts[k]) for k in counts))
-          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"})
+          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/"})
           for path,digest in pins.items():
               p=stage/path
               need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
@@ -648,7 +814,7 @@ jobs:
           for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
               p=root/name
               need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
-          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin"):
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin",stage/"android-agent/app/.cxx"):
               need(not p.exists() and not p.is_symlink())
           if mode=="baseline":
               p=stage/"android-agent/app/src/debug/AndroidManifest.xml"
@@ -1513,14 +1679,24 @@ jobs:
               if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_PRIMARY_HOLD")
           base="96e9a2b304a92b3c9d4d1fdee7ec576902af8160"
           failed_parent="1d348c411212cc19c2cdd158aca2ea69bca7c214"
-          branch="refs/heads/qual/visible-export-provider-1d348c41-v2"
+          provider_parent="6f5b1a542f0efb2db8735f36670b1a342ed702b8"
+          dry_parent="b25f064237db77d46c6f82468362acdbbcd2622d"
+          dry_workflow=".github/workflows/android-visible-export-cmake-staging-dry.yml"
+          branch="refs/heads/qual/visible-export-provider-b25f0642-v4"
           workflow=".github/workflows/android-visible-export-provider-qualification.yml"
           head=git("rev-parse","HEAD")
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==head+" "+failed_parent)
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==head+" "+dry_parent)
           need(git("rev-list","--parents","-n","1",failed_parent)==failed_parent+" "+base)
           need(git("rev-parse",failed_parent+":"+workflow)=="b4c31eaad866818831eecb5d84b1e26284428045")
-          need(git("diff","--name-status","--no-renames",failed_parent,head)=="M\t"+workflow)
+          need(git("rev-list","--parents","-n","1",provider_parent)==provider_parent+" "+failed_parent)
+          need(git("rev-list","--parents","-n","1",dry_parent)==dry_parent+" "+provider_parent)
+          need(git("rev-parse",provider_parent+":"+workflow)=="167f9d60b041a510cba0b7ce92ef8b3299d32b99")
+          need(git("diff","--name-status","--no-renames",failed_parent,provider_parent)=="M\t"+workflow)
+          need(git("diff","--name-status","--no-renames",provider_parent,dry_parent)=="A\t"+dry_workflow)
+          need(git("rev-parse",dry_parent+":"+dry_workflow)=="7ae9ea6ef31be9e9b65b3ec3417d875b15f7c8ee")
+          need(git("rev-parse",dry_parent+":"+workflow)=="167f9d60b041a510cba0b7ce92ef8b3299d32b99")
+          need(git("diff","--name-status","--no-renames",dry_parent,head)=="M\t"+workflow)
           need(event.get("before")=="0"*40 and event.get("after")==head and event.get("created") is True and event.get("deleted") is False and event.get("ref")==branch)
           need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
           need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
@@ -1531,7 +1707,7 @@ jobs:
           targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
           need(len(delta)==4 and len(pins)==25 and len(carriers)==3 and len(targets)==6)
           need(sorted(git("diff","--name-status","--no-renames",base,failed_parent).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
-          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
+          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted([f"{status}\t{path}" for path,status in delta.items()]+["A\t"+dry_workflow]))
           for path in (*delta,*targets):
               need(not git("ls-tree",base,"--",path))
           for path in targets: need(not git("ls-tree",head,"--",path))
@@ -1540,9 +1716,10 @@ jobs:
               p=Path(path)
               need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p.absolute())
               need(git("rev-parse",head+":"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          need(stat.S_ISREG(Path(dry_workflow).lstat().st_mode) and Path(dry_workflow).resolve(strict=True)==Path(dry_workflow).absolute() and git("hash-object","--no-filters",dry_workflow)==git("rev-parse","HEAD:"+dry_workflow)=="7ae9ea6ef31be9e9b65b3ec3417d875b15f7c8ee")
           need(stat.S_ISREG(Path(workflow).lstat().st_mode) and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
           need(not git("status","--porcelain","--untracked-files=all","--ignored=matching"))
-          print("VISIBLE_EXPORT_PROVIDER_PRIMARY_PASS original_delta=4 correction_delta=1 pins=28")
+          print("VISIBLE_EXPORT_PROVIDER_PRIMARY_PASS original_delta=4 dry_delta=1 correction_delta=1 pins=29")
           PY
           if [[ "${{ steps.stage.outcome }}" == success ]]; then
           EXPORT_STAGE_MODE=assembled python3 -B -I - <<'PY'
@@ -1559,7 +1736,7 @@ jobs:
           need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
           need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
           need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
-          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96",".github/workflows/android-visible-export-cmake-staging-dry.yml":"7ae9ea6ef31be9e9b65b3ec3417d875b15f7c8ee"}
           targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
           mode=os.environ["EXPORT_STAGE_MODE"]
           need(mode in ("baseline","assembled"))
@@ -1589,7 +1766,7 @@ jobs:
           except UnicodeError:
               print("VISIBLE_EXPORT_PROVIDER_STAGE_STATUS_ENCODING_HOLD")
               need(False)
-          allowed={"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"}
+          allowed={"!! android-agent/app/build/","!! android-agent/build/"}
           if not (expected<=status and status-expected <= allowed):
               extra=status-expected-allowed
               counts={"MISSING_STAGED":len(expected-status),"CXX":0,"PROJECT_CACHE":0,
@@ -1603,7 +1780,7 @@ jobs:
                   else: kind="OTHER_STATUS"
                   counts[kind]+=1
               print("VISIBLE_EXPORT_PROVIDER_STAGE_STATUS_HOLD "+" ".join(k+"="+str(counts[k]) for k in counts))
-          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"})
+          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/"})
           for path,digest in pins.items():
               p=stage/path
               need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
@@ -1615,7 +1792,7 @@ jobs:
           for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
               p=root/name
               need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
-          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin"):
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin",stage/"android-agent/app/.cxx"):
               need(not p.exists() and not p.is_symlink())
           if mode=="baseline":
               p=stage/"android-agent/app/src/debug/AndroidManifest.xml"
@@ -1623,5 +1800,62 @@ jobs:
           print("VISIBLE_EXPORT_PROVIDER_STAGED_PASS mode="+mode+" additions="+str(len(targets)))
           PY
           fi
+          test "${{ steps.assemble.outcome }}" = success
+          root="$EXPORT_PROVIDER_STAGE_ROOT"
+          python3 -B -I - final <<'PY'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_HOLD")
+          def stamp(st):
+              return (st.st_dev,st.st_ino,st.st_uid,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns)
+          def verify():
+              phase=sys.argv[1]
+              need(phase in ("before","after","final"))
+              root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+              need(root.is_absolute() and root.parent==Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and
+                   root.name.startswith("visible-export-provider.") and root.resolve(strict=True)==root)
+              root_info=root.lstat()
+              need(stat.S_ISDIR(root_info.st_mode) and root_info.st_uid==os.getuid() and stat.S_IMODE(root_info.st_mode)==0o700)
+              root_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+              try:
+                  def dir_stamp(st): return (st.st_dev,st.st_ino,st.st_uid,st.st_mode)
+                  need(dir_stamp(os.fstat(root_fd))==dir_stamp(root_info))
+                  def read(name,cap,expected_size=None):
+                      path=root/name
+                      need(path.resolve(strict=True)==path)
+                      pre=os.stat(name,dir_fd=root_fd,follow_symlinks=False)
+                      need(stat.S_ISREG(pre.st_mode) and pre.st_uid==os.getuid() and pre.st_nlink==1 and
+                           stat.S_IMODE(pre.st_mode)==0o600 and 0<pre.st_size<=cap and
+                           (expected_size is None or pre.st_size==expected_size))
+                      fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root_fd)
+                      with os.fdopen(fd,"rb") as f:
+                          need(stamp(os.fstat(f.fileno()))==stamp(pre))
+                          raw=f.read(cap+1)
+                          need(len(raw)==pre.st_size and stamp(os.fstat(f.fileno()))==stamp(pre))
+                      need(stamp(os.stat(name,dir_fd=root_fd,follow_symlinks=False))==stamp(pre) and path.resolve(strict=True)==path)
+                      return raw
+                  for name,size,sha in (
+                      ("external-native.init.gradle",2597,"4ef204cd53cc8506016bb9b3046c9766864be74740a7677d449b74d54dd91f5f"),
+                      ("external-native-guard.py",4567,"810668ff17d5dad224e3bdd6a715b61049b2b29963ebcd7c780d812396239cfa"),
+                      ("external-build-collector.py",1198,"b9ca2c07ccaa6fd916b0ac9eed80b8dd2109f8807bddb266652e15b6ab60224b"),
+                  ):
+                      need(hashlib.sha256(read(name,65536,size)).hexdigest()==sha)
+                  if phase=="after":
+                      raw=read("build.log",4194304)
+                      rows=raw.split(b"\n")
+                      need(rows.count(b"VISIBLE_EXPORT_PROVIDER_EXTERNAL_DSL_READBACK_PASS")==1)
+                      need(rows.count(b"VISIBLE_EXPORT_PROVIDER_EXTERNAL_GRAPH_PASS")==1)
+                      print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_BUILD_LOG_RECEIPT_PASS")
+                  need(dir_stamp(os.fstat(root_fd))==dir_stamp(root_info) and dir_stamp(root.lstat())==dir_stamp(root_info))
+              finally:
+                  os.close(root_fd)
+              print("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_REPROOF_PASS_"+phase.upper())
+          try:
+              verify()
+          except Exception:
+              raise SystemExit("VISIBLE_EXPORT_PROVIDER_EXTERNAL_HELPER_HOLD") from None
+          PY
+          python3 -B -I "$root/external-native-guard.py" final
           test "${{ steps.actual.outcome }}" = success
           echo VISIBLE_EXPORT_PROVIDER_QUALIFICATION_PASS actual_one_method_with_three_asserted_scenarios
