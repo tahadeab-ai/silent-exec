@@ -85,17 +85,23 @@ class MicrophonePermissionSourceContractTest {
         assertEquals(normalized(expectedSettings), normalized(settings))
         val explicitMic = section(source, "private fun onVoiceButtonClicked() {", "private fun selectPreset(")
         val expectedMic = """
-            if (!ownsVoiceDraftActivity() || voiceController?.state?.isOverlayOpen == true) return
+            if (!ownsPrimaryVoiceActivity() || voiceController?.state?.isOverlayOpen == true) return
             beforeLocalLaunchScopeMutation()
+            if (!ownsPrimaryVoiceActivity()) return
             if (currentVoiceDraftScope() == null) {
                 voiceDraftNotice()
                 return
             }
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                if (!ownsPrimaryVoiceActivity()) return
                 recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 return
             }
-            if (openOwnedVoiceDraftOverlay()) voiceController?.startListening(uiState.isArabic)
+            if (!ownsPrimaryVoiceActivity()) return
+            if (openOwnedVoiceDraftOverlay()) {
+                val origin = voiceDraftFence.currentOrigin(currentVoiceDraftScope()) ?: return
+                voiceController?.startInitialOwnedVoice(origin)
+            }
         }
         """.trimIndent()
         assertEquals(normalized(expectedMic), normalized(explicitMic))
@@ -107,13 +113,18 @@ class MicrophonePermissionSourceContractTest {
         val expectedOpen = """
             val controller = voiceController ?: return false
             if (controller.state.isOverlayOpen || !voiceDraftFence.arm(currentVoiceDraftScope())) return false
-            controller.state.isOverlayOpen = true
+            val origin = voiceDraftFence.currentOrigin(currentVoiceDraftScope())
+            if (origin == null || !controller.openPrimaryOverlay(origin)) {
+                voiceDraftFence.revoke()
+                return false
+            }
             return true
         }
         """.trimIndent()
         assertEquals(normalized(expectedOpen), normalized(open))
         assertEquals(2, source.split("openOwnedVoiceDraftOverlay()").size - 1)
-        assertEquals(1, source.split("startListening(uiState.isArabic)").size - 1)
+        assertEquals(1, source.split("startInitialOwnedVoice(origin)").size - 1)
+        assertEquals(0, source.split("startListening(uiState.isArabic)").size - 1)
         assertEquals(2, source.split("recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)").size - 1)
         // Exactly one declaration and one explicit composer click binding.
         assertEquals(2, source.split("onVoiceButtonClicked()").size - 1)

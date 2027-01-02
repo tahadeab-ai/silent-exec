@@ -14,6 +14,25 @@ class VoiceDraftOwnershipTest {
 
     private fun foregroundFence() = VoiceDraftFence().also { it.enterForeground() }
 
+    @Test fun readingExactOriginNeverConsumesAndReplacementCannotReuseIdentity() {
+        val chat = readyChat()
+        val fence = foregroundFence()
+        assertTrue(fence.arm(scope(chat)))
+        val first = checkNotNull(fence.currentOrigin(scope(chat)))
+        assertSame(first, fence.currentOrigin(scope(chat)))
+        assertNull(fence.currentOrigin(scope(chat, revision = 2L)))
+        assertTrue(fence.consume(scope(chat), overlayOpen = true))
+        assertNull(fence.currentOrigin(scope(chat)))
+        assertTrue(fence.arm(scope(chat)))
+        val replacement = checkNotNull(fence.currentOrigin(scope(chat)))
+        assertNotSame(first, replacement)
+        fence.leaveForeground()
+        assertNull(fence.currentOrigin(scope(chat)))
+        fence.enterForeground()
+        assertTrue(fence.arm(scope(chat)))
+        assertNotSame(replacement, fence.currentOrigin(scope(chat)))
+    }
+
     @Test fun matchingOwnerConsumesExactlyOnce() {
         val chat = readyChat()
         val fence = foregroundFence()

@@ -424,6 +424,10 @@ class MainActivity : AppCompatActivity() {
         voiceDraftFence.isForeground && ownedActivityInitialized && !isDestroyed && !isFinishing &&
             activeInstance === this && sessionVm.hasRuntimeAdmission()
 
+    private fun ownsPrimaryVoiceActivity(): Boolean =
+        Looper.myLooper() === Looper.getMainLooper() && ownsVoiceDraftActivity() &&
+            hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
     private fun currentVoiceDraftScope(): VoiceDraftScope? =
         if (ownsVoiceDraftActivity()) VoiceDraftScope.from(chatState, uiState.activeTab, localLaunchMutationRevision)
         else null
@@ -432,13 +436,17 @@ class MainActivity : AppCompatActivity() {
     private fun openOwnedVoiceDraftOverlay(): Boolean {
         val controller = voiceController ?: return false
         if (controller.state.isOverlayOpen || !voiceDraftFence.arm(currentVoiceDraftScope())) return false
-        controller.state.isOverlayOpen = true
+        val origin = voiceDraftFence.currentOrigin(currentVoiceDraftScope())
+        if (origin == null || !controller.openPrimaryOverlay(origin)) {
+            voiceDraftFence.revoke()
+            return false
+        }
         return true
     }
 
     private fun closeOwnedVoiceDraftOverlay() {
         voiceDraftFence.revoke()
-        voiceController?.state?.isOverlayOpen = false
+        voiceController?.closePrimaryOverlay()
     }
 
     private fun voiceDraftNotice() {
@@ -544,7 +552,19 @@ class MainActivity : AppCompatActivity() {
             pause = { if (appUpdateAutomatic) appUpdateJob?.cancel() }
         ))
         overlayController = LiveOverlayController(this)
-        voiceController = VoiceController(this, isArabicUi = { uiState.isArabic }, onFinalTranscript = ::acceptVoiceTranscript)
+        voiceController = VoiceController(
+            this,
+            isArabicUi = { uiState.isArabic },
+            isCurrentPrimaryOwner = ::ownsPrimaryVoiceActivity,
+            ownsPrimaryOrigin = { origin ->
+                voiceDraftFence.currentOrigin(currentVoiceDraftScope()) === origin
+            },
+            canStartPrimaryOrigin = { origin ->
+                voiceDraftFence.currentOrigin(currentVoiceDraftScope()) === origin &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            },
+            onFinalTranscript = ::acceptVoiceTranscript,
+        )
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         val initialRecoveryRevision = TaskStateStore.checkpointRecoveryRevision.value
@@ -928,6 +948,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        voiceController?.refreshPrimaryOwnerPresentation()
         // Admission is not retained after leaving our actual host window.
         // A target launch may itself remove focus only after the core claim.
         if (!hasFocus) invalidateExplicitLaunchConsent()
@@ -939,6 +960,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         voiceDraftFence.leaveForeground()
+        voiceController?.revokePrimaryActions()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         // Remove only the foreground presentation; leaving the app does not decide the pending action.
@@ -951,7 +973,7 @@ class MainActivity : AppCompatActivity() {
             if (controller.state.isOverlayOpen) {
                 controller.cancelListening()
                 controller.stopSpeaking()
-                controller.state.isOverlayOpen = false
+                controller.closePrimaryOverlay()
             }
         }
         overlayController.setAppForeground(false)
@@ -996,6 +1018,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         voiceDraftFence.leaveForeground()
+        voiceController?.revokePrimaryActions()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
@@ -2348,17 +2371,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVoiceButtonClicked() {
-        if (!ownsVoiceDraftActivity() || voiceController?.state?.isOverlayOpen == true) return
+        if (!ownsPrimaryVoiceActivity() || voiceController?.state?.isOverlayOpen == true) return
         beforeLocalLaunchScopeMutation()
+        if (!ownsPrimaryVoiceActivity()) return
         if (currentVoiceDraftScope() == null) {
             voiceDraftNotice()
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (!ownsPrimaryVoiceActivity()) return
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        if (openOwnedVoiceDraftOverlay()) voiceController?.startListening(uiState.isArabic)
+        if (!ownsPrimaryVoiceActivity()) return
+        if (openOwnedVoiceDraftOverlay()) {
+            val origin = voiceDraftFence.currentOrigin(currentVoiceDraftScope()) ?: return
+            voiceController?.startInitialOwnedVoice(origin)
+        }
     }
 
     private fun selectPreset(preset: ProviderPreset) {

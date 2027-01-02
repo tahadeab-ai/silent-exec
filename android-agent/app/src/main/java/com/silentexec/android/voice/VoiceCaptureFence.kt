@@ -6,6 +6,7 @@ internal class VoiceCaptureFence {
 
     fun start(): Any = Any().also { active = it }
     fun isCurrent(token: Any): Boolean = active === token
+    internal fun currentIdentity(): Any? = active
 
     fun launch(startPlatformCapture: (Any) -> Unit, onStartFailure: () -> Unit) {
         val token = start()
@@ -41,6 +42,7 @@ internal class VoicePlaybackFence {
     private var activeId: String? = null
 
     fun start(): String = java.util.UUID.randomUUID().toString().also { activeId = it }
+    internal fun currentIdentity(): String? = activeId
 
     fun finish(id: String?): Boolean {
         if (id == null || activeId != id) return false

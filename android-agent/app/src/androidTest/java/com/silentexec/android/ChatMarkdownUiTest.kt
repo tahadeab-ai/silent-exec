@@ -60,10 +60,11 @@ import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
-import com.silentexec.android.ui.components.VoiceModeOverlay
+import com.silentexec.android.ui.components.VoiceModeOverlayContent
 import com.silentexec.android.ui.theme.SilentExecTheme
 import com.silentexec.android.voice.LocalRecognitionAvailability
-import com.silentexec.android.voice.VoiceController
+import com.silentexec.android.voice.VoicePrimaryPresentation
+import com.silentexec.android.voice.VoiceUiState
 import com.silentexec.android.voice.VoicePhase
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -85,22 +86,41 @@ class VoiceOverlayUiTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
             val arabic = mutableStateOf(false)
             val closed = mutableStateOf(false)
-            var fixtureController: VoiceController? = null
+            var fixtureState: VoiceUiState? = null
+            val primary = mutableStateOf(VoicePrimaryPresentation.FINISH_CAPTURE)
+            var syntheticStops = 0
             try {
                 awaitUiFixtureOwner(inst, activity)
                 inst.runOnMainSync {
                     assertEquals("en", activity.resources.configuration.locales[0].language)
                     // No microphone or speech playback: exercise only overlay layout and actions.
-                    val controller = VoiceController(activity) { error("Unexpected voice transcript") }
-                    fixtureController = controller
-                    controller.state.recognitionAvailability = LocalRecognitionAvailability.AVAILABLE
-                    controller.state.phase = VoicePhase.LISTENING
-                    controller.state.liveTranscript = transcript
+                    val state = VoiceUiState()
+                    fixtureState = state
+                    state.recognitionAvailability = LocalRecognitionAvailability.AVAILABLE
+                    state.phase = VoicePhase.LISTENING
+                    state.liveTranscript = transcript
                     activity.setContent {
                         if (!closed.value) {
                             SilentExecTheme(ThemeMode.DARK, arabic.value) {
                                 Box(Modifier.fillMaxWidth().height(400.dp)) {
-                                    VoiceModeOverlay(controller, arabic.value) { closed.value = true }
+                                    VoiceModeOverlayContent(
+                                        state = state,
+                                        isArabic = arabic.value,
+                                        allowSettingsSheet = true,
+                                        primary = primary.value,
+                                        primaryKey = primary.value,
+                                        onPrimary = {
+                                            check(primary.value == VoicePrimaryPresentation.FINISH_CAPTURE)
+                                            syntheticStops++
+                                            state.phase = VoicePhase.IDLE
+                                            primary.value = VoicePrimaryPresentation.START
+                                        },
+                                        onClose = { closed.value = true },
+                                        onSelectLanguage = { error("Unexpected synthetic language selection") },
+                                        onOpenInputSettings = { error("Unexpected synthetic settings action") },
+                                        onRefreshInput = { error("Unexpected synthetic refresh") },
+                                        availableVoices = { emptyList() },
+                                    )
                                 }
                             }
                         }
@@ -232,8 +252,9 @@ class VoiceOverlayUiTest {
                 assertEquals(closeBounds, Rect().also(action("إغلاق")::getBoundsInScreen))
                 assertEquals(stopBounds, Rect().also(action("إيقاف")::getBoundsInScreen))
                 inst.runOnMainSync {
-                    assertEquals(transcript, checkNotNull(fixtureController).state.liveTranscript)
-                    assertEquals(VoicePhase.LISTENING, checkNotNull(fixtureController).state.phase)
+                    assertEquals(transcript, checkNotNull(fixtureState).liveTranscript)
+                    assertEquals(VoicePhase.LISTENING, checkNotNull(fixtureState).phase)
+                    assertEquals(0, syntheticStops)
                 }
                 Log.i("VoiceOverlayFixture", "tap Stop")
                 tap(inst, action("إيقاف"), sync = false)
@@ -251,7 +272,8 @@ class VoiceOverlayUiTest {
                 action("ابدأ التحدث")
                 inst.runOnMainSync {
                     assertEquals("Stop must end the synthetic listening state",
-                        VoicePhase.IDLE, checkNotNull(fixtureController).state.phase)
+                        VoicePhase.IDLE, checkNotNull(fixtureState).phase)
+                    assertEquals(1, syntheticStops)
                 }
                 Log.i("VoiceOverlayFixture", "tap Close")
                 tap(inst, action("إغلاق"), sync = false)
@@ -263,7 +285,6 @@ class VoiceOverlayUiTest {
                 Log.i("VoiceOverlayFixture", "controls verified")
             } finally {
                 inst.runOnMainSync {
-                    fixtureController?.destroy()
                     activity.finish()
                 }
             }
@@ -276,16 +297,28 @@ class VoiceOverlayUiTest {
         val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
         val arabic = mutableStateOf(false)
-        var fixtureController: VoiceController? = null
+        var fixtureState: VoiceUiState? = null
         try {
             inst.runOnMainSync {
-                val controller = VoiceController(activity) { error("Unexpected voice transcript") }
-                fixtureController = controller
-                controller.state.recognitionAvailability = LocalRecognitionAvailability.PROVIDER_UNAVAILABLE
+                val state = VoiceUiState()
+                fixtureState = state
+                state.recognitionAvailability = LocalRecognitionAvailability.PROVIDER_UNAVAILABLE
                 activity.setContent {
                     SilentExecTheme(ThemeMode.DARK, arabic.value) {
                         Box(Modifier.fillMaxSize()) {
-                            VoiceModeOverlay(controller, arabic.value) {}
+                            VoiceModeOverlayContent(
+                                state = state,
+                                isArabic = arabic.value,
+                                allowSettingsSheet = true,
+                                primary = VoicePrimaryPresentation.DISABLED,
+                                primaryKey = VoicePrimaryPresentation.DISABLED,
+                                onPrimary = { error("Unexpected synthetic microphone action") },
+                                onClose = { error("Unexpected synthetic close") },
+                                onSelectLanguage = { error("Unexpected synthetic language selection") },
+                                onOpenInputSettings = { error("Unexpected synthetic settings action") },
+                                onRefreshInput = { error("Unexpected synthetic refresh") },
+                                availableVoices = { emptyList() },
+                            )
                         }
                     }
                 }
@@ -305,10 +338,9 @@ class VoiceOverlayUiTest {
             awaitTextButton(inst, context.packageName, "إعادة التحقق")
             val micAr = awaitText(inst, context.packageName, "تحدث", waitForIdle = false, exactLabel = true)
             assertTrue(generateSequence(micAr) { it.parent }.none { it.isClickable && it.isEnabled })
-            inst.runOnMainSync { assertEquals(VoicePhase.IDLE, checkNotNull(fixtureController).state.phase) }
+            inst.runOnMainSync { assertEquals(VoicePhase.IDLE, checkNotNull(fixtureState).phase) }
         } finally {
             inst.runOnMainSync {
-                fixtureController?.destroy()
                 activity.finish()
             }
         }
