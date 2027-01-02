@@ -241,3 +241,7 @@ where F: FnMut(&[u8]) -> Result<(), Failure> {
     }
 }
 
+
+#[cfg(all(test,windows,target_arch="x86_64"))]
+#[path = "chat_workspace_llama_transport.rs"]
+pub(super) mod workspace_llama;

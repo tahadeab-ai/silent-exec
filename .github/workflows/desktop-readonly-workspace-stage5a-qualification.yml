@@ -1,0 +1,363 @@
+name: Desktop read-only workspace stage-five owned synthetic SSE
+on:
+  push:
+    branches: ['qual/desktop-readonly-workspace-stage5a-b05a3fb6-v2']
+    paths: ['.github/workflows/desktop-readonly-workspace-stage5a-qualification.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-readonly-workspace-stage5a-b05a3fb6-v2' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
+    runs-on: windows-2022
+    timeout-minutes: 55
+    concurrency:
+      group: silentexec-desktop-readonly-stage5a-b05a3fb6-v2
+      cancel-in-progress: false
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify direct first-push exact source and locked pins
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import json,os,stat,subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          def plain_dir(path):
+              info=path.lstat()
+              return stat.S_ISDIR(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+          def regular(path):
+              path=path.absolute()
+              info=path.lstat()
+              return (stat.S_ISREG(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                      and all(plain_dir(parent) for parent in path.parents) and path.resolve(strict=True)==path)
+          base="b05a3fb607416241f9abdf79855bda52bffe41a6"
+          workflow=".github/workflows/desktop-readonly-workspace-stage5a-qualification.yml"
+          ref="refs/heads/qual/desktop-readonly-workspace-stage5a-b05a3fb6-v2"
+          head=git("rev-parse","HEAD")
+          assert head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n1","HEAD")==f"{head} {base}"
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          assert event.get("before")=="0"*40 and event.get("after")==head and event.get("ref")==ref
+          assert event.get("created") is True and event.get("deleted") is False
+          assert event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713
+          assert os.environ["GITHUB_REF"]==ref and os.environ["GITHUB_WORKFLOW_SHA"]==head
+          assert os.environ["GITHUB_WORKFLOW_REF"]==f"tahadeab-ai/silent-exec/{workflow}@{ref}"
+          assert os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1"
+          files=json.loads("{\"desktop-app/src-tauri/src/local_chat_live.rs\":[\"M\",\"d5a953a3975c61c112a48aadb5a936944b7dd682\",\"69526c6af911dd878c5d2e6fd543d6cc3d30337d\"],\"desktop-app/src-tauri/src/chat_owned_transport.rs\":[\"M\",\"a84117c4d3bee91aa7150d6419a54dc6cb46c07d\",\"0530d9cccb7234948acb67f0920a32eeec958203\"],\"desktop-app/src-tauri/src/agent_readonly_workspace_native.rs\":[\"M\",\"5d9e637a8813a7c1283d4e4455ecc9ce1d6b6656\",\"0564c395913101e41f6041e699e90a0a57e410cc\"],\"desktop-app/src-tauri/src/chat_workspace_llama_candidate.rs\":[\"A\",null,\"cf8b43bee7f39b529db1bf820ea5d0d4916fc80f\"],\"desktop-app/src-tauri/src/chat_workspace_llama_owned_win.rs\":[\"A\",null,\"b9cd6ab8aec02c259d2c126ba4c69e7376caa90b\"],\"desktop-app/src-tauri/src/chat_workspace_llama_transport.rs\":[\"A\",null,\"4c276510b69007f3b6ef1716e92de93dd939a2f4\"]}")
+          pins={".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/desktop-ci.yml":"010fd42692fa1539f9c97290a6d9d44d22bb8ff4",".github/workflows/desktop-readonly-workspace-qualification.yml":"c7ea31ca97fcfc0bca9a3e2e57ee470d300c6d12",".github/workflows/desktop-readonly-workspace-stage1-qualification.yml":"e368a1204b6ba868e7570f7e5baf3fb0a1180f6b",".github/workflows/desktop-readonly-workspace-stage2-qualification.yml":"1a41e610d5e83e1258b9da7654d20c5731e1364a","core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","core-rust/Cargo.toml":"20a995bacbde7425bf9e1147a7be204d2e694138","core-rust/crates/silent-exec-core/Cargo.toml":"a6ffc455c469823aeba419eb793fa09a7605179d","core-rust/crates/silent-exec-core/src/lib.rs":"7788b1327b9820176129a7b5c95a296c48abd693","core-rust/crates/silent-exec-core/tests/agent_readonly_workspace_contract.rs":"be4f3018865e2532e9fac1d310325cc1ccf29dd2","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/src-tauri/Cargo.toml":"a31ac96f324c03eb769fd3f8162a8e6a975859bb","desktop-app/src-tauri/build.rs":"261851f6b60e0ae6f244b5469289870facc8c997","desktop-app/src-tauri/src/local_chat.rs":"5bda66b601b2a0fc9f5a3f6415d274f7b082fe06","desktop-app/src-tauri/src/main.rs":"95fd69a96ba910284911b8d130c4b9ee56ff3031","desktop-app/src-tauri/tauri.conf.json":"59473b506418a7a7d62fd710178a99d9e8bbc9db","desktop-app/ui/package-lock.json":"c7c63e347bde1938254570a1752163cd0460c8e2","desktop-app/ui/package.json":"0800ffc4ca7409a7110474703bffc93200aee668","desktop-app/src-tauri/src/local_chat_attachment.rs":"22373a82624dc3ae3271b38a8260149d8f02e3d9","desktop-app/src-tauri/src/agent_readonly_workspace.rs":"a0c4168ea8a3e4f2d73e6ee73da566ef83164efc","desktop-app/src-tauri/src/agent_readonly_workspace_session.rs":"8131094676f28276cbfefe6891df71c2da989ac2",".github/workflows/desktop-readonly-workspace-stage3-qualification.yml":"7dfaf7a15740db831e8076ef6b9742f7815c32bc","desktop-app/src-tauri/src/chat_stream_parser.rs":"1cec3c8caec88dbad420589f47edf6dd9af405d0","desktop-app/src-tauri/src/chat_request_ticket.rs":"d77c29f66352625a37a88c08063a9d81f888014d","desktop-app/src-tauri/src/agent_readonly_workspace_review.rs":"138c107a186adf48ed747c0b5beb3653e30585ef","desktop-app/src-tauri/src/agent_readonly_workspace_loopback.rs":"14b71f36a9453939082011131849e9a34184cff3",".github/workflows/desktop-readonly-workspace-stage4-qualification.yml":"6101042b735c5c8da50e1d64ca5eefa3bb79b85f","core-rust/crates/silent-exec-pc/src/managed_admission.rs":"2c938949672cbd8e4f6ff7dec3d7d8bd46ede86c"}
+          assert len(files)==6 and len(pins)==28
+          expected=sorted([f"{v[0]}\t{p}" for p,v in files.items()]+[f"A\t{workflow}"])
+          assert sorted(git("diff","--name-status","--no-renames",base,"HEAD").splitlines())==expected
+          assert not git("ls-tree",base,"--",workflow)
+          for path,(status,before,after) in files.items():
+              if status=="A":
+                  assert before is None and not git("ls-tree",base,"--",path)
+              else:
+                  assert git("rev-parse",base+":"+path)==before
+              assert git("rev-parse","HEAD:"+path)==after
+              assert regular(Path(path)) and git("hash-object","--no-filters",path)==after
+          for path,digest in pins.items():
+              assert git("rev-parse",base+":"+path)==digest and git("rev-parse","HEAD:"+path)==digest
+              assert regular(Path(path)) and git("hash-object","--no-filters",path)==digest
+          assert regular(Path(workflow)) and git("hash-object","--no-filters",workflow)==git("rev-parse","HEAD:"+workflow)
+          assert not git("status","--porcelain")
+          print("SILENTEXEC_WORKSPACE_STAGE5A_EXACT_SOURCE_PASS")
+          '@ | python -B -I -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '22.24.0'
+          architecture: x64
+          package-manager-cache: false
+      - name: Install pinned Rust MSVC and confirm frontend toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((node --version) -cne 'v22.24.0' -or $LASTEXITCODE -ne 0) { exit 1 }
+          if ((npm --version) -cne '10.9.9' -or $LASTEXITCODE -ne 0) { exit 1 }
+          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((rustc +1.101.0-x86_64-pc-windows-msvc --version) -cne 'rustc 1.101.0 (4fe83d837 2026-12-22)' -or $LASTEXITCODE -ne 0) { exit 1 }
+          if ((cargo +1.101.0-x86_64-pc-windows-msvc --version) -cne 'cargo 1.101.0 (6b5fa4792 2026-12-16)' -or $LASTEXITCODE -ne 0) { exit 1 }
+          Write-Output 'SILENTEXEC_WORKSPACE_STAGE5A_TOOLCHAIN_PASS'
+      - name: Build required existing Tauri frontend assets without starting application
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check ordinary compiled library and compile locked Windows test binary (no application launch)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'silentexec-stage5a-target'
+          $env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
+          Remove-Item Env:__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath $env:CARGO_TARGET_DIR) { exit 1 }
+          New-Item -ItemType Directory -Path $env:CARGO_TARGET_DIR -ErrorAction Stop | Out-Null
+          @'
+          import os,stat
+          from pathlib import Path
+          temp=Path(os.environ["RUNNER_TEMP"])
+          root=Path(os.environ["CARGO_TARGET_DIR"])
+          assert temp.is_absolute() and root==temp/"silentexec-stage5a-target"
+          for directory in (root,*root.parents):
+              info=directory.lstat()
+              assert stat.S_ISDIR(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+          assert root.resolve(strict=True)==root and temp.resolve(strict=True)==temp
+          assert not list(root.iterdir())
+          print("SILENTEXEC_WORKSPACE_STAGE5A_OWNED_TARGET_ROOT_PASS")
+          '@ | python -B -I -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ordinary = Join-Path $env:RUNNER_TEMP 'silentexec-stage5a-ordinary.jsonl'
+          if (Test-Path -LiteralPath $ordinary) { exit 1 }
+          cargo +1.101.0-x86_64-pc-windows-msvc check --locked --target x86_64-pc-windows-msvc --target-dir $env:CARGO_TARGET_DIR --manifest-path desktop-app/src-tauri/Cargo.toml --bin silent-exec-desktop --message-format=json | Set-Content -LiteralPath $ordinary -Encoding utf8NoBOM
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import json,os,stat,sys
+          from pathlib import Path
+          def plain_dir(path):
+              info=path.lstat()
+              return stat.S_ISDIR(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+          temp=Path(os.environ["RUNNER_TEMP"])
+          report=Path(sys.argv[1])
+          root=Path(os.environ["CARGO_TARGET_DIR"])
+          assert temp.is_absolute() and root==temp/"silentexec-stage5a-target"
+          assert all(plain_dir(directory) for directory in (root,*root.parents)) and root.resolve(strict=True)==root
+          assert report==temp/"silentexec-stage5a-ordinary.jsonl" and all(plain_dir(parent) for parent in report.parents)
+          info=report.lstat()
+          assert stat.S_ISREG(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT) and report.resolve(strict=True)==report
+          assert 0<info.st_size<=33554432
+          with report.open("rb") as f: raw=f.read(33554433)
+          assert len(raw)==info.st_size
+          rows=[json.loads(line) for line in raw.decode("utf-8","strict").splitlines()]
+          matches=[r for r in rows if r.get("reason")=="compiler-artifact" and r.get("target",{}).get("name")=="silent-exec-desktop" and r.get("target",{}).get("kind")==["bin"] and r.get("profile",{}).get("test") is False]
+          terminal=[r for r in rows if r.get("reason")=="build-finished"]
+          assert len(matches)==1 and matches[0].get("executable") is None
+          assert len(terminal)==1 and rows[-1]==terminal[0] and terminal[0].get("success") is True
+          print("SILENTEXEC_WORKSPACE_STAGE5A_ORDINARY_CHECK_PASS")
+          '@ | python -B -I - $ordinary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Join-Path $env:RUNNER_TEMP 'silentexec-stage5a-build.jsonl'
+          if (Test-Path -LiteralPath $report) { exit 1 }
+          cargo +1.101.0-x86_64-pc-windows-msvc test --locked --target x86_64-pc-windows-msvc --target-dir $env:CARGO_TARGET_DIR --manifest-path desktop-app/src-tauri/Cargo.toml --bin silent-exec-desktop --no-run --message-format=json | Set-Content -LiteralPath $report -Encoding utf8NoBOM
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import hashlib,json,os,re,stat,sys
+          from pathlib import Path
+          def plain_dir(path):
+              info=path.lstat()
+              return stat.S_ISDIR(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+          def plain_file(path):
+              info=path.lstat()
+              assert stat.S_ISREG(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+              assert all(plain_dir(parent) for parent in path.parents) and path.resolve(strict=True)==path
+              return info
+          temp=Path(os.environ["RUNNER_TEMP"])
+          report=Path(sys.argv[1])
+          assert temp.is_absolute() and report==temp/"silentexec-stage5a-build.jsonl"
+          info=plain_file(report)
+          assert 0<info.st_size<=33554432
+          with report.open("rb") as f: raw=f.read(33554433)
+          assert len(raw)==info.st_size
+          records=[json.loads(line) for line in raw.decode("utf-8","strict").splitlines()]
+          matches=[r for r in records if r.get("reason")=="compiler-artifact" and r.get("target",{}).get("name")=="silent-exec-desktop" and r.get("target",{}).get("kind")==["bin"] and r.get("profile",{}).get("test") is True and r.get("executable")]
+          terminal=[r for r in records if r.get("reason")=="build-finished"]
+          assert len(matches)==1 and len(terminal)==1 and records[-1]==terminal[0] and terminal[0].get("success") is True
+          root=Path(os.environ["CARGO_TARGET_DIR"])
+          assert root==temp/"silentexec-stage5a-target" and root.is_absolute()
+          assert all(plain_dir(directory) for directory in (root,*root.parents)) and root.resolve(strict=True)==root
+          executable=Path(matches[0]["executable"])
+          assert executable.is_absolute() and executable.resolve(strict=True)==executable
+          parts=executable.relative_to(root).parts
+          # Pinned Cargo new-layout or explicit target legacy layout only. Exact
+          # executable must originate from the unique compiler-artifact test receipt.
+          new=(len(parts)==7 and parts[:4]==("x86_64-pc-windows-msvc","debug","build","silent-exec-desktop") and re.fullmatch(r"[0-9a-f]{16}",parts[4]) and parts[5]=="out" and parts[6]=="silent_exec_desktop-"+parts[4]+".exe")
+          legacy=(len(parts)==4 and parts[:3]==("x86_64-pc-windows-msvc","debug","deps") and re.fullmatch(r"silent_exec_desktop-[0-9a-f]{16}\.exe",parts[3]))
+          assert bool(new)^bool(legacy)
+          assert executable==root.joinpath(*parts)
+          info=plain_file(executable)
+          assert 0<info.st_size<=1073741824
+          with executable.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+          assert plain_file(executable).st_size==info.st_size
+          receipt={"path":str(executable),"relative":list(parts),"bytes":info.st_size,"sha256":digest}
+          raw=json.dumps(receipt,separators=(",",":")).encode("utf-8")
+          assert 0<len(raw)<=4096
+          receipt_path=temp/"silentexec-stage5a-image.json"
+          with receipt_path.open("xb") as f: f.write(raw)
+          assert plain_file(receipt_path).st_size==len(raw)
+          print("SILENTEXEC_WORKSPACE_STAGE5A_TEST_IMAGE_PASS")
+          '@ | python -B -I - $report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run only one Stage5a actual owned synthetic SSE workspace test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import hashlib,json,os,re,stat,subprocess,threading,time
+          from pathlib import Path
+          temp=Path(os.environ["RUNNER_TEMP"])
+          root=temp/"silentexec-stage5a-target"
+          receipt_path=temp/"silentexec-stage5a-image.json"
+          def plain_dir(path):
+              info=path.lstat()
+              return stat.S_ISDIR(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+          def plain_file(path):
+              info=path.lstat()
+              assert stat.S_ISREG(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+              assert all(plain_dir(parent) for parent in path.parents) and path.resolve(strict=True)==path
+              return info
+          def bounded_receipt():
+              info=plain_file(receipt_path)
+              assert 0<info.st_size<=4096
+              with receipt_path.open("rb") as f: raw=f.read(4097)
+              assert len(raw)==info.st_size
+              return raw
+          def unique(pairs):
+              obj={}
+              for key,value in pairs:
+                  assert key not in obj
+                  obj[key]=value
+              return obj
+          assert temp.is_absolute() and all(plain_dir(directory) for directory in (root,*root.parents))
+          assert root.resolve(strict=True)==root and temp.resolve(strict=True)==temp
+          receipt_bytes=bounded_receipt()
+          receipt=json.loads(receipt_bytes.decode("utf-8","strict"),object_pairs_hook=unique)
+          assert type(receipt) is dict and set(receipt)=={"path","relative","bytes","sha256"}
+          assert type(receipt["path"]) is str and 0<len(receipt["path"])<=1024 and not any(ord(c)<32 for c in receipt["path"])
+          assert type(receipt["relative"]) is list and all(type(p) is str for p in receipt["relative"])
+          assert type(receipt["bytes"]) is int and 0<receipt["bytes"]<=1073741824
+          assert type(receipt["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}",receipt["sha256"])
+          parts=tuple(receipt["relative"])
+          new=(len(parts)==7 and parts[:4]==("x86_64-pc-windows-msvc","debug","build","silent-exec-desktop") and re.fullmatch(r"[0-9a-f]{16}",parts[4]) and parts[5]=="out" and parts[6]=="silent_exec_desktop-"+parts[4]+".exe")
+          legacy=(len(parts)==4 and parts[:3]==("x86_64-pc-windows-msvc","debug","deps") and re.fullmatch(r"silent_exec_desktop-[0-9a-f]{16}\.exe",parts[3]))
+          assert bool(new)^bool(legacy)
+          exe=root.joinpath(*parts)
+          assert Path(receipt["path"])==exe and exe.is_absolute()
+          def qualified():
+              try:
+                  if not all(plain_dir(directory) for directory in (root,*root.parents)) or root.resolve(strict=True)!=root: return False
+                  if bounded_receipt()!=receipt_bytes or exe!=root.joinpath(*parts): return False
+                  info=plain_file(exe)
+                  if info.st_size!=receipt["bytes"]: return False
+                  with exe.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+                  return digest==receipt["sha256"] and plain_file(exe).st_size==info.st_size
+              except (OSError,ValueError,AssertionError):
+                  return False
+          def invoke(prefix,args,category,seconds):
+              assert qualified()
+              out=bytearray(); err=bytearray(); fault=threading.Event()
+              deadline=time.monotonic()+seconds
+              proc=subprocess.Popen([str(exe),prefix,*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+              def drain(pipe,buffer,cap):
+                  try:
+                      while True:
+                          chunk=pipe.read1(4096)
+                          if not chunk: return
+                          if len(buffer)+len(chunk)>cap:
+                              fault.set(); return
+                          buffer.extend(chunk)
+                  except (OSError,ValueError):
+                      fault.set()
+              readers=[threading.Thread(target=drain,args=(proc.stdout,out,65536),daemon=True),threading.Thread(target=drain,args=(proc.stderr,err,4096),daemon=True)]
+              for reader in readers: reader.start()
+              exit_observed_in_time=False
+              while not fault.is_set():
+                  now=time.monotonic()
+                  if now>=deadline: break
+                  if proc.poll() is not None:
+                      exit_observed_in_time=time.monotonic()<deadline
+                      break
+                  time.sleep(min(.05,max(0.0,deadline-now)))
+              # Signal only the exact Popen child if still live. A process
+              # observed after the deadline stays HOLD, even if exit=0.
+              forced=not exit_observed_in_time
+              if forced and proc.poll() is None:
+                  proc.kill()
+              try: code=proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  print("SILENTEXEC_WORKSPACE_STAGE5A_HOLD_DIRECT_TEST_PROCESS",flush=True); raise SystemExit(1)
+              for reader in readers:
+                  # On any failed/late path this is only bounded diagnostic
+                  # draining, never a successful completion receipt.
+                  remaining=max(0.0,deadline-time.monotonic())
+                  reader.join(timeout=min(5,remaining) if not forced else 5)
+              drained_in_time=not any(reader.is_alive() for reader in readers) and time.monotonic()<deadline
+              clean=exit_observed_in_time and not forced and not fault.is_set() and drained_in_time
+              print(f"SILENTEXEC_WORKSPACE_STAGE5A_{category}_RECEIPT EXIT={code} STDOUT_BYTES={len(out)} STDERR_BYTES={len(err)} CLEAN={int(clean)}",flush=True)
+              assert clean and code==0 and not err and qualified()
+              raw=bytes(out)
+              assert raw.endswith(b"\n") and b"\r" not in raw.replace(b"\r\n",b"\n")
+              return [line for line in raw.replace(b"\r\n",b"\n").decode("utf-8","strict").split("\n") if line]
+          # Rust 1.101.0 pretty formatter at 4fe83d837 uses singular "test"
+          # only for count 1, both discovery and run-start. The previous
+          # Stage4 singleton actual qualification passed this exact grammar.
+          def validate_listing(listing,wanted):
+              n=len(wanted)
+              noun="test" if n==1 else "tests"
+              assert len(listing)==n+1 and listing[-1]==f"{n} {noun}, 0 benchmarks"
+              assert all(row.endswith(": test") for row in listing[:-1])
+              assert {row[:-6] for row in listing[:-1]}==wanted
+          def validate_run(rows,wanted):
+              n=len(wanted)
+              noun="test" if n==1 else "tests"
+              assert len(rows)==n+2 and rows[0]==f"running {n} {noun}"
+              assert all(row.startswith("test ") and row.endswith(" ... ok") for row in rows[1:-1])
+              assert {row[5:-7] for row in rows[1:-1]}==wanted
+              assert re.fullmatch(r"test result: ok\. "+str(n)+r" passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+\.[0-9]+s",rows[-1])
+          def grammar_selfcheck():
+              cases=0
+              for n in (1,3):
+                  names={f"fixture_{i}" for i in range(n)}
+                  noun="test" if n==1 else "tests"
+                  wrong="tests" if n==1 else "test"
+                  listed=[f"{name}: test" for name in sorted(names)]+[f"{n} {noun}, 0 benchmarks"]
+                  ran=[f"running {n} {noun}"]+[f"test {name} ... ok" for name in sorted(names)]+[f"test result: ok. {n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"]
+                  validate_listing(listed,names); cases+=1
+                  validate_run(ran,names); cases+=1
+                  for check,rows in ((validate_listing,listed[:-1]+[f"{n} {wrong}, 0 benchmarks"]),(validate_run,[f"running {n} {wrong}"]+ran[1:])):
+                      try: check(rows,names)
+                      except AssertionError: cases+=1
+                      else: raise AssertionError("Incorrect libtest grammar accepted")
+              assert cases==8
+              print("SILENTEXEC_WORKSPACE_STAGE5A_PINNED_LIBTEST_GRAMMAR_PASS cases=8",flush=True)
+          def exact_suite(prefix,wanted,category,seconds):
+              listing=invoke(prefix,["--list","--color","never"],category+"_LIST",30)
+              validate_listing(listing,wanted)
+              rows=invoke(prefix,["--test-threads=1","--format","pretty","--color","never"],category+"_RUN",seconds)
+              validate_run(rows,wanted)
+              for name in sorted(wanted): print("SILENTEXEC_WORKSPACE_STAGE5A_EXACT_CASE_PASS "+name.rsplit("::",1)[-1],flush=True)
+              print("SILENTEXEC_WORKSPACE_STAGE5A_"+category+"_PASS",flush=True)
+          grammar_selfcheck()
+          exact_suite("local_chat::live::llama_candidate::stage5_owned_synthetic_sse_workspace_retires_job_before_receipt",set(["local_chat::live::llama_candidate::stage5_owned_synthetic_sse_workspace_retires_job_before_receipt"]),"ONE_OWNED_SYNTHETIC_SSE",120)
+          assert qualified()
+          print("SILENTEXEC_WORKSPACE_STAGE5A_TERMINAL_PASS",flush=True)
+          '@ | python -B -I -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify tracked source and locks unchanged
+        if: always()
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dirty = git status --porcelain --untracked-files=no
+          if ($LASTEXITCODE -ne 0 -or $dirty) { exit 1 }
+          git diff --exit-code -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_WORKSPACE_STAGE5A_TRACKED_SOURCE_LOCKS_UNCHANGED'

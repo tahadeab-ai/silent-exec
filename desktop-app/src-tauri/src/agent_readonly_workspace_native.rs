@@ -31,7 +31,7 @@ pub(super) struct WorkspaceNativeOwner {
 // which cannot be dropped on view/session close. Not initialized or called
 // from any product entry point in this source slice.
 static WORKSPACE_OWNER: OnceLock<Result<WorkspaceNativeOwner, workspace::Failure>> = OnceLock::new();
-fn process_owner() -> Result<&'static WorkspaceNativeOwner, workspace::Failure> {
+pub(super) fn process_owner() -> Result<&'static WorkspaceNativeOwner, workspace::Failure> {
     WORKSPACE_OWNER.get_or_init(WorkspaceNativeOwner::new).as_ref().map_err(|failure| *failure)
 }
 
@@ -121,6 +121,15 @@ impl WorkspaceNativeOwner {
         dispatch: impl FnOnce(Execution<MonotonicClock>, &mut TransferSlot, Instant,
             watch::Receiver<bool>) -> workspace::review::Executed)
         -> Result<workspace::EvidenceReferenced, workspace::Failure> {
+        self.run_fixture_checked(store,key,|execution,slot,deadline,cancel|
+            Ok(dispatch(execution,slot,deadline,cancel)))
+    }
+
+    #[cfg(test)]
+    fn run_fixture_checked(&self, store: &Arc<ChatStore>, key: workspace::RunKey,
+        dispatch: impl FnOnce(Execution<MonotonicClock>, &mut TransferSlot, Instant,
+            watch::Receiver<bool>) -> Result<workspace::review::Executed, workspace::Failure>)
+        -> Result<workspace::EvidenceReferenced, workspace::Failure> {
         let _chat = store.0.try_lock().map_err(|_| workspace::Failure::Busy)?;
         store.1.ensure_idle().map_err(|_| workspace::Failure::Busy)?;
         store.1.ensure_transport_idle().map_err(|_| workspace::Failure::Busy)?;
@@ -139,7 +148,10 @@ impl WorkspaceNativeOwner {
             let cancel = execution.subscribe();
             (execution, Instant::from_std(deadline), cancel, slot)
         };
-        let executed = dispatch(execution, &mut slot, deadline, cancel);
+        // A dispatch-level ownership failure discards the returned evidence
+        // and leaves the original active fence, with no reconciliation via
+        // the unstarted or curl-only path (execution is already taken).
+        let executed = dispatch(execution, &mut slot, deadline, cancel)?;
         let retained = slot.retained();
         drop(slot);
         let mut state = self.state.lock().map_err(|_| workspace::Failure::Backend)?;
@@ -161,6 +173,39 @@ impl WorkspaceNativeOwner {
         if state.review.receipt(key).is_none() { return Err(workspace::Failure::Backend); }
         drop(state.active.take());
         outcome
+    }
+
+    // Actual synthetic child Job is separate from the curl slot. The
+    // concrete endpoint proof, not a caller-supplied cleanup bool, gates the
+    // existing native terminal receipt. No weighted runtime or IPC is used.
+    #[cfg(all(test,windows,target_arch="x86_64"))]
+    pub(super) fn run_owned_workspace_fixture(&self, store:&Arc<ChatStore>, key:workspace::RunKey)
+        -> Result<workspace::EvidenceReferenced,workspace::Failure> {
+        self.run_fixture_checked(store,key,move |execution,slot,deadline,cancel| {
+            // Only the admitted closure owns the exact review/run, shared
+            // fence and transfer slot. Before opening a listener or child,
+            // carry through its original monotonic deadline and Stop watch.
+            if *cancel.borrow() || cancel.has_changed().is_err() { return Err(workspace::Failure::Cancelled); }
+            if Instant::now() >= deadline { return Err(workspace::Failure::Deadline); }
+            let mut endpoint=super::llama_candidate::owned_win::OwnedWorkspaceFixture::open(
+                deadline.into_std(), &cancel).map_err(|_|workspace::Failure::Backend)?;
+            let executed={
+                let mut backend=super::llama_candidate::WorkspaceDecisionAdapter::new(
+                    slot,&endpoint,deadline,cancel.clone());
+                execution.run(&mut backend)
+            };
+            // Never retire on curl EOF, nor on a server process signal alone.
+            // If proof is unavailable, retain the exact Job/process/image
+            // handles until disposable test process retirement. No retry,
+            // terminal receipt, or curl-only reconciliation can clear it.
+            let live_before_reap=endpoint.check(super::llama_candidate::owned_win::WORKSPACE_ALIAS).is_ok();
+            if slot.retained() || endpoint.finish().is_err() {
+                std::mem::forget(endpoint);
+                return Err(workspace::Failure::Backend);
+            }
+            if !live_before_reap || Instant::now()>=deadline { return Err(workspace::Failure::Backend); }
+            Ok(executed)
+        })
     }
 
     #[cfg(test)]

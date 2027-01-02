@@ -6,6 +6,8 @@ use tokio::{sync::watch, time::Instant};
 #[path = "chat_stream_parser.rs"] mod parser;
 #[path = "chat_request_ticket.rs"] mod ticket;
 #[path = "chat_owned_transport.rs"] mod transport;
+#[cfg(all(test,windows,target_arch="x86_64"))]
+#[path = "chat_workspace_llama_candidate.rs"] mod llama_candidate;
 // Compiled dormant no-dispatch seam; no Tauri commands or provider calls.
 #[allow(dead_code)]
 #[path = "agent_readonly_workspace_native.rs"] mod workspace_native;
