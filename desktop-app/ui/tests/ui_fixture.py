@@ -65,17 +65,18 @@ MOCK = r"""
  sessionStorage.setItem("fixture-held-initial-chat-selection","1");
  let failInitialHistory = sessionStorage.getItem("fixture-fail-initial-history")==="1";
  sessionStorage.removeItem("fixture-fail-initial-history");
- const sessions = [
+ const emptyInitialHistory = sessionStorage.getItem("fixture-empty-initial-history")==="1";
+ const sessions = emptyInitialHistory ? [] : [
    {id:1,title:"Project discussion",messages:[{role:"user", content:"Explain the difference between local and remote inference."},{role:"assistant",content:"Local inference executes on your computer. Remote inference sends approved inputs to a provider. The interface must report which runtime it actually uses."}],last_omitted_pairs:0},
    {id:2,title:"مراجعة المشروع",messages:[{role:"user",content:"ما الذي يجب اختباره؟"},{role:"assistant",content:"اختبر الواجهة والسياق ومسار الاستدلال قبل نشر أي إصدار."}],last_omitted_pairs:1}
  ];
- let nextTemporary=2**52, nextAttachment=0, nextSession=2, nextRequest=0, failNext=true;
+ let nextTemporary=2**52, nextAttachment=0, nextSession=emptyInitialHistory?0:2, nextRequest=0, failNext=true;
  let stream=null, lastReceipt=null, callbackId=0, previousDelivery=null;
  const callbacks=new Map();
  const controls={mode:"normal", reserveResume:null, startResume:null, lostResultResume:null, advancePreview:null,
    lostReturned:null, lateDelivered:null, buttonClicks:[], submitCount:0, submits:[],
    holdNextConfig:false, failNextConfig:false, configResume:null, failNextArchive:false, failNextHistoryReload:false,
-   selectionResume:null, selectionReturned:false, mismatchedTestOnce:false,
+   selectionResume:null, selectionReturned:false, mismatchedTestOnce:false, failNextCreate:false,
    receiptReloadMismatch:null,
    archives:[],
    savedMode() {return config.mode;}, savedEndpoint() {return config.ollama_url;},
@@ -167,6 +168,7 @@ MOCK = r"""
       }
       return structuredClone(sessions);
     case "local_chat_new": {
+      if(controls.failNextCreate) {controls.failNextCreate=false;throw new Error("Synthetic conversation creation failed");}
       const session={id:++nextSession,title:"",messages:[],last_omitted_pairs:0};
       sessions.push(session); return structuredClone(session);
     }
@@ -178,6 +180,7 @@ MOCK = r"""
       return {session_id:target.id,archive_name:"fixture-conversation-"+target.id+".json",archive_directory:"C:\\fixture-private\\archives"};
     }
     case "local_chat_temporary_new": {
+      if(controls.failNextCreate) {controls.failNextCreate=false;throw new Error("Synthetic conversation creation failed");}
       const session={id:nextTemporary++,title:"",messages:[],last_omitted_pairs:0,temporary:true,attachments:[],last_attachment:null};
       sessions.push(session); return structuredClone(session);
     }
@@ -348,6 +351,201 @@ def verify_screenshots(output):
             "viewport": EXPECTED_SCREENSHOTS[path.name],
         })
     return manifest
+
+
+def require_computed_contrast(locator, theme_token, minimum, receipt_label, property_name="color"):
+    """Check actual rendered token, including alpha-composited ancestor backgrounds."""
+    expect(locator).to_be_visible()
+    result = locator.evaluate(
+        r"""(node, options) => {
+          const parse = (value) => {
+            const match = value.match(/^rgba?\(\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+)(?:,\s*([0-9.]+))?\s*\)$/);
+            if (!match) throw new Error("Unexpected computed color");
+            return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+          };
+          const over = (top, bottom) => {
+            const a = top[3] + bottom[3] * (1 - top[3]);
+            return a === 0 ? [0, 0, 0, 0] : [0, 1, 2].map(i =>
+              (top[i] * top[3] + bottom[i] * bottom[3] * (1 - top[3])) / a).concat(a);
+          };
+          let bg = [0, 0, 0, 0];
+          for (let el = node; el; el = el.parentElement) {
+            const css = getComputedStyle(el);
+            if (Number(css.opacity) !== 1 || css.backgroundImage !== "none")
+              throw new Error("Unexpected opacity or background image in contrast target");
+            bg = over(bg, parse(css.backgroundColor));
+          }
+          const fg = parse(getComputedStyle(node).getPropertyValue(options.property));
+          const token = getComputedStyle(document.documentElement).getPropertyValue(options.token).trim().split(/\s+/).map(Number);
+          if (bg[3] < 0.999 || fg[3] !== 1 || token.length !== 3 ||
+              !token.every((value, i) => value === fg[i])) throw new Error("Expected opaque themed contrast target");
+          const luminance = (rgb) => rgb.slice(0, 3).map(v => v / 255)
+            .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+            .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+          const values = [luminance(fg), luminance(bg)].sort((a, b) => b-a);
+          return {ratio:(values[0]+0.05)/(values[1]+0.05),fg,bg};
+        }""",
+        {"token": theme_token, "property": property_name},
+    )
+    assert result["ratio"] >= minimum, result
+    print(f"DESKTOP_UI_REVIEW_CONTRAST {receipt_label} {result['ratio']:.2f}")
+
+
+def review_ui_regressions(browser, url, http_route, websocket_route, errors):
+    """Isolated synthetic contexts for review findings; no new screenshot artifact."""
+    checks = []
+    calls = []
+
+    def open_page(empty=False, fail_history=False):
+        context = browser.new_context(
+            viewport={"width": WIDE[0], "height": WIDE[1]},
+            color_scheme="dark", device_scale_factor=1,
+            service_workers="block", locale="en-US", timezone_id="UTC",
+        )
+        try:
+            prefix = "sessionStorage.setItem('fixture-held-initial-chat-selection','1');"
+            if empty:
+                prefix += "sessionStorage.setItem('fixture-empty-initial-history','1');"
+            if fail_history:
+                prefix += "sessionStorage.setItem('fixture-fail-initial-history','1');"
+            context.add_init_script(prefix + MOCK)
+            context.route("**/*", http_route)
+            context.route_web_socket("**/*", websocket_route)
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url, wait_until="domcontentloaded")
+            expect(page.get_by_role("heading", name="Chat", exact=True)).to_be_visible()
+            expect(page.get_by_role("textbox", name="Message", exact=True)).to_be_enabled()
+            return context, page
+        except BaseException:
+            context.close()
+            raise
+
+    def nav(page, label):
+        page.get_by_role("navigation", name="Workspaces").get_by_role("button", name=label, exact=True).click()
+
+    def theme(page, name):
+        nav(page, "Settings")
+        page.get_by_role("button", name=name, exact=True).click()
+        expect(page.locator("html")).to_have_attribute("data-theme", name.lower())
+        nav(page, "Chat")
+
+    for temporary in (False, True):
+        context, page = open_page(empty=True)
+        try:
+            message = page.get_by_role("textbox", name="Message", exact=True)
+            history = page.locator(".chat-history-list")
+            expect(history.get_by_role("button")).to_have_count(0)
+            initial = "  Initial unsent draft\nsecond line  "
+            message.fill(initial)
+            start_label = "Temporary file chat" if temporary else "New conversation"
+            first_command = "local_chat_temporary_new" if temporary else "local_chat_new"
+            second_command = "local_chat_new" if temporary else "local_chat_temporary_new"
+            page.evaluate("window.__fixtureStream.failNextCreate=true")
+            page.get_by_role("button", name=start_label, exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("Synthetic conversation creation failed")
+            expect(message).to_have_value(initial)
+            expect(history.get_by_role("button")).to_have_count(0)
+            page.get_by_role("button", name=start_label, exact=True).click()
+            first_label = "[Temporary] Untitled conversation" if temporary else "Untitled conversation"
+            second_label = "Untitled conversation" if temporary else "[Temporary] Untitled conversation"
+            first = history.get_by_role("button", name=first_label, exact=True)
+            expect(first).to_have_attribute("aria-current", "true")
+            expect(message).to_have_value(initial)
+
+            # Creating another conversation from an existing selection never moves its draft.
+            other = "New conversation" if temporary else "Temporary file chat"
+            page.get_by_role("button", name=other, exact=True).click()
+            second = history.get_by_role("button", name=second_label, exact=True)
+            expect(second).to_have_attribute("aria-current", "true")
+            expect(message).to_have_value("")
+            first.click()
+            expect(message).to_have_value(initial)
+            second.click()
+            expect(message).to_have_value("")
+            commands = page.evaluate("window.__fixtureChatCalls.map(c=>c.cmd)")
+            assert [cmd for cmd in commands if cmd in {"local_chat_new", "local_chat_temporary_new"}] == [
+                first_command, first_command, second_command,
+            ]
+            assert set(commands) <= {"local_chat_model_selected", "local_chat_new", "local_chat_temporary_new"}
+            assert page.evaluate("window.__fixtureStream.turns(1)") == 0
+            assert page.evaluate("window.__fixtureStream.turns(2**52)") == 0
+            checks.append("initial-unowned-draft-temporary-new" if temporary else "initial-unowned-draft-ordinary-new")
+
+            if not temporary:
+                control = page.locator(".workspace-nav .nav-collapse-control")
+                sidebar = page.locator(".workspace-nav")
+                expect(control).to_be_visible()
+                expect(control).to_have_attribute("aria-expanded", "true")
+                control.click()
+                expect(control).to_have_attribute("aria-expanded", "false")
+                page.set_viewport_size({"width":900,"height":800})
+                expect(control).not_to_be_visible()
+                expect(page.get_by_role("button",name="Expand navigation",exact=True)).to_have_count(0)
+                assert sidebar.bounding_box()["width"] == 64
+                page.set_viewport_size({"width":WIDE[0],"height":WIDE[1]})
+                expect(control).to_be_visible()
+                expect(control).to_have_attribute("aria-expanded","false")
+                control.click()
+                expect(control).to_have_attribute("aria-expanded","true")
+                assert sidebar.bounding_box()["width"] == 208
+                page.set_viewport_size({"width":900,"height":800})
+                expect(control).not_to_be_visible()
+                expect(page.get_by_role("button",name="Collapse navigation",exact=True)).to_have_count(0)
+                assert sidebar.bounding_box()["width"] == 64
+                page.set_viewport_size({"width":WIDE[0],"height":WIDE[1]})
+                expect(control).to_be_visible()
+                expect(control).to_have_attribute("aria-expanded","true")
+                checks.append("forced-compact-sidebar-control-truth")
+                # The second selection is temporary. Both real notice elements use the warning token.
+                for appearance in ("Dark","Light"):
+                    theme(page, appearance)
+                    notice=page.get_by_text("SilentExec does not save temporary sessions to its chat history.",exact=False)
+                    require_computed_contrast(notice,"--warning",4.5,"temporary-notice-"+appearance.lower())
+                    require_computed_contrast(page.get_by_text("Temporary · no chat-history save",exact=True),"--warning",4.5,"temporary-footer-"+appearance.lower())
+            calls += page.evaluate("window.__fixtureCalls")
+        finally:
+            context.close()
+
+    context,page = open_page(fail_history=True)
+    try:
+        warning=page.get_by_role("status").filter(has_text="Local history is not fully loaded.")
+        reload_history=page.get_by_role("button",name="Reload history",exact=True)
+        for appearance in ("Dark","Light"):
+            theme(page, appearance)
+            require_computed_contrast(warning,"--warning",4.5,"history-warning-"+appearance.lower())
+            require_computed_contrast(reload_history,"--warning",4.5,"reload-history-"+appearance.lower())
+        checks.append("warning-text-contrast-light-dark")
+
+        # Use a durable fake stream to render the actual enabled Stop icon.
+        page.get_by_role("button",name="New conversation",exact=True).click()
+        message=page.get_by_role("textbox",name="Message",exact=True)
+        expect(message).to_be_enabled()
+        expect(page.get_by_role("checkbox")).to_be_enabled()
+        page.get_by_role("checkbox").check()
+        message.fill("Synthetic contrast request")
+        page.evaluate("window.__fixtureStream.mode='holdPreview'")
+        page.get_by_role("button",name="Send",exact=True).click()
+        page.wait_for_function("!!window.__fixtureStream.startResume")
+        stop=page.get_by_role("button",name="Stop",exact=True)
+        for appearance in ("Light","Dark"):
+            theme(page, appearance)
+            expect(stop).to_be_enabled()
+            icon=stop.locator("svg")
+            expect(icon).to_have_count(1)
+            require_computed_contrast(icon,"--danger",3.0,"stop-icon-"+appearance.lower(),property_name="stroke")
+        stop.click()
+        expect(page.get_by_role("button",name="Send",exact=True)).to_be_visible()
+        expect(message).to_have_value("Synthetic contrast request")
+        assert page.evaluate("window.__fixtureStream.currentTicket()") is None
+        assert page.evaluate("window.__fixtureStream.turns(3)") == 0
+        assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_cancel').length") == 1
+        checks.append("enabled-stop-icon-contrast-light-dark")
+        calls += page.evaluate("window.__fixtureCalls")
+    finally:
+        context.close()
+    assert len(checks)==5 and len(set(checks))==5
+    return checks,calls
 
 
 def run(output):
@@ -1120,7 +1318,9 @@ def run(output):
                 assert page.evaluate("window.__fixtureStream.savedEndpoint()")=="http://127.0.0.1:11436"
                 checks.append("endpoint-draft-survives-pending-save-and-navigation")
 
-                calls = old_calls + page.evaluate("window.__fixtureCalls")
+                review_checks, review_calls = review_ui_regressions(browser, url, http_route, websocket_route, errors)
+                checks += review_checks
+                calls = old_calls + page.evaluate("window.__fixtureCalls") + review_calls
                 # Every allowed mutation above is mock-only; reject any other IPC.
                 assert set(calls) <= ALLOWED_CALLS, "Unexpected synthetic IPC command"
                 assert set(("get_app_config", "local_chat_list",

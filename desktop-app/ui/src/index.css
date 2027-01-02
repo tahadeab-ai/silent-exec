@@ -48,6 +48,7 @@
 @media (max-width: 1000px) {
   .workspace-nav { width: 64px; }
   .workspace-nav .nav-label, .workspace-nav .nav-details { display: none; }
+  .workspace-nav .nav-collapse-control { display: none; }
   .workspace-nav .nav-button { justify-content: center; padding-inline: 0; }
   .chat-history { width: 172px; }
   .workspace-page { padding: 18px; }

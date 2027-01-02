@@ -36,7 +36,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button type="button" onClick={onToggleCollapse}
             aria-label={collapsed ? t("توسيع القائمة", "Expand navigation") : t("طي القائمة", "Collapse navigation")}
             aria-expanded={!collapsed}
-            className="nav-button flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 min-h-9 min-w-9">
+            className="nav-collapse-control nav-button flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 min-h-9 min-w-9">
             {collapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
           </button>
         </div>
