@@ -1,0 +1,97 @@
+name: Exact llama.cpp CPU runtime static PE inventory (no execution)
+on:
+  push:
+    branches: ['qual/desktop-runtime-pe-b13368-11db6e8b-v2']
+    paths: ['.github/workflows/desktop-runtime-pe-only-ci.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/desktop-runtime-pe-b13368-11db6e8b-v2' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
+    runs-on: windows-2022
+    timeout-minutes: 10
+    concurrency:
+      group: runtime-pe-b13368-11db6e8b-v2
+      cancel-in-progress: false
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify first owner push and exact source-only tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          @'
+          import json,os,stat,subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          def plain_dir(path):
+              info=path.lstat()
+              return stat.S_ISDIR(info.st_mode) and not info.st_file_attributes&0x400
+          def regular(path):
+              path=path.absolute()
+              info=path.lstat()
+              return stat.S_ISREG(info.st_mode) and not info.st_file_attributes&0x400 and all(plain_dir(p) for p in path.parents) and path.resolve(strict=True)==path
+          base="11db6e8bfb7b97ffa256e49a4db0d3e6e388f2de"
+          workflow=".github/workflows/desktop-runtime-pe-only-ci.yml"
+          ref="refs/heads/qual/desktop-runtime-pe-b13368-11db6e8b-v2"
+          head=git("rev-parse","HEAD")
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          assert head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n1","HEAD")==f"{head} {base}"
+          assert event.get("before")=="0"*40 and event.get("after")==head and event.get("ref")==ref
+          assert event.get("created") is True and event.get("deleted") is False
+          assert event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713
+          assert os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1"
+          assert os.environ["GITHUB_REF"]==ref and os.environ["GITHUB_WORKFLOW_SHA"]==head
+          assert os.environ["GITHUB_WORKFLOW_REF"]==f"tahadeab-ai/silent-exec/{workflow}@{ref}"
+          files={"desktop-app/tests/local-runtime/runtime_pe_parser.py":"2d1208731654c6d4ae40a7ac63985108e464b5e7","desktop-app/tests/local-runtime/runtime_pe_inspection.py":"997609ccde9730383652611fa0fe633091ec5827"}
+          pins={"desktop-app/tests/local-runtime/real_gguf_fixture.py":"c158c5b45cf39e6924f8428ebcbbaf1c20b6fa63","core-rust/crates/silent-exec-pc/src/managed_admission.rs":"2c938949672cbd8e4f6ff7dec3d7d8bd46ede86c",".github/workflows/desktop-readonly-workspace-stage5a-qualification.yml":"9ab0b658e99e54db8b9d16d968a9b28679dfde9c","core-rust/Cargo.lock":"61c56b66d5645cfe89b640b736c85d04967a54db","desktop-app/src-tauri/Cargo.lock":"34443b606a4ad74602d36213b2f3173665f394f3","desktop-app/ui/package-lock.json":"c7c63e347bde1938254570a1752163cd0460c8e2"}
+          assert len(files)==2 and len(pins)==6
+          expected=sorted([f"A\t{p}" for p in files]+[f"A\t{workflow}"])
+          assert sorted(git("diff","--name-status","--no-renames",base,"HEAD").splitlines())==expected
+          for path,digest in files.items():
+              assert not git("ls-tree",base,"--",path)
+              assert git("rev-parse","HEAD:"+path)==digest
+              assert regular(Path(path)) and git("hash-object","--no-filters",path)==digest
+          for path,digest in pins.items():
+              assert git("rev-parse",base+":"+path)==digest and git("rev-parse","HEAD:"+path)==digest
+              assert regular(Path(path)) and git("hash-object","--no-filters",path)==digest
+          assert not git("ls-tree",base,"--",workflow) and regular(Path(workflow))
+          assert git("hash-object","--no-filters",workflow)==git("rev-parse","HEAD:"+workflow)
+          assert not git("status","--porcelain")
+          print("SILENTEXEC_RUNTIME_PE_EXACT_SOURCE_PASS")
+          '@ | python -I -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Pin Python interpreter (standard library only)
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12.8'
+          architecture: x64
+      - name: Static synthetic parser checks then one exact public runtime transfer and read-only inventory
+        shell: pwsh
+        env:
+          SILENTEXEC_RUNTIME_PE_ONLY: '1'
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((python --version) -cne 'Python 3.12.8' -or $LASTEXITCODE -ne 0) { exit 1 }
+          python -I -B desktop-app/tests/local-runtime/runtime_pe_inspection.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify tracked source and dependency locks unchanged
+        if: always()
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (git status --porcelain --untracked-files=no) { exit 1 }
+          git diff --exit-code -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_RUNTIME_PE_TRACKED_SOURCE_LOCKS_UNCHANGED'
