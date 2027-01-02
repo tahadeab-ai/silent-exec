@@ -54,14 +54,16 @@ data class HfRepoSummary(
 object ModelCatalog {
 
     const val ARA_REASON_ID = "ara-reason-qwen3-1.7b-grpo"
-    const val ARA_REASON_FILENAME = "$ARA_REASON_ID-Q4_K_M.gguf"
+    const val ARA_REASON_FILENAME = "Qwen3-1.7B.Q4_K_M.gguf"
     const val ARA_REASON_CHAT_PROMPT =
         "أنت مساعد ذكي متخصص في حل المسائل الرياضية. فكّر خطوة بخطوة باللغة العربية الفصحى الواضحة داخل الوسمين <think>...</think>، ثم اكتب الإجابة الرقمية النهائية فقط داخل الوسمين <answer>...</answer> دون أي نص إضافي بعدهما."
 
     fun isAraReasonGguf(filename: String): Boolean {
         val name = filename.trim()
-        return name.endsWith(".gguf", ignoreCase = true) &&
-            name.startsWith("$ARA_REASON_ID-", ignoreCase = true)
+        if (!name.endsWith(".gguf", ignoreCase = true)) return false
+        return name.startsWith("$ARA_REASON_ID-", ignoreCase = true) ||
+            name.equals("Qwen3-1.7B.Q4_K_M.gguf", ignoreCase = true) ||
+            name.equals("Qwen3-1.7B.Q8_0.gguf", ignoreCase = true)
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -82,17 +84,17 @@ object ModelCatalog {
         ),
         CatalogModelEntry(
             id = ARA_REASON_ID,
-            displayName = "Ara-Reason Qwen3-1.7B GRPO (Arabic Math)",
+            displayName = "Ara-Reason Qwen3-1.7B GRPO v2.0.0 (Arabic Math)",
             repoId = "tahadhiab/$ARA_REASON_ID",
             filename = ARA_REASON_FILENAME,
-            downloadUrl = "https://huggingface.co/tahadhiab/$ARA_REASON_ID/resolve/main/$ARA_REASON_FILENAME",
-            sizeBytes = 1_107_414_976L,
-            // Git LFS SHA-256 at Hub revision 26522314c31617e73bfea4babb7912aefdad8103.
-            expectedSha256 = "eaf357f0109f9562a8a23e2d251840d18648c816332f0854adacb36d0d987094",
+            downloadUrl = "https://huggingface.co/tahadhiab/$ARA_REASON_ID/resolve/d95530ffc39697bee809b565cfe11ee05702d342/$ARA_REASON_FILENAME",
+            sizeBytes = 1_107_415_360L,
+            // Git LFS SHA-256 at tag v2.0.0 (commit d95530ffc39697bee809b565cfe11ee05702d342).
+            expectedSha256 = "36f871c22bee5e7ad8d5bf9ef2baae8c3ad8414166a5b9f4db41faf77cb6cd89",
             contextLength = 40_960,
             ramTier = RamTier.RECOMMENDED,
             badges = listOf("Arabic Math", "Chat Only", "Q4_K_M", "Apache-2.0"),
-            description = "tahadhiab/Ara-Reason • Offline Arabic mathematical reasoning in Chat; not for Agent"
+            description = "tahadhiab/Ara-Reason v2.0.0 • Offline Arabic mathematical reasoning in Chat; not for Agent"
         ),
         CatalogModelEntry(
             id = "lfm2.5-2.6b",
