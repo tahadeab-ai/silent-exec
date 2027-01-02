@@ -31,19 +31,21 @@ class ModelCatalogTest {
 
     @Test
     fun araReasonHasVerifiedMetadataAndChatOnlyIdentity() {
-        val entry = requireNotNull(ModelCatalog.findByFilename("ara-reason-qwen3-1.7b-grpo-Q4_K_M.gguf"))
+        val entry = requireNotNull(ModelCatalog.findByFilename("Qwen3-1.7B.Q4_K_M.gguf"))
         assertEquals("tahadhiab/ara-reason-qwen3-1.7b-grpo", entry.repoId)
-        assertEquals(1_107_414_976L, entry.sizeBytes)
+        assertEquals(1_107_415_360L, entry.sizeBytes)
         assertEquals(
-            "eaf357f0109f9562a8a23e2d251840d18648c816332f0854adacb36d0d987094",
+            "36f871c22bee5e7ad8d5bf9ef2baae8c3ad8414166a5b9f4db41faf77cb6cd89",
             entry.toModelReleaseItem().expectedSha256
         )
         assertTrue(ModelCatalog.ENTRIES.filterNot { it.id == entry.id }.all { it.expectedSha256 == null })
         assertTrue("Chat Only" in entry.badges)
         assertTrue("Apache-2.0" in entry.badges)
         assertTrue(ModelCatalog.isAraReasonGguf(entry.filename.uppercase()))
+        assertTrue(ModelCatalog.isAraReasonGguf("Qwen3-1.7B.Q8_0.gguf"))
         assertTrue(ModelCatalog.isAraReasonGguf("ara-reason-qwen3-1.7b-grpo-Q8_0.gguf"))
         assertTrue(!ModelCatalog.isAraReasonGguf("Qwen3.5-2B-Q4_K_M.gguf"))
+        assertTrue(!ModelCatalog.isAraReasonGguf("Qwen3-1.7B.Q4_K_M.gguf.bak"))
         assertTrue(!ModelCatalog.isAraReasonGguf("ara-reason-qwen3-1.7b-grpo-Q4_K_M.gguf.bak"))
     }
 
@@ -51,7 +53,7 @@ class ModelCatalogTest {
     fun araReasonRejectsBothAgentInferencePathsBeforeLoadingWeights() {
         val filenames = listOf(
             ModelCatalog.ARA_REASON_FILENAME,
-            ModelCatalog.ARA_REASON_FILENAME.replace("reason", "rea\u017Fon")
+            "ara-reason-qwen3-1.7b-grpo-Q4_K_M.gguf".replace("reason", "rea\u017Fon")
         )
         val engine = OnDeviceLlamaEngine()
         for (filename in filenames) {
