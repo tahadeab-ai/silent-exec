@@ -1,7 +1,7 @@
 import React from "react";
-import { Bot, Cpu, Wrench, Settings, PanelRightClose, PanelRightOpen, Zap } from "lucide-react";
+import { Bot, MessageCircle, Cpu, Wrench, Settings, PanelLeftClose, PanelLeftOpen, Zap } from "lucide-react";
 
-export type DesktopTab = "agent" | "models" | "mcp" | "settings";
+export type DesktopTab = "chat" | "agent" | "models" | "mcp" | "settings";
 
 interface SidebarProps {
   activeTab: DesktopTab;
@@ -9,109 +9,53 @@ interface SidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   activeModel: string;
-  windowsMcpConnected: boolean;
   isArabic: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
-  activeTab,
-  onSelectTab,
-  collapsed,
-  onToggleCollapse,
-  activeModel,
-  windowsMcpConnected,
-  isArabic,
+  activeTab, onSelectTab, collapsed, onToggleCollapse, activeModel, isArabic,
 }) => {
-  const navItems: Array<{ id: DesktopTab; labelAr: string; labelEn: string; icon: React.ReactNode }> = [
-    { id: "agent", labelAr: "الوكيل", labelEn: "Agent", icon: <Bot className="w-4 h-4 shrink-0" /> },
-    { id: "models", labelAr: "النماذج", labelEn: "Models", icon: <Cpu className="w-4 h-4 shrink-0" /> },
-    { id: "mcp", labelAr: "الأدوات و MCP", labelEn: "Tools & MCP", icon: <Wrench className="w-4 h-4 shrink-0" /> },
-    { id: "settings", labelAr: "الإعدادات", labelEn: "Settings", icon: <Settings className="w-4 h-4 shrink-0" /> },
+  const t = (ar: string, en: string) => isArabic ? ar : en;
+  const navItems = [
+    { id: "chat" as const, label: t("الدردشة", "Chat"), icon: MessageCircle },
+    { id: "agent" as const, label: t("الوكيل", "Agent"), icon: Bot },
+    { id: "models" as const, label: t("النماذج", "Models"), icon: Cpu },
+    { id: "mcp" as const, label: t("الأدوات", "Tools"), icon: Wrench },
+    { id: "settings" as const, label: t("الإعدادات", "Settings"), icon: Settings },
   ];
-
   return (
-    <aside
-      className={`${
-        collapsed ? "w-16" : "w-64"
-      } shrink-0 border-e border-borderSubtle bg-card/80 flex flex-col justify-between transition-all duration-200`}
-    >
-      <div className="p-3 space-y-4">
-        <div className="flex items-center justify-between gap-2 px-1">
-          {!collapsed && (
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
-                <Zap className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-slate-100 truncate">SilentExec</div>
-                <div dir="ltr" className="text-[11px] font-mono text-sky-400">
-                  v5.0
-                </div>
-              </div>
+    <aside data-collapsed={collapsed} className="workspace-nav shrink-0 border-e border-borderSubtle bg-card flex flex-col justify-between">
+      <div className="p-3 space-y-5 min-w-0">
+        <div className="flex items-center justify-between gap-2">
+          <div className="nav-details min-w-0 flex items-center gap-2">
+            <div className="w-8 h-8 flex-none rounded-xl bg-sky-500/15 text-sky-400 grid place-items-center">
+              <Zap size={17} aria-hidden="true" />
             </div>
-          )}
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 transition-colors"
-            title={isArabic ? "طي القائمة" : "Toggle Sidebar"}
-          >
-            {collapsed ? <PanelRightOpen className="w-4 h-4" /> : <PanelRightClose className="w-4 h-4" />}
+            <span className="truncate font-semibold text-sm">SilentExec</span>
+          </div>
+          <button type="button" onClick={onToggleCollapse}
+            aria-label={collapsed ? t("توسيع القائمة", "Expand navigation") : t("طي القائمة", "Collapse navigation")}
+            aria-expanded={!collapsed}
+            className="nav-button flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 min-h-9 min-w-9">
+            {collapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
           </button>
         </div>
-
-        <nav className="space-y-1">
-          {navItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                  active
-                    ? "bg-sky-500/15 text-sky-400 border border-sky-500/30"
-                    : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/40 border border-transparent"
-                }`}
-              >
-                {item.icon}
-                {!collapsed && <span className="truncate">{isArabic ? item.labelAr : item.labelEn}</span>}
-              </button>
-            );
-          })}
+        <nav aria-label={t("مساحات العمل", "Workspaces")} className="space-y-1">
+          {navItems.map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" aria-label={label} title={label}
+              aria-current={activeTab === id ? "page" : undefined} onClick={() => onSelectTab(id)}
+              className={"nav-button w-full flex items-center min-h-10 gap-2.5 rounded-lg px-3 text-sm font-medium border " +
+                (activeTab === id ? "bg-sky-500/15 border-sky-500/30 text-sky-400" : "border-transparent text-slate-400 hover:bg-slate-800 hover:text-slate-100")}>
+              <Icon size={18} className="shrink-0" aria-hidden="true" />
+              <span className="nav-label truncate">{label}</span>
+            </button>
+          ))}
         </nav>
       </div>
-
-      <div className="p-3 border-t border-borderSubtle">
-        {!collapsed ? (
-          <div className="rounded-xl bg-canvas border border-borderSubtle p-2.5 space-y-1.5 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-              <span dir="ltr" className="font-mono text-slate-200 truncate">
-                Ollama · {activeModel || "qwen3.5:4b"}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 text-slate-400">
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  windowsMcpConnected ? "bg-emerald-400" : "bg-amber-400"
-                }`}
-              />
-              <span>
-                <span dir="ltr" className="font-mono">Windows-MCP:</span>{" "}
-                {windowsMcpConnected ? (isArabic ? "متصل" : "Connected") : isArabic ? "جاهز" : "Standby"}
-              </span>
-            </div>
-          </div>
-        ) : (
-          <div className="flex justify-center">
-            <span
-              className={`w-2.5 h-2.5 rounded-full ${
-                windowsMcpConnected ? "bg-emerald-400" : "bg-amber-400"
-              }`}
-            />
-          </div>
-        )}
+      <div className="nav-details border-t border-borderSubtle p-3">
+        <p className="text-xs text-slate-400">{t("نموذج الدردشة المحدد", "Selected chat model")}</p>
+        <p dir="ltr" className="mt-1 truncate text-sm font-medium" title={activeModel}>{activeModel || t("غير محدد", "Not selected")}</p>
+        <p className="mt-1 text-xs text-slate-400">{t("حالة الاستدلال غير متحققة هنا", "Inference unverified here")}</p>
       </div>
     </aside>
   );

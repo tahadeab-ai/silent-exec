@@ -22,6 +22,17 @@ export interface ExecutionReport {
   pending_step_index?: number | null;
 }
 
+export type AgentGoalKind = "open" | "search" | "read" | "write" | "organize" | "device" | "system" | "other";
+export type AgentHistoryStatus = "running" | "awaiting_approval" | "cancel_requested" | "cancelled" | "declined" | "preview" | "blocked" | "failed" | "unverified" | "interrupted";
+export interface AgentHistoryRecord {
+  id: number;
+  created_ms: number;
+  updated_ms: number;
+  goal: AgentGoalKind[];
+  status: AgentHistoryStatus;
+  steps: { label: string; status: string }[];
+}
+
 export interface AppConfigDto {
   language: string;
   mode: string;
@@ -33,9 +44,7 @@ export interface AppConfigDto {
   backend: string;
   ollama_url: string;
   ollama_model: string;
-  openai_api_base: string;
-  openai_api_model: string;
-  openai_api_key: string;
+  openai_api_key_saved: boolean | null;
   bridge_running: boolean;
   bridge_url?: string | null;
   bridge_token?: string | null;
@@ -60,11 +69,13 @@ export interface McpHubTool {
 export interface SystemHealthDto {
   windows_mcp_cmd: string;
   safe_mode: boolean;
-  ollama_reachable: boolean;
+  ollama_reachable: boolean | null;
   mcp_servers: McpHubServerEntry[];
 }
 
 export interface BackendTestResult {
+  model: string;
+  request_id: number;
   success: boolean;
   latency_ms: number;
   message: string;
