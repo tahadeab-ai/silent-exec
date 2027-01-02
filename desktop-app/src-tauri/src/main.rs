@@ -4,6 +4,10 @@
 mod local_chat;
 mod local_chat_attachment;
 mod history_writer;
+#[cfg(windows)]
+mod native_webview2_gate;
+#[cfg(windows)]
+mod native_webview2_host;
 
 use serde::{Deserialize, Serialize};
 use silent_exec_pc::{
@@ -589,6 +593,12 @@ fn held_system_health(safe_mode: bool) -> SystemHealthDto {
 // ---------------------------------------------------------
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    #[cfg(windows)]
+    let native_setup = match native_webview2_host::prepare(&mut context) {
+        Ok(value) => value,
+        Err(_) => std::process::exit(23),
+    };
     let _history_writer = match history_writer::HistoryWriter::acquire_default(&AppConfig::default_config_dir()) {
         Ok(writer) => writer,
         Err(_) => {
@@ -605,7 +615,9 @@ fn main() {
         .manage(app_state)
         .manage(local_chat::ChatStore::with_initial_model(initial_chat_model))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(windows)]
+            let native_setup_complete = native_webview2_host::start(app, native_setup)?;
             // Setup Tray Icon & Context Menu
             let show_i = MenuItem::with_id(app, "show", "Show SilentExec", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Hide to Tray", true, None::<&str>)?;
@@ -672,6 +684,8 @@ fn main() {
                     }
                 });
 
+            #[cfg(windows)]
+            native_setup_complete.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -730,7 +744,7 @@ fn main() {
             approve_tool_call,
             check_system_health
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building SilentExec Desktop application")
         .run(|_app_handle, _event| {});
 }
