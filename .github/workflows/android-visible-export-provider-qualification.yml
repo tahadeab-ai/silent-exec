@@ -1,0 +1,1338 @@
+name: Android visible response export provider API31 qualification
+on:
+  push:
+    branches: ['qual/visible-export-provider-96e9a2b3-v1']
+    paths: ['.github/workflows/android-visible-export-provider-qualification.yml']
+permissions:
+  contents: read
+concurrency:
+  group: visible-export-provider-96e9a2b3-v1
+  cancel-in-progress: false
+jobs:
+  provider:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/visible-export-provider-96e9a2b3-v1' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact primary source and first owner push
+        id: initial
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -I - <<'PY'
+          import json,os,stat,subprocess
+          from pathlib import Path
+          def git(*args): return subprocess.check_output(["git",*args],text=True).strip()
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_PRIMARY_HOLD")
+          base="96e9a2b304a92b3c9d4d1fdee7ec576902af8160"
+          branch="refs/heads/qual/visible-export-provider-96e9a2b3-v1"
+          workflow=".github/workflows/android-visible-export-provider-qualification.yml"
+          head=git("rev-parse","HEAD")
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==head+" "+base)
+          need(event.get("before")=="0"*40 and event.get("after")==head and event.get("created") is True and event.get("deleted") is False and event.get("ref")==branch)
+          need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
+          need(os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]=="tahadeab-ai/silent-exec/"+workflow+"@"+branch)
+          delta={"qualifications/visible-export-provider/DebugManifest.xml.fixture":"A","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"A","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"A",".github/workflows/android-visible-export-provider-qualification.yml":"A"}
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8"}
+          carriers={"qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
+          need(len(delta)==4 and len(pins)==25 and len(carriers)==3 and len(targets)==6)
+          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
+          for path in (*delta,*targets):
+              need(not git("ls-tree",base,"--",path))
+          for path in targets: need(not git("ls-tree",head,"--",path))
+          for path,digest in pins.items(): need(git("rev-parse",base+":"+path)==digest)
+          for path,digest in {**pins,**carriers}.items():
+              p=Path(path)
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p.absolute())
+              need(git("rev-parse",head+":"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          need(stat.S_ISREG(Path(workflow).lstat().st_mode) and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
+          need(not git("status","--porcelain","--untracked-files=all","--ignored=matching"))
+          print("VISIBLE_EXPORT_PROVIDER_PRIMARY_PASS delta=4 pins=28")
+          PY
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-31;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          test ! -e "$ANDROID_USER_HOME"
+          test ! -L "$ANDROID_USER_HOME"
+          mkdir -m 700 "$ANDROID_USER_HOME"
+          test ! -e "$ANDROID_AVD_HOME"
+          test ! -L "$ANDROID_AVD_HOME"
+          mkdir -m 700 "$ANDROID_AVD_HOME"
+          test ! -e "$ANDROID_AVD_HOME/silentexec_smoke.avd"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.avd"
+          test ! -e "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -d "$ANDROID_AVD_HOME/silentexec_smoke.avd"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.avd"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          test ! -L "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Stage test-only carriers and baseline manifest before overlay
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          runner_temp="$(realpath -e -- "$RUNNER_TEMP")"
+          root="$(mktemp -d "$runner_temp/visible-export-provider.XXXXXXXX")"
+          test -d "$root"
+          test ! -L "$root"
+          test "$(stat -c '%a' "$root")" = 700
+          export EXPORT_PROVIDER_STAGE_ROOT="$root"
+          printf 'EXPORT_PROVIDER_STAGE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          mkdir -- "$root/gradle-home" "$root/project-cache" "$root/kotlin-cache" "$root/java-tmp"
+          test ! -e "$root/stage"
+          test ! -L "$root/stage"
+          GIT_LFS_SKIP_SMUDGE=1 git -c core.hooksPath=/dev/null worktree add --detach "$root/stage" "$GITHUB_SHA"
+          primary_status="$(git status --porcelain --untracked-files=all --ignored=matching)"
+          test -z "$primary_status"
+          staged_status="$(git -C "$root/stage" status --porcelain --untracked-files=all --ignored=matching)"
+          test -z "$staged_status"
+          EXPORT_COPY_MODE=baseline python3 -B -I - <<'PY'
+          import os,stat
+          from pathlib import Path
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"]);stage=root/"stage"
+          targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
+          mode=os.environ["EXPORT_COPY_MODE"]
+          assert mode in ("baseline","overlay")
+          for target,carrier in targets.items():
+              is_manifest=target=="android-agent/app/src/debug/AndroidManifest.xml"
+              if is_manifest!=(mode=="overlay"): continue
+              source=stage/carrier; p=stage/target
+              assert stat.S_ISREG(source.lstat().st_mode) and source.resolve(strict=True)==source
+              for parent in reversed(p.parents):
+                  if parent==stage or not parent.is_relative_to(stage): continue
+                  if not parent.exists() and not parent.is_symlink(): parent.mkdir()
+                  assert stat.S_ISDIR(parent.lstat().st_mode) and parent.resolve(strict=True)==parent
+              raw=source.read_bytes()
+              assert 0<len(raw)<=32768
+              with p.open("xb") as out: out.write(raw)
+          PY
+          EXPORT_STAGE_MODE=baseline python3 -B -I - <<'PY'
+          import os,stat,subprocess
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_STAGE_HOLD")
+          def git(*args): return subprocess.check_output(["git","-C",str(stage),*args],text=True).strip()
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+          temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          st=root.lstat()
+          need(root.is_absolute() and root.parent==temp and root.resolve(strict=True)==root and root.name.startswith("visible-export-provider.") and stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700)
+          stage=root/"stage"
+          need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
+          need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
+          need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
+          mode=os.environ["EXPORT_STAGE_MODE"]
+          need(mode in ("baseline","assembled"))
+          if mode=="baseline": targets.pop("android-agent/app/src/debug/AndroidManifest.xml")
+          expected={"?? "+p for p in targets}
+          status=set(git("status","--porcelain","--untracked-files=all","--ignored=matching").splitlines())
+          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"})
+          for path,digest in pins.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
+              need(git("rev-parse","HEAD:"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          for path,carrier in targets.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_nlink==1)
+              need(not git("ls-tree","HEAD","--",path) and git("hash-object","--no-filters",path)==pins[carrier])
+          for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
+              p=root/name
+              need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin"):
+              need(not p.exists() and not p.is_symlink())
+          if mode=="baseline":
+              p=stage/"android-agent/app/src/debug/AndroidManifest.xml"
+              need(not p.exists() and not p.is_symlink())
+          print("VISIBLE_EXPORT_PROVIDER_STAGED_PASS mode="+mode+" additions="+str(len(targets)))
+          PY
+          export GRADLE_USER_HOME="$root/gradle-home"
+          export TMPDIR="$root/java-tmp"
+          cd "$root/stage/android-agent"
+          test -z "${ANDROID_KEYSTORE_PATH:-}"
+          test -z "${ANDROID_KEYSTORE_PASSWORD:-}"
+          test -z "${ANDROID_KEY_ALIAS:-}"
+          test -z "${ANDROID_KEY_PASSWORD:-}"
+          key="$ANDROID_USER_HOME/debug.keystore"
+          test ! -e "$key"
+          test ! -L "$key"
+          keytool -genkeypair -keystore "$key" -storetype JKS -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Disposable Visible Export Provider Debug'
+          signer="$(keytool -exportcert -keystore "$key" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)"
+          [[ "$signer" =~ ^[a-f0-9]{64}$ ]]
+          printf 'PWP_SIGNER_SHA256=%s\n' "$signer" >> "$GITHUB_ENV"
+          baseline="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
+          test ! -e "$baseline"
+          test ! -L "$baseline"
+          timeout --signal=TERM --kill-after=30s 360s bash ./gradlew :app:processDebugMainManifest --no-daemon --console=plain --no-build-cache \
+            --project-cache-dir "$root/project-cache" -Pkotlin.project.persistent.dir="$root/kotlin-cache" -Pkotlin.compiler.execution.strategy=in-process
+          python3 -B -I - <<'PY'
+          import hashlib,os,stat
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          p=Path("app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml")
+          st=p.lstat()
+          assert stat.S_ISREG(st.st_mode) and p.resolve(strict=True)==p.absolute() and 0<st.st_size<=262144
+          b=p.read_bytes()
+          assert len(b)==st.st_size and b"<!DOCTYPE" not in b and b"<!ENTITY" not in b
+          manifest=ET.fromstring(b)
+          ns="{http://schemas.android.com/apk/res/android}"
+          assert manifest.tag=="manifest" and manifest.get("package")=="com.silentexec.android.debug"
+          assert not any(n.get(ns+"name")=="com.silentexec.android.exportfixture.VisibleExportFixtureProvider" for n in manifest.findall("application/provider"))
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+          with (root/"baseline-merged.xml").open("xb") as out: out.write(b)
+          with (root/"baseline-merged.sha256").open("x") as out: out.write(hashlib.sha256(b).hexdigest()+"\n")
+          print("VISIBLE_EXPORT_PROVIDER_BASELINE_MERGED_PASS")
+          PY
+          EXPORT_COPY_MODE=overlay python3 -B -I - <<'PY'
+          import os,stat
+          from pathlib import Path
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"]);stage=root/"stage"
+          targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
+          mode=os.environ["EXPORT_COPY_MODE"]
+          assert mode in ("baseline","overlay")
+          for target,carrier in targets.items():
+              is_manifest=target=="android-agent/app/src/debug/AndroidManifest.xml"
+              if is_manifest!=(mode=="overlay"): continue
+              source=stage/carrier; p=stage/target
+              assert stat.S_ISREG(source.lstat().st_mode) and source.resolve(strict=True)==source
+              for parent in reversed(p.parents):
+                  if parent==stage or not parent.is_relative_to(stage): continue
+                  if not parent.exists() and not parent.is_symlink(): parent.mkdir()
+                  assert stat.S_ISDIR(parent.lstat().st_mode) and parent.resolve(strict=True)==parent
+              raw=source.read_bytes()
+              assert 0<len(raw)<=32768
+              with p.open("xb") as out: out.write(raw)
+          PY
+          EXPORT_STAGE_MODE=assembled python3 -B -I - <<'PY'
+          import os,stat,subprocess
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_STAGE_HOLD")
+          def git(*args): return subprocess.check_output(["git","-C",str(stage),*args],text=True).strip()
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+          temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          st=root.lstat()
+          need(root.is_absolute() and root.parent==temp and root.resolve(strict=True)==root and root.name.startswith("visible-export-provider.") and stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700)
+          stage=root/"stage"
+          need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
+          need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
+          need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
+          mode=os.environ["EXPORT_STAGE_MODE"]
+          need(mode in ("baseline","assembled"))
+          if mode=="baseline": targets.pop("android-agent/app/src/debug/AndroidManifest.xml")
+          expected={"?? "+p for p in targets}
+          status=set(git("status","--porcelain","--untracked-files=all","--ignored=matching").splitlines())
+          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"})
+          for path,digest in pins.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
+              need(git("rev-parse","HEAD:"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          for path,carrier in targets.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_nlink==1)
+              need(not git("ls-tree","HEAD","--",path) and git("hash-object","--no-filters",path)==pins[carrier])
+          for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
+              p=root/name
+              need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin"):
+              need(not p.exists() and not p.is_symlink())
+          if mode=="baseline":
+              p=stage/"android-agent/app/src/debug/AndroidManifest.xml"
+              need(not p.exists() and not p.is_symlink())
+          print("VISIBLE_EXPORT_PROVIDER_STAGED_PASS mode="+mode+" additions="+str(len(targets)))
+          PY
+      - name: Assemble exact debug and instrumentation x86_64 APKs (no model)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$EXPORT_PROVIDER_STAGE_ROOT"
+          export GRADLE_USER_HOME="$root/gradle-home"
+          export TMPDIR="$root/java-tmp"
+          cd "$root/stage/android-agent"
+          test ! -e app/build/outputs/apk
+          timeout --signal=TERM --kill-after=30s 1200s bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon \
+            --console=plain --no-build-cache --project-cache-dir "$root/project-cache" -Pkotlin.project.persistent.dir="$root/kotlin-cache" -Pkotlin.compiler.execution.strategy=in-process
+          llama_list="$(find app/.cxx -type d -path '*/x86_64/_deps/llama_cpp-src' -prune -print)"
+          mapfile -t llama_sources <<< "$llama_list"
+          test "${#llama_sources[@]}" = 1
+          llama_source="${llama_sources[0]}"
+          test -d "$llama_source/.git"
+          test ! -L "$llama_source"
+          test "$(git -C "$llama_source" rev-parse HEAD)" = 1579b02545274244eb159d204218d8dfab37baf0
+          llama_status="$(git -C "$llama_source" status --porcelain --untracked-files=no)"
+          test -z "$llama_status"
+          test "$(git -C "$llama_source" hash-object --no-filters include/llama.h)" = 9cc17a82b529098c8849f3f023f22818bf3d64eb
+          echo VISIBLE_EXPORT_PROVIDER_PINNED_NATIVE_BUILD_SOURCE_PASS
+          host_list="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk')"
+          mapfile -t hosts <<< "$host_list"
+          test_list="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -type f -name '*.apk')"
+          mapfile -t tests <<< "$test_list"
+          test "${#hosts[@]}" = 1
+          test "${#tests[@]}" = 1
+          test -s "${hosts[0]}"
+          test -s "${tests[0]}"
+          printf 'SMOKE_APK=%s/%s\nSMOKE_TEST_APK=%s/%s\n' "$PWD" "${hosts[0]}" "$PWD" "${tests[0]}" >> "$GITHUB_ENV"
+          python3 -B -I - <<'PY'
+          import hashlib,os,stat
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          ns="{http://schemas.android.com/apk/res/android}"
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+          def read(p):
+              s=p.lstat()
+              assert stat.S_ISREG(s.st_mode) and p.resolve(strict=True)==p.absolute() and 0<s.st_size<=262144
+              b=p.read_bytes()
+              assert len(b)==s.st_size and b"<!DOCTYPE" not in b and b"<!ENTITY" not in b
+              return b
+          baseline=read(root/"baseline-merged.xml")
+          assert read(root/"baseline-merged.sha256")==hashlib.sha256(baseline).hexdigest().encode()+b"\n"
+          final=read(Path("app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"))
+          before,after=ET.fromstring(baseline),ET.fromstring(final)
+          assert before.get("package")==after.get("package")=="com.silentexec.android.debug"
+          def permissions(x):
+              return Counter((n.tag,tuple(sorted(n.attrib.items()))) for n in x if n.tag.startswith("uses-permission") or n.tag in ("permission","permission-group","permission-tree"))
+          assert permissions(before)==permissions(after)
+          name="com.silentexec.android.exportfixture.VisibleExportFixtureProvider"
+          candidates=[p for p in after.findall("application/provider") if p.get(ns+"name")==name]
+          assert len(candidates)==1
+          p=candidates[0]
+          expected={ns+"name":name,ns+"authorities":"com.silentexec.android.debug.visibleExportFixture",ns+"exported":"false",ns+"grantUriPermissions":"false",ns+"process":":visibleExportFixture"}
+          assert p.attrib==expected and len(p)==0
+          before_app,after_app=before.find("application"),after.find("application")
+          assert before_app is not None and after_app is not None
+          after_app.remove(p)
+          def shape(x):
+              return (x.tag,tuple(sorted(x.attrib.items())),(x.text or "").strip(),tuple(sorted(shape(n) for n in x)))
+          assert shape(before)==shape(after)
+          with (root/"qualified-merged.xml").open("xb") as out: out.write(final)
+          print("VISIBLE_EXPORT_PROVIDER_ONLY_MERGED_PROVIDER_DELTA_PASS")
+          PY
+          EXPORT_STAGE_MODE=assembled python3 -B -I - <<'PY'
+          import os,stat,subprocess
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_STAGE_HOLD")
+          def git(*args): return subprocess.check_output(["git","-C",str(stage),*args],text=True).strip()
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+          temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          st=root.lstat()
+          need(root.is_absolute() and root.parent==temp and root.resolve(strict=True)==root and root.name.startswith("visible-export-provider.") and stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700)
+          stage=root/"stage"
+          need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
+          need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
+          need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
+          mode=os.environ["EXPORT_STAGE_MODE"]
+          need(mode in ("baseline","assembled"))
+          if mode=="baseline": targets.pop("android-agent/app/src/debug/AndroidManifest.xml")
+          expected={"?? "+p for p in targets}
+          status=set(git("status","--porcelain","--untracked-files=all","--ignored=matching").splitlines())
+          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"})
+          for path,digest in pins.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
+              need(git("rev-parse","HEAD:"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          for path,carrier in targets.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_nlink==1)
+              need(not git("ls-tree","HEAD","--",path) and git("hash-object","--no-filters",path)==pins[carrier])
+          for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
+              p=root/name
+              need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin"):
+              need(not p.exists() and not p.is_symlink())
+          if mode=="baseline":
+              p=stage/"android-agent/app/src/debug/AndroidManifest.xml"
+              need(not p.exists() and not p.is_symlink())
+          print("VISIBLE_EXPORT_PROVIDER_STAGED_PASS mode="+mode+" additions="+str(len(targets)))
+          PY
+      - name: Actual owned API31 provider instrumentation (no picker, weights or owner data)
+        id: actual
+        shell: bash
+        env:
+          PWP_DISPOSABLE_EMULATOR: 'true'
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true && test "$PWP_DISPOSABLE_EMULATOR" = true || exit 1
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          export ANDROID_HOME="$sdk_root"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          serial=emulator-5554
+          # Guard exact 4-vCPU experiment on the standard public runner.
+          # nproc proves usable affinity; all cgroup v2 ancestor CPU quotas
+          # must also allow four CPUs. No fallback/oversubscription.
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          host_cpus = int(subprocess.check_output(["nproc"], text=True).strip())
+          if host_cpus < 4:
+              raise SystemExit("Four-CPU host affinity unavailable")
+          root = Path("/sys/fs/cgroup").resolve()
+          if not (root / "cgroup.controllers").is_file():
+              raise SystemExit("Cannot verify cgroup v2 CPU quota")
+          paths = [line.split(":", 2)[2] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                   if line.startswith("0::")]
+          if len(paths) != 1:
+              raise SystemExit("Cannot verify exact process cgroup")
+          current = (root / paths[0].lstrip("/")).resolve()
+          if not current.is_dir() or (current != root and root not in current.parents):
+              raise SystemExit("Unexpected process cgroup path")
+          quotas = []
+          while True:
+              cpu_max = current / "cpu.max"
+              if cpu_max.is_file():
+                  quota, period = cpu_max.read_text().split()
+                  period = int(period)
+                  if period <= 0 or (quota != "max" and int(quota) < 4 * period):
+                      raise SystemExit("Four-CPU cgroup quota unavailable")
+                  if quota != "max":
+                      quotas.append(int(quota) / period)
+              if current == root:
+                  break
+              current = current.parent
+          minimum = f"{min(quotas):.3f}" if quotas else "unlimited"
+          print(f"PWP_CPU_PREFLIGHT host_nproc={host_cpus} cgroup_min_quota={minimum} requested_guest=4")
+          PY
+          # Reuse the exact prior failed run disposable emulator envelope.
+          host_available="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+          host_disk="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+          [[ "$host_available" =~ ^[0-9]+$ && "$host_disk" =~ ^[0-9]+$ ]]
+          printf 'PWP_BOOT_PREFLIGHT host_mem_available_kib=%s minimum_kib=9437184\n' "$host_available"
+          printf 'PWP_BOOT_PREFLIGHT host_disk_available_kib=%s minimum_kib=8388608\n' "$host_disk"
+          test "$host_available" -ge 9437184
+          test "$host_disk" -ge 8388608
+          # Same 6GiB guest envelope as the preceding actual teardown HOLD.
+          # No APK/model/weight transfer or guest application is involved.
+          guest_memory_mb=6144
+          printf 'PWP_BOOT_PREFLIGHT guest_requested_memory_mb=%s partition_mb=8192\n' "$guest_memory_mb"
+          # Never let ambient ADB server selection redirect this fixture.
+          unset ADB_SERVER_SOCKET ANDROID_ADB_SERVER_PORT ANDROID_ADB_SERVER_ADDRESS ADB_SERVER_PORT ADB_SERVER_HOST ANDROID_SERIAL BASH_ENV ENV
+          "$adb_bin" start-server
+          adb_server_identity() {
+            python3 -B - "$adb_bin" <<'PY'
+          from pathlib import Path
+          import os,re,subprocess,sys
+          try:
+              image=Path(sys.argv[1]).resolve(strict=True)
+              report=subprocess.run(["ss","-H","-ltnp"],capture_output=True,text=True,timeout=5)
+              if report.returncode!=0 or len(report.stdout)>1048576: raise ValueError()
+              owners=set()
+              for line in report.stdout.splitlines():
+                  fields=line.split(None,5)
+                  if len(fields)<5: raise ValueError()
+                  addr,port=fields[3].rsplit(":",1)
+                  if port!="5037": continue
+                  if addr not in ("127.0.0.1","[::1]","::1") or len(fields)!=6: raise ValueError()
+                  pids=re.findall(r"\bpid=([1-9][0-9]*),fd=[0-9]+",fields[5])
+                  if not pids: raise ValueError()
+                  owners.update(map(int,pids))
+              if len(owners)!=1: raise ValueError()
+              pid=owners.pop()
+              proc=Path(f"/proc/{pid}")
+              if proc.stat().st_uid!=os.getuid() or (proc/"exe").resolve(strict=True)!=image: raise ValueError()
+              row=(proc/"stat").read_text().rsplit(")",1)[1].split()
+              if row[0]=="Z" or int(row[19])<=0: raise ValueError()
+              print(f"{pid}:{int(row[19])}")
+          except (OSError,ValueError,IndexError,subprocess.TimeoutExpired):
+              raise SystemExit(1)
+          PY
+          }
+          adb_server_stamp="$(adb_server_identity)"
+          test -n "$adb_server_stamp"
+          # On this disposable runner, prove a fresh ADB inventory and unoccupied
+          # console/transport ports before starting a fixed-serial guest. No raw
+          # inventory or process command line is emitted.
+          devices="$(timeout 10 "$adb_bin" devices | sed 's/\r$//')"
+          test "$devices" = 'List of devices attached'
+          observed_server="$(adb_server_identity)"
+          test "$observed_server" = "$adb_server_stamp"
+          python3 - <<'PY'
+          import socket, subprocess
+          result = subprocess.run(["ss", "-H", "-ltn"], capture_output=True, text=True, timeout=5)
+          assert result.returncode == 0 and len(result.stdout) <= 1048576
+          for line in result.stdout.splitlines():
+              fields = line.split()
+              assert len(fields) >= 5
+              assert fields[3].rsplit(":", 1)[-1] not in ("5554", "5555")
+          # Probe both address families without connecting to any listener.
+          for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+              for port in (5554, 5555):
+                  with socket.socket(family, socket.SOCK_STREAM) as probe:
+                      if family == socket.AF_INET6:
+                          probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                      probe.bind((address, port))
+          print("PWP_EMULATOR_PRESPAWN_ABSENCE_PASS")
+          PY
+          proc_start() {
+            python3 - "$1" <<'PY'
+          from pathlib import Path
+          import os, sys
+          try:
+              pid = int(sys.argv[1])
+              assert Path(f"/proc/{pid}").stat().st_uid == os.getuid()
+              stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+              assert pid > 0 and stat[0] != "Z" and int(stat[19]) > 0
+              print(stat[19])
+          except (OSError, ValueError, IndexError, AssertionError):
+              raise SystemExit(1)
+          PY
+          }
+          verify_listener_owner() {
+            python3 - "$PWP_EMULATOR_PID" "$PWP_EMULATOR_START" <<'PY'
+          from pathlib import Path
+          import os, re, subprocess, sys
+          root, start = map(int, sys.argv[1:])
+          def proc(pid):
+              path = Path(f"/proc/{pid}")
+              assert path.stat().st_uid == os.getuid()
+              fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+              assert fields[0] != "Z"
+              return int(fields[1]), int(fields[19])
+          def owned(pid):
+              seen = set()
+              while pid > 1 and pid not in seen and len(seen) < 32:
+                  seen.add(pid)
+                  parent, created = proc(pid)
+                  if pid == root:
+                      return created == start
+                  pid = parent
+              return False
+          try:
+              assert root > 1 and start > 0 and proc(root)[1] == start
+              report = subprocess.run(["ss", "-H", "-ltnp"], capture_output=True, text=True, timeout=5)
+              assert report.returncode == 0 and len(report.stdout) <= 1048576
+              found = set()
+              for line in report.stdout.splitlines():
+                  fields = line.split(None, 5)
+                  assert len(fields) >= 5
+                  port = fields[3].rsplit(":", 1)[-1]
+                  if port not in ("5554", "5555"):
+                      continue
+                  assert len(fields) == 6
+                  owners = re.findall(r"\bpid=([1-9][0-9]*),fd=[0-9]+", fields[5])
+                  assert owners and all(owned(int(pid)) for pid in owners)
+                  found.add(port)
+              assert found == {"5554", "5555"} and proc(root)[1] == start
+          except (OSError, ValueError, IndexError, AssertionError, subprocess.TimeoutExpired):
+              raise SystemExit(1)
+          PY
+          }
+          assert_owned_emulator() {
+            local observed inventory avd server
+            server="$(adb_server_identity)" || return 1
+            [[ "$server" == "$adb_server_stamp" ]] || return 1
+            observed="$(proc_start "$PWP_EMULATOR_PID")" || return 1
+            [[ "$observed" == "$PWP_EMULATOR_START" ]] || return 1
+            verify_listener_owner || return 1
+            inventory="$(timeout 10 "$adb_bin" devices | sed 's/\r$//')" || return 1
+            [[ "$inventory" == $'List of devices attached\nemulator-5554\tdevice' ]] || return 1
+            verify_listener_owner || return 1
+            server="$(adb_server_identity)" || return 1
+            [[ "$server" == "$adb_server_stamp" ]] || return 1
+            avd="$(timeout 10 "$adb_bin" -s emulator-5554 emu avd name | sed 's/\r$//')" || return 1
+            [[ "$avd" == $'silentexec_smoke\nOK' ]] || return 1
+            # Revalidate the two listeners, ADB server and process instance after the console query.
+            verify_listener_owner || return 1
+            server="$(adb_server_identity)" || return 1
+            [[ "$server" == "$adb_server_stamp" ]]
+          }
+          bounded_teardown_inventory() {
+            # One fixed adb devices command only. Anonymous owner-only bounded
+            # captures; no shell pipe, no raw output, no stripping/truncation.
+            python3 -B - "$1" "$adb_bin" "$RUNNER_TEMP" <<'PY'
+          import os, resource, stat, subprocess, sys, tempfile
+          
+          CAP = 8192
+          HEADER = b"List of devices attached"
+          def classify_result(status, stdout, stderr):
+              if status != 0:
+                  return "INVENTORY_COMMAND_FAILED"
+              if stderr:
+                  return "INVENTORY_STDERR"
+              # AOSP adb prints header LF, then query result plus LF; the
+              # short server transport row ends LF. Require the final blank.
+              # Both uniform LF and uniform CRLF accepted, nothing trimmed.
+              for nl in (b"\n", b"\r\n"):
+                  if stdout == HEADER + nl + nl:
+                      return "EMPTY"
+                  if stdout == HEADER + nl + b"emulator-5554\toffline" + nl + nl:
+                      return "EXACT_OLD_SERIAL_OFFLINE"
+                  if stdout == HEADER + nl + b"emulator-5554\tdevice" + nl + nl:
+                      return "EXACT_SERIAL_STILL_DEVICE"
+              return "INVENTORY_UNEXPECTED"
+          
+          def selfcheck():
+              e = HEADER + b"\n\n"
+              o = HEADER + b"\nemulator-5554\toffline\n\n"
+              d = HEADER + b"\nemulator-5554\tdevice\n\n"
+              cases = [
+                  (0,e,b"","EMPTY"), (0,e.replace(b"\n",b"\r\n"),b"","EMPTY"),
+                  (0,o,b"","EXACT_OLD_SERIAL_OFFLINE"), (0,o.replace(b"\n",b"\r\n"),b"","EXACT_OLD_SERIAL_OFFLINE"),
+                  (0,d,b"","EXACT_SERIAL_STILL_DEVICE"), (0,d.replace(b"\n",b"\r\n"),b"","EXACT_SERIAL_STILL_DEVICE"),
+                  (0,e+b"\n",b"","INVENTORY_UNEXPECTED"), (0,e[:-1],b"","INVENTORY_UNEXPECTED"),
+                  (0,HEADER+b"\r",b"","INVENTORY_UNEXPECTED"),
+                  (0,HEADER+b"\r\n\n",b"","INVENTORY_UNEXPECTED"),
+                  (0,o+b"\x00",b"","INVENTORY_UNEXPECTED"),
+                  (0,HEADER+b"\nemulator-5554\toffline\nother\tdevice\n\n",b"","INVENTORY_UNEXPECTED"),
+                  (0,HEADER+b"\nemulator-5556\toffline\n\n",b"","INVENTORY_UNEXPECTED"),
+                  (0,HEADER+b"\nemulator-5554\tunauthorized\n\n",b"","INVENTORY_UNEXPECTED"),
+                  (0,e,b"synthetic\n","INVENTORY_STDERR"), (1,e,b"","INVENTORY_COMMAND_FAILED"),
+              ]
+              if not all(classify_result(rc,out,err) == expected for rc,out,err,expected in cases):
+                  raise ValueError()
+              print("PWP_TEARDOWN_CLASSIFIER_SYNTHETIC_PASS")
+          
+          def child_limit():
+              resource.setrlimit(resource.RLIMIT_FSIZE, (CAP, CAP))
+              resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+          
+          def proof(file):
+              info=os.fstat(file.fileno())
+              if not (stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and
+                      info.st_nlink==0 and stat.S_IMODE(info.st_mode)==0o600 and
+                      0<=info.st_size<CAP):
+                  raise ValueError()
+              return info
+          
+          def group_absent(pid):
+              try:
+                  os.killpg(pid,0)
+              except ProcessLookupError:
+                  return True
+              except OSError:
+                  return False
+              return False
+          
+          def query(adb_bin,tmp):
+              # On Linux TemporaryFile is anonymous (or immediately unlinked).
+              # Child writes are capped before output, no visible raw log or path.
+              with tempfile.TemporaryFile(mode="w+b",dir=tmp) as out, tempfile.TemporaryFile(mode="w+b",dir=tmp) as err:
+                  initial_out,initial_err=proof(out),proof(err)
+                  identity=lambda x:(x.st_dev,x.st_ino,x.st_uid,x.st_nlink,stat.S_IMODE(x.st_mode))
+                  proc=None
+                  try:
+                      proc=subprocess.Popen([adb_bin,"devices"], stdin=subprocess.DEVNULL,
+                          stdout=out,stderr=err,close_fds=True,start_new_session=True,preexec_fn=child_limit)
+                      try:
+                          status=proc.wait(timeout=5)
+                      except subprocess.TimeoutExpired:
+                          # Signal only this original unreaped child, never a daemon
+                          # or a serial. No further inventory query on uncertainty.
+                          proc.kill()
+                          try: proc.wait(timeout=2)
+                          except subprocess.TimeoutExpired: return "INVENTORY_DRAIN_UNCONFIRMED"
+                          return "INVENTORY_TIMEOUT" if group_absent(proc.pid) else "INVENTORY_DRAIN_UNCONFIRMED"
+                      if not group_absent(proc.pid):
+                          return "INVENTORY_DRAIN_UNCONFIRMED"
+                      a,b=proof(out),proof(err)
+                      out.seek(0); err.seek(0)
+                      stdout,stderr=out.read(CAP+1),err.read(CAP+1)
+                      aa,bb=proof(out),proof(err)
+                      if (len(stdout)!=a.st_size or len(stderr)!=b.st_size or aa.st_size!=a.st_size or bb.st_size!=b.st_size
+                          or identity(initial_out)!=identity(a) or identity(a)!=identity(aa)
+                          or identity(initial_err)!=identity(b) or identity(b)!=identity(bb)):
+                          return "INVENTORY_CAPTURE_INVALID"
+                      return classify_result(status,stdout,stderr)
+                  except BaseException:
+                      if proc is not None and proc.poll() is None:
+                          try: proc.kill(); proc.wait(timeout=2)
+                          except (OSError,subprocess.TimeoutExpired): return "INVENTORY_DRAIN_UNCONFIRMED"
+                      if proc is not None and not group_absent(proc.pid):
+                          return "INVENTORY_DRAIN_UNCONFIRMED"
+                      return "INVENTORY_CAPTURE_INVALID"
+          
+          mode=sys.argv[1] if len(sys.argv)==4 else ""
+          if mode=="self-test":
+              try:
+                  selfcheck()
+              except BaseException:
+                  print("PWP_TEARDOWN_CLASSIFIER_SYNTHETIC_HOLD")
+                  raise SystemExit(1)
+          elif mode=="query":
+              try:
+                  print(query(sys.argv[2],sys.argv[3]))
+              except BaseException:
+                  print("INVENTORY_CAPTURE_INVALID")
+          else:
+              print("INVENTORY_QUERY_FAILED")
+              raise SystemExit(1)
+          PY
+          }
+          bounded_teardown_inventory self-test
+          
+          teardown_listener_state() {
+            # Read-only local socket inventory; never connect to a listener.
+            python3 -B - <<'PY'
+          import subprocess
+          try:
+              report=subprocess.run(["ss","-H","-ltn"],capture_output=True,text=True,timeout=5)
+              if report.returncode != 0 or len(report.stdout) > 1048576:
+                  raise ValueError()
+              found=False
+              for line in report.stdout.splitlines():
+                  fields=line.split()
+                  if len(fields)<5:
+                      raise ValueError()
+                  if fields[3].rsplit(":",1)[-1] in ("5554","5555"):
+                      found=True
+              print("PRESENT" if found else "ABSENT")
+          except (ValueError,OSError,UnicodeError,subprocess.TimeoutExpired):
+              print("QUERY_FAILED")
+          PY
+          }
+          teardown_hold() {
+            # All callers supply a fixed literal category, never a raw tool value.
+            printf 'PWP_POST_TEARDOWN_CATEGORY %s\n' "$1"
+            return 1
+          }
+          verify_post_teardown_absence() {
+            local observed listeners disposition attempt
+            # Exactly five bounded attempts at most; only the specific stale offline
+            # serial with already absent ports and the same daemon may converge.
+            # An active/foreign/unknown inventory or any identity failure is terminal.
+            for attempt in $(seq 1 5); do
+              [[ ! -e "/proc/$pid" ]] || { teardown_hold PID_PRESENT_OR_REUSED; return 1; }
+              observed="$(adb_server_identity)" || { teardown_hold ADB_IDENTITY_UNAVAILABLE; return 1; }
+              [[ "$observed" == "$adb_server_stamp" ]] || { teardown_hold ADB_IDENTITY_CHANGED; return 1; }
+              listeners="$(teardown_listener_state)" || { teardown_hold LISTENER_QUERY_FAILED; return 1; }
+              case "$listeners" in
+                ABSENT) ;;
+                PRESENT) teardown_hold LISTENER_PORT_PRESENT; return 1 ;;
+                *) teardown_hold LISTENER_QUERY_FAILED; return 1 ;;
+              esac
+              observed="$(adb_server_identity)" || { teardown_hold ADB_IDENTITY_UNAVAILABLE; return 1; }
+              [[ "$observed" == "$adb_server_stamp" ]] || { teardown_hold ADB_IDENTITY_CHANGED; return 1; }
+              # Query only the same live daemon's inventory. No ADB command addresses
+              # a serial, and no restart/kill-server or arbitrary retry is admitted.
+              # Classification stays in a fixed local variable, not a report,
+              # until exact same-daemon/root/ports postproof below.
+              disposition="$(bounded_teardown_inventory query)" || disposition=INVENTORY_QUERY_FAILED
+              observed="$(adb_server_identity)" || { teardown_hold ADB_IDENTITY_UNAVAILABLE_AFTER; return 1; }
+              [[ "$observed" == "$adb_server_stamp" ]] || { teardown_hold ADB_IDENTITY_CHANGED_AFTER; return 1; }
+              [[ ! -e "/proc/$pid" ]] || { teardown_hold PID_PRESENT_OR_REUSED; return 1; }
+              listeners="$(teardown_listener_state)" || { teardown_hold LISTENER_QUERY_FAILED_AFTER; return 1; }
+              case "$listeners" in
+                ABSENT) ;;
+                PRESENT) teardown_hold LISTENER_PORT_PRESENT_AFTER; return 1 ;;
+                *) teardown_hold LISTENER_QUERY_FAILED_AFTER; return 1 ;;
+              esac
+              observed="$(adb_server_identity)" || { teardown_hold ADB_IDENTITY_UNAVAILABLE_AFTER; return 1; }
+              [[ "$observed" == "$adb_server_stamp" ]] || { teardown_hold ADB_IDENTITY_CHANGED_AFTER; return 1; }
+              case "$disposition" in
+                EMPTY)
+                  printf 'PWP_POST_TEARDOWN_CATEGORY ABSENCE_VERIFIED attempt=%s\n' "$attempt"
+                  return 0
+                  ;;
+                EXACT_OLD_SERIAL_OFFLINE)
+                  printf 'PWP_POST_TEARDOWN_RESIDUAL EXACT_OLD_SERIAL_OFFLINE attempt=%s\n' "$attempt"
+                  if (( attempt < 5 )); then sleep 1; else teardown_hold OFFLINE_SERIAL_NOT_RETIRED; return 1; fi
+                  ;;
+                EXACT_SERIAL_STILL_DEVICE) teardown_hold SERIAL_STILL_ACTIVE; return 1 ;;
+                INVENTORY_STDERR) teardown_hold INVENTORY_STDERR; return 1 ;;
+                INVENTORY_COMMAND_FAILED) teardown_hold INVENTORY_COMMAND_FAILED; return 1 ;;
+                INVENTORY_TIMEOUT) teardown_hold INVENTORY_TIMEOUT; return 1 ;;
+                INVENTORY_DRAIN_UNCONFIRMED) teardown_hold INVENTORY_DRAIN_UNCONFIRMED; return 1 ;;
+                INVENTORY_CAPTURE_INVALID) teardown_hold INVENTORY_CAPTURE_INVALID; return 1 ;;
+                INVENTORY_QUERY_FAILED) teardown_hold INVENTORY_QUERY_FAILED; return 1 ;;
+                *) teardown_hold INVENTORY_UNEXPECTED; return 1 ;;
+              esac
+            done
+            teardown_hold OFFLINE_SERIAL_NOT_RETIRED
+          }
+          stop_owned() {
+            local rc=$? current wait_rc=0
+            set +e
+            # Never use adb emu kill, foreign process/package deletion or daemon restart.
+            # Only signal our exact original PID, UID and kernel start time, with
+            # console/transport/AVD ownership reproof if already admitted.
+            if [[ -z "$owner_start" ]] || ! current="$(proc_start "$pid")" || [[ "$current" != "$owner_start" ]]; then
+              teardown_hold ROOT_PID_IDENTITY_HOLD
+              exit 1
+            fi
+            if (( owner_verified == 1 )) && ! assert_owned_emulator; then
+              teardown_hold ROOT_OWNER_REPROOF_HOLD
+              exit 1
+            fi
+            if ! kill "$pid" 2>/dev/null; then
+              teardown_hold ROOT_SIGNAL_FAILED
+              exit 1
+            fi
+            for attempt in $(seq 1 15); do
+              if ! current="$(proc_start "$pid")" || [[ "$current" != "$owner_start" ]]; then break; fi
+              sleep 1
+            done
+            if [[ -e "/proc/$pid" ]]; then
+              teardown_hold ROOT_EXIT_UNCONFIRMED
+              exit 1
+            fi
+            wait "$pid" >/dev/null 2>&1 || wait_rc=$?
+            if (( wait_rc == 127 )) || [[ -e "/proc/$pid" ]]; then
+              teardown_hold ROOT_REAP_UNCONFIRMED
+              exit 1
+            fi
+            echo PWP_TEARDOWN_PID_GONE_REAPED
+            if verify_post_teardown_absence; then
+              echo PWP_OWNED_EMULATOR_EXIT_LISTENERS_ADB_ABSENT
+            else
+              echo PWP_POST_TEARDOWN_ABSENCE_HOLD >&2
+              rc=1
+            fi
+            exit "$rc"
+          }
+          
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -memory "$guest_memory_mb" -cores 4 -partition-size 8192 \
+            -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on -camera-back none -camera-front none \
+            > "$RUNNER_TEMP/pwp-emulator.log" 2>&1 &
+          pid=$!
+          owner_start=
+          owner_verified=0
+          trap stop_owned EXIT
+          owner_start="$(proc_start "$pid")"
+          export PWP_EMULATOR_PID="$pid" PWP_EMULATOR_START="$owner_start"
+          adb_owned() {
+            local seconds="$1" rc=0
+            shift
+            assert_owned_emulator || return 1
+            timeout "$seconds" "$adb_bin" -s "$serial" "$@" || rc=$?
+            # Reprove even after a failed command; never mask its status.
+            if ! assert_owned_emulator; then
+              if (( rc != 0 )); then return "$rc"; fi
+              return 1
+            fi
+            return "$rc"
+          }
+          adb() { adb_owned 15 "$@"; }
+          export adb_server_stamp
+          export -f proc_start verify_listener_owner adb_server_identity assert_owned_emulator
+          for attempt in $(seq 1 90); do
+            test "$(proc_start "$pid")" = "$owner_start"
+            if assert_owned_emulator &&
+               boot_done="$(adb_owned 5 shell getprop sys.boot_completed 2>/dev/null | sed 's/\r$//')" &&
+               [[ "$boot_done" == 1 ]]; then break; fi
+            sleep 2
+          done
+          assert_owned_emulator || { echo 'PWP_EMULATOR_OWNERSHIP_NOT_PROVED' >&2; exit 1; }
+          owner_verified=1
+          echo 'PWP_EMULATOR_OWNERSHIP_PASS'
+          boot_done="$(adb shell getprop sys.boot_completed | sed 's/\r$//')"
+          guest_sdk="$(adb shell getprop ro.build.version.sdk | sed 's/\r$//')"
+          guest_qemu="$(adb shell getprop ro.kernel.qemu | sed 's/\r$//')"
+          test "$boot_done" = 1
+          test "$guest_sdk" = 31
+          test "$guest_qemu" = 1
+          guest_cpus="$(adb shell cat /proc/cpuinfo | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}')"
+          guest_online="$(adb shell cat /sys/devices/system/cpu/online | sed 's/\r$//')"
+          test "$guest_cpus" = 4
+          [[ "$guest_online" == '0-3' || "$guest_online" == '0,1,2,3' ]]
+          printf 'PWP_CPU_PREFLIGHT guest_cpu_count=%s guest_online=%s requested_guest_cpus=4\n' "$guest_cpus" "$guest_online"
+          for attempt in $(seq 1 12); do
+            assert_owned_emulator || exit 1
+            if adb_owned 5 shell cmd connectivity airplane-mode enable; then
+              assert_owned_emulator || exit 1
+              if adb_owned 5 shell svc wifi disable; then
+                assert_owned_emulator || exit 1
+                if adb_owned 5 shell svc data disable; then offline=1; break; fi
+              fi
+            fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          adb shell settings put global mobile_data 0
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          verify_offline_shell() {
+            local mode="${1:-quiet}" conn enabled wifi airplane mobile accessibility
+            local counts_none counts_total count_status=0 wifi_ok=0 services_ok=0 failed=0
+            conn="$(adb shell dumpsys connectivity 2>/dev/null | sed 's/\r$//')" || conn=
+            wifi="$(adb shell cmd wifi status 2>/dev/null | sed 's/\r$//')" || wifi=
+            enabled="$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | sed 's/\r$//')" || enabled=unavailable
+            airplane="$(adb shell settings get global airplane_mode_on 2>/dev/null | sed 's/\r$//')" || airplane=unknown
+            mobile="$(adb shell settings get global mobile_data 2>/dev/null | sed 's/\r$//')" || mobile=unknown
+            accessibility="$(adb shell settings get secure accessibility_enabled 2>/dev/null | sed 's/\r$//')" || accessibility=unknown
+            counts_none="$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_none=unknown; fi
+            count_status=0
+            counts_total="$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_total=unknown; fi
+            if grep -Fxq 'Wifi is disabled' <<<"$wifi"; then wifi_ok=1; fi
+            if [[ -z "$enabled" || "$enabled" == null ]]; then services_ok=1; fi
+            [[ "$airplane" == 1 && "$mobile" == 0 && "$accessibility" == 0 &&
+               "$counts_none" == 1 && "$counts_total" == 1 && "$wifi_ok" == 1 && "$services_ok" == 1 ]] || failed=1
+            if [[ "$mode" == report ]]; then
+              # Print only exact gate booleans and bounded record counts.
+              printf 'PWP_BOOT_OFFLINE airplane_ok=%s mobile_off=%s wifi_disabled=%s accessibility_off=%s services_empty=%s default_absent_count=%s default_record_count=%s result=%s\n' \
+                "$(if [[ "$airplane" == 1 ]]; then echo 1; else echo 0; fi)" \
+                "$(if [[ "$mobile" == 0 ]]; then echo 1; else echo 0; fi)" "$wifi_ok" \
+                "$(if [[ "$accessibility" == 0 ]]; then echo 1; else echo 0; fi)" "$services_ok" \
+                "$counts_none" "$counts_total" "$(if (( failed )); then echo FAIL; else echo PASS; fi)"
+            fi
+            (( failed == 0 ))
+          }
+          for attempt in $(seq 1 8); do
+            if verify_offline_shell; then break; fi
+            sleep 2
+          done
+          verify_offline_shell report
+          build_tools="$sdk_root/build-tools/35.0.0"
+          apkanalyzer="$sdk_root/cmdline-tools/latest/bin/apkanalyzer"
+          test -x "$build_tools/apksigner"
+          test -x "$apkanalyzer"
+          export PWP_ADB="$adb_bin" PWP_APKSIGNER="$build_tools/apksigner" PWP_APKANALYZER="$apkanalyzer"
+          rc=0
+          python3 -B -I - <<'PY' || rc=$?
+          import ctypes,hashlib,os,re,resource,stat,subprocess,sys,tempfile,zipfile
+          from pathlib import Path,PurePosixPath
+          from collections import Counter
+          from xml.etree import ElementTree as ET
+          
+          PKG="com.silentexec.android.debug"
+          TEST_PKG=PKG+".test"
+          FIXTURE_CLASS="com.silentexec.android.ui.VisibleExportFixtureProviderTest"
+          FIXTURE_METHOD="exactOwnedProviderWriteReadbackFailedPipeAndCancelledOpen"
+          ROOT=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+          ADB=os.environ["PWP_ADB"]
+          LIMIT=1048576
+          apk_receipts={}
+          unsafe_drain=False
+          expected_order=["SDK_OWNER","SDK","SDK_OWNER_AFTER","ABI_OWNER","ABI","ABI_OWNER_AFTER","HOST_APK_CERT","HOST_APK_MANIFEST","TEST_APK_CERT","TEST_APK_MANIFEST","PACKAGE_ABSENCE_OWNER","PACKAGE_ABSENCE","PACKAGE_ABSENCE_OWNER_AFTER","HOST_INSTALL_OWNER","HOST_INSTALL","HOST_INSTALL_OWNER_AFTER","HOST_PATH_OWNER","HOST_PATH","HOST_PATH_OWNER_AFTER","HOST_DIGEST_OWNER","HOST_DIGEST","HOST_DIGEST_OWNER_AFTER","HOST_UID_OWNER","HOST_UID","HOST_UID_OWNER_AFTER","TEST_INSTALL_OWNER","TEST_INSTALL","TEST_INSTALL_OWNER_AFTER","TEST_PATH_OWNER","TEST_PATH","TEST_PATH_OWNER_AFTER","TEST_DIGEST_OWNER","TEST_DIGEST","TEST_DIGEST_OWNER_AFTER","TEST_UID_OWNER","TEST_UID","TEST_UID_OWNER_AFTER","HOST_BEFORE_PATH_OWNER","HOST_BEFORE_PATH","HOST_BEFORE_PATH_OWNER_AFTER","HOST_BEFORE_DIGEST_OWNER","HOST_BEFORE_DIGEST","HOST_BEFORE_DIGEST_OWNER_AFTER","HOST_BEFORE_UID_OWNER","HOST_BEFORE_UID","HOST_BEFORE_UID_OWNER_AFTER","TEST_BEFORE_PATH_OWNER","TEST_BEFORE_PATH","TEST_BEFORE_PATH_OWNER_AFTER","TEST_BEFORE_DIGEST_OWNER","TEST_BEFORE_DIGEST","TEST_BEFORE_DIGEST_OWNER_AFTER","TEST_BEFORE_UID_OWNER","TEST_BEFORE_UID","TEST_BEFORE_UID_OWNER_AFTER","INSTRUMENT_OWNER","INSTRUMENT","INSTRUMENT_OWNER_AFTER","HOST_AFTER_PATH_OWNER","HOST_AFTER_PATH","HOST_AFTER_PATH_OWNER_AFTER","HOST_AFTER_DIGEST_OWNER","HOST_AFTER_DIGEST","HOST_AFTER_DIGEST_OWNER_AFTER","HOST_AFTER_UID_OWNER","HOST_AFTER_UID","HOST_AFTER_UID_OWNER_AFTER","TEST_AFTER_PATH_OWNER","TEST_AFTER_PATH","TEST_AFTER_PATH_OWNER_AFTER","TEST_AFTER_DIGEST_OWNER","TEST_AFTER_DIGEST","TEST_AFTER_DIGEST_OWNER_AFTER","TEST_AFTER_UID_OWNER","TEST_AFTER_UID","TEST_AFTER_UID_OWNER_AFTER","FORCE_STOP_HOST_OWNER","FORCE_STOP_HOST","FORCE_STOP_HOST_OWNER_AFTER","TEST_STOP_PATH_OWNER","TEST_STOP_PATH","TEST_STOP_PATH_OWNER_AFTER","TEST_STOP_DIGEST_OWNER","TEST_STOP_DIGEST","TEST_STOP_DIGEST_OWNER_AFTER","TEST_STOP_UID_OWNER","TEST_STOP_UID","TEST_STOP_UID_OWNER_AFTER","FORCE_STOP_TEST_OWNER","FORCE_STOP_TEST","FORCE_STOP_TEST_OWNER_AFTER","PIDOF_HOST_OWNER","PIDOF_HOST","PIDOF_HOST_OWNER_AFTER","PIDOF_PROVIDER_OWNER","PIDOF_PROVIDER","PIDOF_PROVIDER_OWNER_AFTER","PIDOF_TEST_OWNER","PIDOF_TEST","PIDOF_TEST_OWNER_AFTER"]
+          executed=[]
+          class Hold(Exception): pass
+          def need(ok,label):
+              if not ok: raise Hold(label)
+          def identity(s): return (s.st_dev,s.st_ino,s.st_uid)
+          def restrict(parent):
+              os.umask(0o077)
+              resource.setrlimit(resource.RLIMIT_FSIZE,(LIMIT,LIMIT))
+              resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+              libc=ctypes.CDLL(None,use_errno=True)
+              if libc.prctl(1,15,0,0,0)!=0 or os.getppid()!=parent: os._exit(125)
+          def run(stage,argv,seconds=30,allowed=(0,),install=None):
+              global unsafe_drain
+              need(not unsafe_drain and len(executed)<len(expected_order) and expected_order[len(executed)]==stage,"DISPATCH_HELD")
+              need((install is not None)==(stage in ("HOST_INSTALL","TEST_INSTALL")),"INSTALL_STAGE_SCOPE")
+              need(allowed==((1,) if stage in ("PIDOF_HOST","PIDOF_PROVIDER","PIDOF_TEST") else (0,)),"STATUS_STAGE_SCOPE")
+              executed.append(stage)
+              parent=os.getpid()
+              with tempfile.TemporaryFile(dir=ROOT) as out,tempfile.TemporaryFile(dir=ROOT) as err:
+                  p=subprocess.Popen(["/usr/bin/timeout","--kill-after=5s",str(seconds)+"s",*argv],
+                      stdin=subprocess.DEVNULL,stdout=out,stderr=err,start_new_session=True,
+                      close_fds=True,preexec_fn=lambda:restrict(parent))
+                  try:
+                      status=p.wait(timeout=seconds+12)
+                  except subprocess.TimeoutExpired:
+                      unsafe_drain=True
+                      raise Hold("PROCESS_DRAIN_UNCERTAIN")
+                  try: os.killpg(p.pid,0)
+                  except ProcessLookupError: pass
+                  else:
+                      unsafe_drain=True
+                      raise Hold("PROCESS_GROUP_RETAINED")
+                  out.seek(0); err.seek(0)
+                  stdout,stderr=out.read(LIMIT+1),err.read(LIMIT+1)
+                  need(len(stdout)<LIMIT and len(stderr)<LIMIT,"RECEIPT_CAP")
+              cls="CLEAN" if not stderr else (classify_install(stderr,*install) if install else "UNKNOWN_STDERR")
+              print("VISIBLE_EXPORT_PROVIDER_LEAF "+stage+" exit="+str(status)+" stderr="+cls,flush=True)
+              need(status in allowed and cls in ("CLEAN","EMPTY","EXACT_AOSP_PUSH_SUMMARY"),"LEAF_HOLD_"+stage)
+              return stdout
+          def decode_lines(raw):
+              decoded=raw.decode("utf-8",errors="strict").replace("\r\n","\n")
+              need(all(ord(ch)>=32 or ch in ("\n","\t") for ch in decoded) and "\x7f" not in decoded,"TEXT_CONTROL")
+              return decoded
+          def text(stage,argv,seconds=30): return decode_lines(run(stage,argv,seconds)).rstrip("\n")
+          def owner(stage):
+              need(run(stage,["/bin/bash","--noprofile","--norc","-c",'set -euo pipefail; adb_bin="$1"; assert_owned_emulator',"--",ADB])==b"","OWNER_SCHEMA")
+          def adb(stage,*args,seconds=30,allowed=(0,),install=None):
+              owner(stage+"_OWNER")
+              try: return run(stage,[ADB,"-s","emulator-5554",*args],seconds,allowed,install)
+              finally: owner(stage+"_OWNER_AFTER")
+          def atext(stage,*args,seconds=30): return decode_lines(adb(stage,*args,seconds=seconds)).rstrip("\n")
+          def classify_install(raw, path, size):
+              # AOSP legacy install executes one sync push; nonTTY LinePrinter writes
+              # its complete transfer ledger summary to stderr. This is a diagnostic
+              # classification only, never an inference or permission based on length.
+              if not raw:
+                  return "EMPTY"
+              try:
+                  line = raw.decode("ascii", errors="strict").replace("\r\n", "\n")
+              except UnicodeError:
+                  return "NONCANONICAL"
+              if any(ord(ch) < 32 and ch != "\n" for ch in line) or "\x7f" in line:
+                  return "NONCANONICAL"
+              pattern = r"([^\n]{1,1024}): 1 file pushed, 0 skipped\. [0-9]{1,12}\.[0-9] MB/s \(([1-9][0-9]{0,18}) bytes in [0-9]{1,12}\.[0-9]{3}s\)\n"
+              match = re.fullmatch(pattern, line)
+              if match is None:
+                  return "OTHER"
+              if match[1] == path and match[2] == str(size):
+                  return "EXACT_AOSP_PUSH_SUMMARY"
+              return "PUSH_SUMMARY_MISMATCH"
+          def apk_receipt(path):
+              p = Path(path)
+              fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+              try:
+                  proof = os.fstat(fd)
+                  need(stat.S_ISREG(proof.st_mode) and proof.st_uid == os.getuid() and proof.st_nlink == 1
+                       and identity(proof) == identity(p.lstat()) and proof.st_size > 0, "APK_IDENTITY")
+                  h = hashlib.sha256()
+                  with os.fdopen(os.dup(fd), "rb") as stream:
+                      for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                          h.update(chunk)
+                  after = os.fstat(fd)
+                  need(identity(after) == identity(proof) == identity(p.lstat()) and after.st_size == proof.st_size
+                       and after.st_mtime_ns == proof.st_mtime_ns, "APK_CHANGED")
+                  return (identity(proof), proof.st_size, proof.st_mtime_ns, h.hexdigest())
+              finally:
+                  os.close(fd)
+          
+          def verify_apk_receipt(pkg, path):
+              need(apk_receipt(path) == apk_receipts[pkg], "APK_RECEIPT_CHANGED")
+          def verify_apk(apk, package, role, signer, analyzer, expected):
+              # Same previously qualified signer/launcher/instrumentation predicates.
+              ns = "{http://schemas.android.com/apk/res/android}"
+              require = lambda ok, label: need(ok, "APK_" + label)
+              pattern = re.compile(
+                  r"(?:Signer (?:#1|\(minSdkVersion=[0-9]+(?: \(dev release=true\))?, "
+                  r"maxSdkVersion=[0-9]+\))|V2 Signer:|V3\.0 Signer:|"
+                  r"V3\.0 Signer: \(minSdkVersion=[0-9]+, maxSdkVersion=[0-9]+\))"
+                  r" certificate SHA-256 digest: ([0-9a-fA-F]{64})")
+              key = role.upper() + "_APK"
+              report = text(key + "_CERT", [signer, "verify", "--verbose", "--print-certs", apk])
+              lines = report.splitlines()
+              require(lines.count("Verifies") == 1, "MISSING_VERIFIES")
+              require([x.strip() for x in lines if x.strip().startswith("Number of signers")] ==
+                      ["Number of signers: 1"], "SIGNER_COUNT")
+              rows = [x.strip() for x in lines if "certificate SHA-256 digest" in x]
+              require(1 <= len(rows) <= 8, "SIGNER_ROWS")
+              for row in rows:
+                  match = pattern.fullmatch(row)
+                  require(match is not None and match.group(1).lower() == expected, "SIGNER_SCHEMA")
+              with zipfile.ZipFile(apk) as archive:
+                  names = archive.namelist()
+                  require(len(names) == len(set(names)), "DUPLICATE_ZIP_ENTRY")
+                  require(not any(PurePosixPath(x).suffix.lower() in (".gguf", ".litertlm") for x in names),
+                          "EMBEDDED_MODEL")
+              root = ET.fromstring(text(key + "_MANIFEST", [analyzer, "manifest", "print", apk]))
+              require(root.tag == "manifest" and root.get("package") == package, "PACKAGE")
+              application = root.find("application")
+              require(application is not None, "APPLICATION")
+              launchers = []
+              for component in application:
+                  if component.tag not in ("activity", "activity-alias"):
+                      continue
+                  for intent in component.findall("intent-filter"):
+                      actions = {x.get(ns + "name") for x in intent.findall("action")}
+                      categories = {x.get(ns + "name") for x in intent.findall("category")}
+                      if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in categories:
+                          launchers.append((component.tag, component.get(ns + "name"),
+                                            component.get(ns + "exported"), actions, categories))
+              if role == "test":
+                  require(not launchers, "UNEXPECTED_TEST_LAUNCHER")
+                  instruments = root.findall("instrumentation")
+                  require(len(instruments) == 1 and instruments[0].get(ns + "name") ==
+                          "androidx.test.runner.AndroidJUnitRunner" and
+                          instruments[0].get(ns + "targetPackage") == PKG, "INSTRUMENTATION")
+              else:
+                  require(not root.findall("instrumentation") and len(launchers) == 1 and
+                          launchers[0][0] == "activity" and launchers[0][1] ==
+                          "com.silentexec.android.ui.MainActivity" and launchers[0][2] == "true", "HOST_LAUNCHER")
+              fixture_name="com.silentexec.android.exportfixture.VisibleExportFixtureProvider"
+              if role=="host":
+                  expected_provider={ns+"name":fixture_name,ns+"authorities":PKG+".visibleExportFixture",
+                      ns+"exported":"false",ns+"grantUriPermissions":"false",ns+"process":":visibleExportFixture"}
+                  fixture=[n for n in application.findall("provider") if n.get(ns+"name")==fixture_name]
+                  require(len(fixture)==1 and fixture[0].attrib==expected_provider and len(fixture[0])==0,"FIXTURE_PROVIDER")
+                  merged=ET.fromstring((ROOT/"qualified-merged.xml").read_bytes())
+                  def permissions(x):
+                      return Counter((n.tag,tuple(sorted(n.attrib.items()))) for n in x if n.tag.startswith("uses-permission") or n.tag in ("permission","permission-group","permission-tree"))
+                  require(permissions(root)==permissions(merged),"COMPILED_PERMISSION_DELTA")
+                  with zipfile.ZipFile(apk) as archive:
+                      names=archive.namelist()
+                      require(any(n.startswith("lib/x86_64/") and n.endswith(".so") for n in names) and
+                          all(not n.startswith("lib/") or n.startswith("lib/x86_64/") for n in names),"HOST_ABI")
+              else:
+                  require(not application.findall("provider") or all(n.get(ns+"name")!=fixture_name for n in application.findall("provider")),"TEST_PROVIDER")
+              print("VISIBLE_EXPORT_PROVIDER_APK_"+role.upper()+"_PASS")
+          def installed(role, pkg, apk, prior=None):
+              path = atext(role + "_PATH", "shell", "pm", "path", "--user", "0", pkg)
+              need(re.fullmatch(r"package:/data/app/(?:[A-Za-z0-9_+=~.-]+/)+base\.apk", path) is not None
+                   and "/../" not in path and "/./" not in path, "INSTALLED_PATH")
+              safe_path = path.removeprefix("package:")
+              guest = atext(role + "_DIGEST", "shell", "sha256sum", safe_path)
+              verify_apk_receipt(pkg, apk)
+              expected = apk_receipts[pkg][3]
+              need(guest == expected + "  " + safe_path, "INSTALLED_DIGEST")
+              rows = atext(role + "_UID", "shell", "pm", "list", "packages", "-U", "--user", "0", pkg).splitlines()
+              # Android substring filtering may also return the separate test package.
+              parsed = []
+              for row in rows:
+                  match = re.fullmatch(r"package:([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*) uid:([1-9][0-9]{4})", row)
+                  need(match is not None and match[1] in (PKG, TEST_PKG), "INSTALLED_UID_SCHEMA")
+                  parsed.append((match[1], int(match[2])))
+              exact = [uid for name, uid in parsed if name == pkg]
+              need(len(exact) == 1 and len(parsed) == len(set(name for name, _ in parsed)) and 10000 <= exact[0] <= 19999,
+                   "INSTALLED_UID")
+              receipt = (safe_path, expected, exact[0])
+              need(prior is None or receipt == prior, "INSTALLED_IDENTITY_CHANGED")
+              return receipt
+          def provider_report(raw):
+              need(raw.endswith(b"\n"), "REPORT_TERMINATION")
+              lines = decode_lines(raw).split("\n")[:-1]
+              need(not any(re.search(r"FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_ABORTED", row)
+                           for row in lines), "INSTRUMENTATION_FAILURE")
+              expected = ["1","0"]
+              groups, group = [], {}
+              result_seen = False
+              terminal = False
+              result_lines = []
+              for line in lines:
+                  if terminal:
+                      need(line == "", "REPORT_AFTER_TERMINAL")
+                      continue
+                  if line.startswith("INSTRUMENTATION_STATUS: "):
+                      need(not result_seen and len(groups) < len(expected), "REPORT_GROUP_POSITION")
+                      match = re.fullmatch(r"INSTRUMENTATION_STATUS: ([A-Za-z_]+)=(.*)", line)
+                      need(match is not None, "REPORT_STATUS_SCHEMA")
+                      key, value = match.groups()
+                      need(key in {"class","test","numtests","current","id","stream"}
+                           and key not in group, "REPORT_STATUS_FIELD")
+                      group[key] = value
+                  elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
+                      need(not result_seen and len(groups) < len(expected), "REPORT_STATUS_POSITION")
+                      code = line.removeprefix("INSTRUMENTATION_STATUS_CODE: ")
+                      need(code == expected[len(groups)], "REPORT_STATUS_CODE")
+                      need(group.get("class") == FIXTURE_CLASS and group.get("test") == FIXTURE_METHOD
+                           and group.get("numtests") == "1" and group.get("current", "1") == "1"
+                           and group.get("id", "AndroidJUnitRunner") == "AndroidJUnitRunner"
+                           and group.get("stream", "") in ("", "."), "REPORT_METHOD_GROUP")
+                      groups.append(code)
+                      group = {}
+                  elif line == "INSTRUMENTATION_RESULT: stream=":
+                      need(groups == expected and not group and not result_seen, "REPORT_RESULT_POSITION")
+                      result_seen = True
+                  elif line == "INSTRUMENTATION_CODE: -1":
+                      need(result_seen and not terminal and not group and
+                           [x for x in result_lines if x] and
+                           len([x for x in result_lines if re.fullmatch(r"Time: [0-9]+(?:\.[0-9]+)?", x)]) == 1 and
+                           [x for x in result_lines if x and not x.startswith("Time: ")] == ["OK (1 test)"],
+                           "REPORT_TERMINAL")
+                      terminal = True
+                  elif line.startswith("INSTRUMENTATION_"):
+                      raise Hold("REPORT_RESERVED_FIELD")
+                  elif result_seen:
+                      need(len(result_lines) < 12 and (line == "" or line == "OK (1 test)" or
+                           re.fullmatch(r"Time: [0-9]+(?:\.[0-9]+)?", line) is not None), "REPORT_RESULT_STREAM")
+                      result_lines.append(line)
+                  else:
+                      # AndroidJUnitRunner's start stream may contain its exact class
+                      # heading. No arbitrary stream continuation or status field.
+                      need(line == "" or (len(groups) == 0 and group.get("stream") == "" and
+                           line == FIXTURE_CLASS + ":"), "REPORT_STATUS_STREAM")
+              need(terminal and result_seen and groups == expected and not group and
+                   len([x for x in result_lines if x]) == 2 and
+                   re.fullmatch(r"Time: [0-9]+(?:\.[0-9]+)?", [x for x in result_lines if x][0]) is not None and
+                   [x for x in result_lines if x][1] == "OK (1 test)", "REPORT_INCOMPLETE")
+              print("VISIBLE_EXPORT_PROVIDER_EXACT_METHOD_PASS")
+          def absent():
+              rows=atext("PACKAGE_ABSENCE","shell","pm","list","packages","-u","--user","0").splitlines()
+              need(bool(rows) and all(re.fullmatch(r"package:[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*",row) for row in rows)
+                   and rows.count("package:android")==1 and len(rows)==len(set(rows))
+                   and "package:"+PKG not in rows and "package:"+TEST_PKG not in rows,"PACKAGE_ABSENCE")
+          def put(role,pkg,apk):
+              verify_apk_receipt(pkg,apk)
+              args=["install","-R"]
+              if role=="TEST": args.append("-t")
+              args.extend(("--no-streaming",apk))
+              raw=adb(role+"_INSTALL",*args,seconds=90,install=(apk,apk_receipts[pkg][1]))
+              need(decode_lines(raw) in ("Success\n","Performing Push Install\nSuccess\n"),"INSTALL_OUTPUT")
+              # The only permissible next guest operations are exact installed-path/hash/UID proof.
+              result=installed(role,pkg,apk)
+              print("VISIBLE_EXPORT_PROVIDER_INSTALLED_"+role+"_PASS",flush=True)
+              return result
+          def main():
+              need(atext("SDK","shell","getprop","ro.build.version.sdk")=="31","GUEST_SDK")
+              need(atext("ABI","shell","getprop","ro.product.cpu.abi")=="x86_64","GUEST_ABI")
+              host,test=os.environ["SMOKE_APK"],os.environ["SMOKE_TEST_APK"]
+              for pkg,apk,role in ((PKG,host,"host"),(TEST_PKG,test,"test")):
+                  path=Path(apk)
+                  need(path.resolve(strict=True)==path and ROOT in path.parents,"APK_STAGE_PATH")
+                  apk_receipts[pkg]=apk_receipt(apk)
+                  verify_apk(apk,pkg,role,os.environ["PWP_APKSIGNER"],os.environ["PWP_APKANALYZER"],os.environ["PWP_SIGNER_SHA256"])
+                  verify_apk_receipt(pkg,apk)
+              absent()
+              hp=put("HOST",PKG,host)
+              tp=put("TEST",TEST_PKG,test)
+              need(hp[2]!=tp[2],"PACKAGE_UID_DISTINCT")
+              installed("HOST_BEFORE",PKG,host,hp); installed("TEST_BEFORE",TEST_PKG,test,tp)
+              raw=adb("INSTRUMENT","shell","am","instrument","-w","-r","-e","class",FIXTURE_CLASS+"#"+FIXTURE_METHOD,
+                 TEST_PKG+"/androidx.test.runner.AndroidJUnitRunner",seconds=150)
+              provider_report(raw)
+              # The exact passed method contains all three asserted scenarios.
+              print("VISIBLE_EXPORT_PROVIDER_ASSERTED_SCENARIOS closed_pipe_readback=PASS failed_receiver=PASS cancelled_open_held=PASS",flush=True)
+              installed("HOST_AFTER",PKG,host,hp); installed("TEST_AFTER",TEST_PKG,test,tp)
+              need(adb("FORCE_STOP_HOST","shell","am","force-stop","--user","0",PKG)==b"","FORCE_STOP_HOST")
+              installed("TEST_STOP",TEST_PKG,test,tp)
+              need(adb("FORCE_STOP_TEST","shell","am","force-stop","--user","0",TEST_PKG)==b"","FORCE_STOP_TEST")
+              for role,name in (("HOST",PKG),("PROVIDER",PKG+":visibleExportFixture"),("TEST",TEST_PKG)):
+                  need(adb("PIDOF_"+role,"shell","pidof",name,allowed=(1,))==b"","PROCESS_RETAINED")
+              need(executed==expected_order,"INCOMPLETE_COMMAND_ORDER")
+              print("VISIBLE_EXPORT_PROVIDER_EXACT_PACKAGE_PROCESSES_ABSENT",flush=True)
+          try:
+              main()
+          except (Hold,ValueError,UnicodeError,ET.ParseError,zipfile.BadZipFile,OSError,KeyError) as exc:
+              # Fixed labels only; OS/parse messages can contain raw transport or paths.
+              print("VISIBLE_EXPORT_PROVIDER_HOLD "+(str(exc) if isinstance(exc,Hold) else type(exc).__name__),flush=True)
+              sys.exit(1)
+          print("VISIBLE_EXPORT_PROVIDER_GUEST_PASS",flush=True)
+          PY
+          assert_owned_emulator
+          verify_offline_shell report
+          assert_owned_emulator
+          test "$rc" = 0
+          echo VISIBLE_EXPORT_PROVIDER_OFFLINE_AFTER_PASS
+          # Existing exact owned emulator EXIT trap must succeed before the step passes.
+      - name: Final exact primary and staged source reproof
+        if: always() && steps.initial.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -I - <<'PY'
+          import json,os,stat,subprocess
+          from pathlib import Path
+          def git(*args): return subprocess.check_output(["git",*args],text=True).strip()
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_PRIMARY_HOLD")
+          base="96e9a2b304a92b3c9d4d1fdee7ec576902af8160"
+          branch="refs/heads/qual/visible-export-provider-96e9a2b3-v1"
+          workflow=".github/workflows/android-visible-export-provider-qualification.yml"
+          head=git("rev-parse","HEAD")
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==head+" "+base)
+          need(event.get("before")=="0"*40 and event.get("after")==head and event.get("created") is True and event.get("deleted") is False and event.get("ref")==branch)
+          need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
+          need(os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]=="tahadeab-ai/silent-exec/"+workflow+"@"+branch)
+          delta={"qualifications/visible-export-provider/DebugManifest.xml.fixture":"A","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"A","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"A",".github/workflows/android-visible-export-provider-qualification.yml":"A"}
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8"}
+          carriers={"qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
+          need(len(delta)==4 and len(pins)==25 and len(carriers)==3 and len(targets)==6)
+          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
+          for path in (*delta,*targets):
+              need(not git("ls-tree",base,"--",path))
+          for path in targets: need(not git("ls-tree",head,"--",path))
+          for path,digest in pins.items(): need(git("rev-parse",base+":"+path)==digest)
+          for path,digest in {**pins,**carriers}.items():
+              p=Path(path)
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p.absolute())
+              need(git("rev-parse",head+":"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          need(stat.S_ISREG(Path(workflow).lstat().st_mode) and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
+          need(not git("status","--porcelain","--untracked-files=all","--ignored=matching"))
+          print("VISIBLE_EXPORT_PROVIDER_PRIMARY_PASS delta=4 pins=28")
+          PY
+          if [[ "${{ steps.stage.outcome }}" == success ]]; then
+          EXPORT_STAGE_MODE=assembled python3 -B -I - <<'PY'
+          import os,stat,subprocess
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise RuntimeError("VISIBLE_EXPORT_PROVIDER_STAGE_HOLD")
+          def git(*args): return subprocess.check_output(["git","-C",str(stage),*args],text=True).strip()
+          root=Path(os.environ["EXPORT_PROVIDER_STAGE_ROOT"])
+          temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          st=root.lstat()
+          need(root.is_absolute() and root.parent==temp and root.resolve(strict=True)==root and root.name.startswith("visible-export-provider.") and stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700)
+          stage=root/"stage"
+          need(stage.resolve(strict=True)==stage and stat.S_ISDIR(stage.lstat().st_mode))
+          need(git("rev-parse","HEAD")==os.environ["GITHUB_SHA"] and git("rev-parse","--show-toplevel")==str(stage))
+          need(not git("diff","--name-status") and not git("diff","--cached","--name-status"))
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/components/ChatComponents.kt":"10584421ffcb7f91ce86511fa3a33b99d092fb20","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/main/java/com/silentexec/android/core/LocalChatTools.kt":"56ebf9601ff3d943c4b30914098cec36ffddb9f6","android-agent/app/src/test/java/com/silentexec/android/ChatStreamingOwnershipTest.kt":"c7fcd7089c9922a060e729a2146b1fcb4734001a","android-agent/app/src/test/java/com/silentexec/android/ui/ChatHistoryClearOwnershipTest.kt":"bd0060b7ff80ca16fc8e2c69acd87769ea8d1668","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/src/main/java/com/silentexec/android/ui/VisibleChatExport.kt":"c396837d9f33d8b0cfe8fa2d46484859520cea94","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportTest.kt":"19e2de94356af60aa8adc89061b26e66dc5d160f",".github/workflows/android-visible-chat-export-qualification.yml":"6c3cda22338c46388d83f722793dc5f3363d0593","qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture":"b2482ffd6025e49912dbc2c137cf83e843dd586e","qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture":"b00e53693be692372488724cad1f0fd53ea337ae",".github/workflows/android-visible-export-writer-qualification.yml":"00d1d0ddb1b1474c648ec0084e5939a679ca13eb","android-agent/app/src/main/cpp/CMakeLists.txt":"eaa53468709f2f680e24fb5d03c2e7709a5b85e5","android-agent/app/src/main/cpp/llama_jni.cpp":"09d5a4fe6a2d3c8ee1e513f9d45b6418608d620e",".gitignore":"c3612245024fc934c5971c75bbb2a7d33a05a2f8","qualifications/visible-export-provider/DebugManifest.xml.fixture":"ff9596a848ecfafdd7f8c0f88fe261dfda0fffeb","qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture":"8702b6f9d4cc8605e6484fc2a85a6ea761f5f7f7","qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture":"b7db8fbfa0f814fef23eb92c2385f5babc86fe96"}
+          targets={"android-agent/app/src/debug/AndroidManifest.xml":"qualifications/visible-export-provider/DebugManifest.xml.fixture","android-agent/app/src/debug/java/com/silentexec/android/exportfixture/VisibleExportFixtureProvider.kt":"qualifications/visible-export-provider/VisibleExportFixtureProvider.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleExportFixtureProviderTest.kt":"qualifications/visible-export-provider/VisibleExportFixtureProviderTest.kt.fixture","android-agent/app/src/androidTest/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriter.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriter.kt.fixture","android-agent/app/src/test/java/com/silentexec/android/ui/VisibleChatExportStreamWriterTest.kt":"qualifications/visible-export-writer/VisibleChatExportStreamWriterTest.kt.fixture"}
+          mode=os.environ["EXPORT_STAGE_MODE"]
+          need(mode in ("baseline","assembled"))
+          if mode=="baseline": targets.pop("android-agent/app/src/debug/AndroidManifest.xml")
+          expected={"?? "+p for p in targets}
+          status=set(git("status","--porcelain","--untracked-files=all","--ignored=matching").splitlines())
+          need(expected<=status and status-expected <= {"!! android-agent/app/build/","!! android-agent/build/","!! android-agent/app/.cxx/"})
+          for path,digest in pins.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p)
+              need(git("rev-parse","HEAD:"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          for path,carrier in targets.items():
+              p=stage/path
+              need(stat.S_ISREG(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_nlink==1)
+              need(not git("ls-tree","HEAD","--",path) and git("hash-object","--no-filters",path)==pins[carrier])
+          for name in ("gradle-home","project-cache","kotlin-cache","java-tmp"):
+              p=root/name
+              need(stat.S_ISDIR(p.lstat().st_mode) and p.resolve(strict=True)==p and p.lstat().st_uid==os.getuid())
+          for p in (stage/"android-agent/.gradle",stage/"android-agent/.kotlin"):
+              need(not p.exists() and not p.is_symlink())
+          if mode=="baseline":
+              p=stage/"android-agent/app/src/debug/AndroidManifest.xml"
+              need(not p.exists() and not p.is_symlink())
+          print("VISIBLE_EXPORT_PROVIDER_STAGED_PASS mode="+mode+" additions="+str(len(targets)))
+          PY
+          fi
+          test "${{ steps.actual.outcome }}" = success
+          echo VISIBLE_EXPORT_PROVIDER_QUALIFICATION_PASS actual_one_method_with_three_asserted_scenarios

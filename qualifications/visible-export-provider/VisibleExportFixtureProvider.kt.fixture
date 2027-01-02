@@ -1,0 +1,307 @@
+package com.silentexec.android.exportfixture
+
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
+import android.net.Uri
+import android.os.Binder
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Qualification-only, same-UID, nonexported, fixed three-document provider.
+ * No path, storage, external provider, query, URI grant or network operation.
+ */
+class VisibleExportFixtureProvider : ContentProvider() {
+    private val lock = Any()
+    private val instance = UUID.randomUUID().toString()
+    // Retain uncertain exact descriptors until the isolated provider process
+    // is retired by the owned emulator harness; no retry or foreign close.
+    private val held = mutableListOf<ParcelFileDescriptor>()
+    private val provisional = mutableListOf<ParcelFileDescriptor>()
+
+    private fun newPipe(): Array<ParcelFileDescriptor> {
+        val pair = ParcelFileDescriptor.createReliablePipe()
+        synchronized(lock) { provisional.addAll(pair) }
+        return pair
+    }
+
+    private fun transferred(first: ParcelFileDescriptor, second: ParcelFileDescriptor) {
+        synchronized(lock) {
+            check(provisional.remove(first) && provisional.remove(second))
+        }
+    }
+    private var complete = "NEW"
+    private var cancelled = "NEW"
+    private var closedReader = "NEW"
+    private var recorded: ByteArray? = null
+    private var receiveWorker: Thread? = null
+    private var readbackWorker: Thread? = null
+
+    override fun onCreate(): Boolean =
+        context?.let { Application.getProcessName() == it.packageName + ":visibleExportFixture" } == true
+
+    private fun own() {
+        val packageName = requireNotNull(context).packageName
+        if (Binder.getCallingUid() != Process.myUid() ||
+            Application.getProcessName() != "$packageName:visibleExportFixture"
+        ) throw SecurityException("Fixture owner mismatch")
+    }
+
+    private fun exact(uri: Uri): String {
+        own()
+        val authority = requireNotNull(context).packageName + ".visibleExportFixture"
+        for (name in listOf("complete", "closed-reader", "cancel-open")) {
+            if (uri == Uri.parse("content://$authority/$name")) return name
+        }
+        throw FileNotFoundException("Unsupported fixture URI")
+    }
+
+    override fun getType(uri: Uri): String {
+        exact(uri)
+        return "text/plain"
+    }
+
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                       selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
+        throw UnsupportedOperationException("Fixture query unavailable")
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? =
+        throw UnsupportedOperationException("Fixture insert unavailable")
+
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
+        throw UnsupportedOperationException("Fixture delete unavailable")
+
+    override fun update(uri: Uri, values: ContentValues?, selection: String?,
+                        selectionArgs: Array<out String>?): Int =
+        throw UnsupportedOperationException("Fixture update unavailable")
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = openFile(uri, mode, null)
+
+    override fun openFile(uri: Uri, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
+        return when (exact(uri)) {
+            "complete" -> when (mode) {
+                "wt" -> openCompleteWrite()
+                "r" -> openCompleteRead()
+                else -> throw FileNotFoundException("Unsupported fixture mode")
+            }
+            "closed-reader" -> {
+                if (mode != "wt") throw FileNotFoundException("Unsupported fixture mode")
+                openClosedReader()
+            }
+            "cancel-open" -> {
+                if (mode != "wt") throw FileNotFoundException("Unsupported fixture mode")
+                cancelBeforeDescriptor(requireNotNull(signal))
+            }
+            else -> throw FileNotFoundException("Unsupported fixture URI")
+        }
+    }
+
+    // API 31 ContentResolver.openFileDescriptor delegates to openAssetFile
+    // for writes, and openTypedAssetFile for "r". The default ContentProvider
+    // openAssetFile overload drops CancellationSignal; preserve it explicitly.
+    override fun openAssetFile(uri: Uri, mode: String, signal: CancellationSignal?): AssetFileDescriptor {
+        val descriptor = openFile(uri, mode, signal)
+        return try {
+            AssetFileDescriptor(descriptor, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+        } catch (_: Throwable) {
+            synchronized(lock) { held.add(descriptor) }
+            throw FileNotFoundException("Fixture asset wrapper HOLD")
+        }
+    }
+
+    override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?,
+                                    signal: CancellationSignal?): AssetFileDescriptor {
+        check(mimeTypeFilter == "*/*" && opts == null)
+        return openAssetFile(uri, "r", signal)
+    }
+
+    private fun openCompleteWrite(): ParcelFileDescriptor {
+        synchronized(lock) {
+            check(complete == "NEW")
+            complete = "RECEIVING"
+        }
+        val (reader, writer) = newPipe()
+        val thread = Thread({
+            try {
+                val result = ParcelFileDescriptor.AutoCloseInputStream(reader).use { input ->
+                    val data = ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    while (true) {
+                        val count = input.read(chunk)
+                        if (count == -1) break
+                        check(count in 1..chunk.size && data.size() <= LIMIT - count)
+                        data.write(chunk, 0, count)
+                    }
+                    // This is a reliable pipe: EOF plus peer error check before
+                    // actual local close qualifies the fixture-owned read.
+                    check(reader.canDetectErrors())
+                    reader.checkError()
+                    data.toByteArray()
+                }
+                synchronized(lock) {
+                    check(result.size in 1..LIMIT)
+                    recorded = result
+                    complete = "RECEIVED_CLOSED"
+                }
+            } catch (_: Throwable) {
+                synchronized(lock) { held.add(reader); complete = "RECEIVE_HOLD" }
+            }
+        }, "fixture-export-receive")
+        thread.isDaemon = true
+        synchronized(lock) { receiveWorker = thread }
+        try {
+            thread.start()
+        } catch (_: Throwable) {
+            // A start error does not certify that no worker acquired a handle.
+            synchronized(lock) { held.add(reader); held.add(writer); complete = "RECEIVE_HOLD" }
+            throw FileNotFoundException("Fixture worker start HOLD")
+        }
+        transferred(reader, writer)
+        return writer
+    }
+
+    private fun openCompleteRead(): ParcelFileDescriptor {
+        val bytes = synchronized(lock) {
+            check(complete == "RECEIVED_CLOSED" && receiveWorker?.state == Thread.State.TERMINATED)
+            complete = "READBACK"
+            requireNotNull(recorded)
+        }
+        val (reader, writer) = newPipe()
+        val thread = Thread({
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(writer).use { output ->
+                    var offset = 0
+                    while (offset < bytes.size) {
+                        val count = minOf(8192, bytes.size - offset)
+                        output.write(bytes, offset, count)
+                        offset += count
+                    }
+                    output.flush()
+                }
+                synchronized(lock) { complete = "READBACK_CLOSED" }
+            } catch (_: Throwable) {
+                synchronized(lock) { held.add(writer); complete = "READBACK_HOLD" }
+            }
+        }, "fixture-export-readback")
+        thread.isDaemon = true
+        synchronized(lock) { readbackWorker = thread }
+        try {
+            thread.start()
+        } catch (_: Throwable) {
+            synchronized(lock) { held.add(reader); held.add(writer); complete = "READBACK_HOLD" }
+            throw FileNotFoundException("Fixture worker start HOLD")
+        }
+        transferred(reader, writer)
+        return reader
+    }
+
+    private fun openClosedReader(): ParcelFileDescriptor {
+        synchronized(lock) {
+            check(closedReader == "NEW")
+            closedReader = "OPENING"
+        }
+        val (reader, writer) = newPipe()
+        try {
+            // Close the only receiver before returning the write end. No
+            // actual partial-byte extent is inferred from pipe buffering.
+            reader.close()
+        } catch (_: Throwable) {
+            synchronized(lock) { held.add(reader); held.add(writer); closedReader = "OPEN_HOLD" }
+            throw FileNotFoundException("Fixture receiver close HOLD")
+        }
+        synchronized(lock) { closedReader = "READER_CLOSED" }
+        transferred(reader, writer)
+        return writer
+    }
+
+    private fun cancelBeforeDescriptor(signal: CancellationSignal): ParcelFileDescriptor {
+        synchronized(lock) {
+            check(cancelled == "NEW")
+            cancelled = "WAITING"
+        }
+        val notified = CountDownLatch(1)
+        signal.setOnCancelListener { notified.countDown() }
+        try {
+            if (!notified.await(10, TimeUnit.SECONDS)) {
+                synchronized(lock) { cancelled = "WAIT_HOLD" }
+                throw FileNotFoundException("Fixture open wait expired")
+            }
+            signal.throwIfCanceled()
+            throw IllegalStateException("Fixture cancellation not proved")
+        } catch (error: OperationCanceledException) {
+            // This fixture knows it allocated no descriptor. The client does
+            // not infer resource absence from a generic cancellation exception.
+            synchronized(lock) { cancelled = "CANCELLED_NO_DESCRIPTOR" }
+            throw error
+        } finally {
+            signal.setOnCancelListener(null)
+        }
+    }
+
+    // Fixed status and memory-only retirement, no arbitrary producer/payload
+    // controls. Only the exact same-UID fixture may call these.
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        own()
+        check(extras == null)
+        return synchronized(lock) {
+            val state = when (method) {
+                "fixture-status" -> when (arg) {
+                    "complete" -> complete
+                    "closed-reader" -> closedReader
+                    "cancel-open" -> cancelled
+                    else -> error("Unknown fixture scenario")
+                }
+                "fixture-retire" -> {
+                    check(held.isEmpty() && provisional.isEmpty())
+                    when (arg) {
+                    "complete" -> {
+                        check(complete == "READBACK_CLOSED" &&
+                            receiveWorker?.state == Thread.State.TERMINATED &&
+                            readbackWorker?.state == Thread.State.TERMINATED)
+                        recorded = null
+                        complete = "RETIRED"
+                        complete
+                    }
+                    "closed-reader" -> {
+                        check(closedReader == "READER_CLOSED")
+                        closedReader = "RETIRED"
+                        closedReader
+                    }
+                    "cancel-open" -> {
+                        check(cancelled == "CANCELLED_NO_DESCRIPTOR")
+                        cancelled = "RETIRED"
+                        cancelled
+                    }
+                    else -> error("Unknown fixture scenario")
+                    }
+                }
+                else -> error("Unknown fixture method")
+            }
+            Bundle().apply {
+                putString("state", state)
+                putBoolean("held", held.isNotEmpty() || provisional.isNotEmpty())
+                putString("instance", instance)
+                putInt("pid", Process.myPid())
+                putInt("uid", Process.myUid())
+                putInt("recordedBytes", recorded?.size ?: 0)
+                putBoolean("receiveTerminated", receiveWorker?.state == Thread.State.TERMINATED)
+                putBoolean("readbackTerminated", readbackWorker?.state == Thread.State.TERMINATED)
+            }
+        }
+    }
+
+    companion object {
+        private const val LIMIT = 256 * 1024
+    }
+}

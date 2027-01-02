@@ -1,0 +1,250 @@
+package com.silentexec.android.ui
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
+import java.security.MessageDigest
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Qualification-only A31 fixture. The authority is generated from the owned
+ * debug application's package, not user input. No actual SAF picker or URI
+ * grant is claimed; this is a real same-UID ContentResolver pipe transport.
+ */
+@RunWith(AndroidJUnit4::class)
+class VisibleExportFixtureProviderTest {
+    private enum class Scenario(val leaf: String) {
+        COMPLETE("complete"), CLOSED_READER("closed-reader"), CANCEL_OPEN("cancel-open")
+    }
+
+    private class Offer(text: String) {
+        val export = VisibleChatExport()
+        private val source = VisibleChatExportSource.fromRenderedMessage(
+            VisibleChatExportSource.Owner(), "fixture-session", 1,
+            ChatMessage(id = "fixture-answer", role = ChatRole.ASSISTANT, content = text),
+            visible = true
+        )
+        private val offered = requireNotNull(export.begin(source, VisibleChatExportFormat.TEXT))
+        val claim = (export.resolvePicker(offered.ticket,
+            VisibleChatExport.PickerResult.DOCUMENT_SELECTED, source)
+            as VisibleChatExport.Resolution.Ready).claim
+
+        fun finish(result: VisibleChatExportStreamWriter.Settlement): VisibleChatExport.Receipt {
+            assertSame(claim.ticket, result.ticket)
+            return export.finishWrite(result.ticket, result.result, source)
+        }
+    }
+
+    private fun uri(context: Context, scenario: Scenario): Uri =
+        Uri.parse("content://" + context.packageName + ".visibleExportFixture/" + scenario.leaf)
+
+    private class FixtureOpener(
+        context: Context, scenario: Scenario
+    ) : VisibleChatExportStreamWriter.Opener {
+        private val resolver = context.applicationContext.contentResolver
+        private val uri = Uri.parse("content://" + context.packageName + ".visibleExportFixture/" + scenario.leaf)
+        private val used = AtomicBoolean(false)
+        val signal = CancellationSignal()
+
+        override fun open(): VisibleChatExportStreamWriter.OpenResult {
+            check(used.compareAndSet(false, true))
+            synchronized(held) { check(held.isEmpty()) }
+            // One client call, no app fallback or retry. Android's resolver
+            // may retry a dead provider internally; this fixture verifies the
+            // exact live provider instance throughout and rejects any drift.
+            val descriptor = resolver.openFileDescriptor(uri, "wt", signal)
+                ?: throw FileNotFoundException("Unconfirmed fixture open")
+            return try {
+                VisibleChatExportStreamWriter.OpenResult.Opened(
+                    ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
+                )
+            } catch (_: Throwable) {
+                synchronized(held) { held.add(descriptor) }
+                throw FileNotFoundException("Fixture stream ownership HOLD")
+            }
+        }
+
+        companion object {
+            // No wrapper failure has been qualified. Retain exact acquired
+            // descriptor if construction fails; no retry or alternate sink.
+            private val held = mutableListOf<ParcelFileDescriptor>()
+        }
+    }
+
+    private class ProviderOwner(context: Context) {
+        private val resolver: ContentResolver = context.applicationContext.contentResolver
+        private val authority = context.packageName + ".visibleExportFixture"
+        private val uri = Uri.parse("content://$authority/complete")
+        private val initial = requireNotNull(resolver.call(uri, "fixture-status", "complete", null))
+        private val pid = initial.getInt("pid")
+        private val instance = requireNotNull(initial.getString("instance"))
+
+        init {
+            assertTrue("Fixture must use separate same-UID process",
+                pid > 0 && pid != Process.myPid() && initial.getInt("uid") == Process.myUid())
+            assertTrue("Fresh owned fixture instance", instance.isNotBlank() &&
+                initial.getString("state") == "NEW" && !initial.getBoolean("held"))
+        }
+
+        private fun checked(method: String, scenario: Scenario): Bundle {
+            val bundle = requireNotNull(resolver.call(uri, method, scenario.leaf, null))
+            assertTrue("Fixture process/instance changed", bundle.getInt("pid") == pid &&
+                bundle.getInt("uid") == Process.myUid() && bundle.getString("instance") == instance)
+            assertFalse("Fixture retained an uncertain provider descriptor", bundle.getBoolean("held"))
+            return bundle
+        }
+
+        fun status(scenario: Scenario): Bundle = checked("fixture-status", scenario)
+
+        fun await(scenario: Scenario, ready: (Bundle) -> Boolean): Bundle {
+            val start = SystemClock.elapsedRealtime()
+            do {
+                val state = status(scenario)
+                if (ready(state)) return state
+                if (state.getString("state")?.endsWith("HOLD") == true) fail("Fixture provider HOLD")
+                Thread.sleep(20)
+            } while (SystemClock.elapsedRealtime() - start < 5000)
+            error("Fixture provider state not reached")
+        }
+
+        fun retire(scenario: Scenario) {
+            val result = checked("fixture-retire", scenario)
+            assertEquals("RETIRED", result.getString("state"))
+            assertEquals(0, result.getInt("recordedBytes"))
+        }
+    }
+
+    private companion object {
+        private val heldReadback = mutableListOf<ParcelFileDescriptor>()
+    }
+
+    private fun boundedReadback(context: Context, expectedSize: Int): ByteArray {
+        val job = FutureTask {
+            val target = uri(context, Scenario.COMPLETE)
+            val descriptor = requireNotNull(context.contentResolver.openFileDescriptor(target, "r"))
+            try {
+                ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
+                    val bytes = ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    while (true) {
+                        val count = input.read(chunk)
+                        if (count == -1) break
+                        check(count in 1..chunk.size && bytes.size() <= expectedSize - count)
+                        bytes.write(chunk, 0, count)
+                    }
+                    check(descriptor.canDetectErrors())
+                    descriptor.checkError()
+                    check(bytes.size() == expectedSize)
+                    bytes.toByteArray()
+                }
+            } catch (_: Throwable) {
+                synchronized(heldReadback) { heldReadback.add(descriptor) }
+                error("Fixture readback HOLD")
+            }
+        }
+        val thread = Thread(job, "fixture-export-client-readback").apply { isDaemon = true }
+        thread.start()
+        // No cancellation or foreign close is treated as a readback receipt.
+        // The owned emulator watchdog must retire the process if this ever holds.
+        return try {
+            job.get(5, TimeUnit.SECONDS)
+        } finally {
+            thread.join(5000)
+            check(thread.state == Thread.State.TERMINATED) { "Fixture readback worker HOLD" }
+        }
+    }
+
+    @Test(timeout = 60000)
+    fun exactOwnedProviderWriteReadbackFailedPipeAndCancelledOpen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertTrue("Expected debug fixture package", context.packageName == "com.silentexec.android.debug")
+        val provider = ProviderOwner(context)
+        // One real process-owned writer. The uncertain cancellation goes last:
+        // its slot must stay held, not reset to make another scenario pass.
+        val writer = VisibleChatExportStreamWriter.process
+
+        // 1. Actual ContentResolver write, local close, peer EOF and independent
+        // same-URI readback of exact synthetic UTF-8 bytes.
+        val text = "x".repeat(VisibleChatExportSource.MAX_UTF8_BYTES - 3) + "ع\n"
+        val expected = text.toByteArray(Charsets.UTF_8)
+        val success = Offer(text)
+        val good = FixtureOpener(context, Scenario.COMPLETE)
+        val goodOwner = requireNotNull(writer.start(success.claim, good))
+        assertTrue(writer.awaitWorkerTermination(goodOwner, 5000))
+        val goodReceipt = requireNotNull(writer.takeRetired(goodOwner))
+        assertEquals(VisibleChatExport.Receipt.WRITE_REPORTED, success.finish(goodReceipt))
+        val received = provider.await(Scenario.COMPLETE) {
+            it.getString("state") == "RECEIVED_CLOSED" && it.getBoolean("receiveTerminated")
+        }
+        assertEquals(expected.size, received.getInt("recordedBytes"))
+        val readback = boundedReadback(context, expected.size)
+        assertTrue("Exact synthetic bytes differ", expected.contentEquals(readback))
+        assertTrue("Exact synthetic digest differs", MessageDigest.getInstance("SHA-256").digest(expected)
+            .contentEquals(MessageDigest.getInstance("SHA-256").digest(readback)))
+        provider.await(Scenario.COMPLETE) {
+            it.getString("state") == "READBACK_CLOSED" && it.getBoolean("readbackTerminated")
+        }
+        provider.retire(Scenario.COMPLETE)
+
+        // 2. The only pipe receiver was already closed when the writer opened:
+        // the actual write must not produce a success; local close must retire.
+        val failed = Offer("fixed synthetic closed receiver")
+        val bad = FixtureOpener(context, Scenario.CLOSED_READER)
+        val badOwner = requireNotNull(writer.start(failed.claim, bad))
+        assertTrue(writer.awaitWorkerTermination(badOwner, 5000))
+        assertEquals(VisibleChatExportStreamWriter.Status.RETIRED, writer.status(badOwner))
+        assertEquals(VisibleChatExport.Receipt.FAILED,
+            failed.finish(requireNotNull(writer.takeRetired(badOwner))))
+        assertEquals("READER_CLOSED", provider.status(Scenario.CLOSED_READER).getString("state"))
+        provider.retire(Scenario.CLOSED_READER)
+
+        // 3. Real remote cancellation during ContentResolver open. The provider
+        // knows it did not create a descriptor; the general writer cannot infer
+        // that from an exception. Cancel + revoke; exact unknown-open slot stays.
+        val cancelled = Offer("fixed synthetic cancelled open")
+        val opener = FixtureOpener(context, Scenario.CANCEL_OPEN)
+        val cancelOwner = requireNotNull(writer.start(cancelled.claim, opener))
+        provider.await(Scenario.CANCEL_OPEN) { it.getString("state") == "WAITING" }
+        assertFalse(writer.workerTerminated(cancelOwner))
+        assertNull(writer.takeRetired(cancelOwner))
+        assertTrue(writer.cancel(cancelOwner))
+        cancelled.export.revoke()
+        assertEquals(VisibleChatExportStreamWriter.Status.CANCELLING, writer.status(cancelOwner))
+        val competing = Offer("must not dispatch")
+        assertNull(writer.start(competing.claim) { error("Competing fixture opened") })
+        val cancelling = FutureTask { opener.signal.cancel() }
+        val cancelThread = Thread(cancelling, "fixture-open-cancellation").apply { isDaemon = true }
+        cancelThread.start()
+        try {
+            cancelling.get(5, TimeUnit.SECONDS)
+        } finally {
+            cancelThread.join(5000)
+            assertEquals(Thread.State.TERMINATED, cancelThread.state)
+        }
+        assertTrue(writer.awaitWorkerTermination(cancelOwner, 5000))
+        assertEquals(VisibleChatExportStreamWriter.Status.HELD, writer.status(cancelOwner))
+        assertNull(writer.takeRetired(cancelOwner))
+        assertNull(writer.start(competing.claim) { error("Unknown open slot released") })
+        provider.await(Scenario.CANCEL_OPEN) {
+            it.getString("state") == "CANCELLED_NO_DESCRIPTOR"
+        }
+        provider.retire(Scenario.CANCEL_OPEN)
+        // The provider's fixture-owned data is retired, while the client
+        // gate remains intentionally HELD until the owned test process exits.
+        assertEquals(VisibleChatExportStreamWriter.Status.HELD, writer.status(cancelOwner))
+    }
+}
