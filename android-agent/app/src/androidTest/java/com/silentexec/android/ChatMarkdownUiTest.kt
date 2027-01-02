@@ -1460,14 +1460,39 @@ class ChatMarkdownUiTest {
         try {
             lateinit var vm: SilentExecSessionViewModel
             var messageCount = -1
+            awaitUiFixtureOwner(inst, activity)
             inst.runOnMainSync {
                 vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+            }
+            val deadline = SystemClock.uptimeMillis() + 15_000
+            var historyReady = false
+            while (!historyReady && SystemClock.uptimeMillis() < deadline) {
+                inst.runOnMainSync { historyReady = vm.chatState.historyLoaded }
+                if (!historyReady) SystemClock.sleep(100)
+            }
+            assertTrue("Expected hydrated fixture Chat history", historyReady)
+            inst.runOnMainSync {
                 vm.uiState.showPermissionsHub = false
-                vm.uiState.activeTab = AgentTab.MODELS
-                vm.chatState.isAgentMode = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.chatState.chooseComposerMode(false)
                 vm.chatState.composerText = "Existing draft:"
                 messageCount = vm.chatState.messages.size
+                // Synthetic callback only: no permission request, recognizer start,
+                // recording or playback. Invoke the exact private overlay admission
+                // helper that normally follows the microphone permission check.
+                val open = MainActivity::class.java.getDeclaredMethod("openOwnedVoiceDraftOverlay")
+                    .apply { isAccessible = true }
+                activity.acceptVoiceTranscript("UNARMED-FIXTURE")
+                assertEquals("Existing draft:", vm.chatState.composerText)
+                assertTrue(open.invoke(activity) == true)
+                vm.chatState.composerText = "Replacement draft"
+                activity.acceptVoiceTranscript("STALE-FIXTURE")
+                assertEquals("Replacement draft", vm.chatState.composerText)
+                vm.chatState.composerText = "Existing draft:"
+                assertTrue(open.invoke(activity) == true)
                 activity.acceptVoiceTranscript("VOICE-FIXTURE-72")
+                activity.acceptVoiceTranscript("DUPLICATE-FIXTURE")
+                assertEquals("Existing draft: VOICE-FIXTURE-72", vm.chatState.composerText)
             }
             val node = awaitText(inst, context.packageName, "Existing draft: VOICE-FIXTURE-72")
             val field = generateSequence(node) { it.parent }.firstOrNull { it.isEditable }
