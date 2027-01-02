@@ -1,0 +1,236 @@
+package com.silentexec.android.ui
+
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Test-only stream ownership seam for one already-approved VisibleChatExport
+ * claim. It has no picker, URI, filesystem, provider, or application registration.
+ * A later SAF adapter must prove exact selected URI and open/retirement semantics.
+ */
+internal class VisibleChatExportStreamWriter(
+    private val monotonicNanos: () -> Long = System::nanoTime
+) {
+    // Only a qualified opener may report NotOpened: no stream/descriptor or
+    // pending operation was acquired. An exception is NOT such proof.
+    internal sealed class OpenResult {
+        object NotOpened : OpenResult()
+        class Opened(val stream: OutputStream) : OpenResult()
+    }
+
+    internal fun interface Opener {
+        fun open(): OpenResult
+    }
+
+    internal class Owner private constructor() {
+        companion object {
+            internal fun new(): Owner = Owner()
+        }
+    }
+
+    internal enum class Status { IGNORED, RUNNING, CANCELLING, RETIRED, HELD }
+
+    internal class Settlement internal constructor(
+        val ticket: VisibleChatExport.Ticket,
+        val result: VisibleChatExport.WriteResult
+    )
+
+    private sealed class WorkerResult {
+        object Held : WorkerResult()
+        class Retired(val result: VisibleChatExport.WriteResult) : WorkerResult()
+    }
+
+    private class Active(
+        val owner: Owner,
+        val ticket: VisibleChatExport.Ticket,
+        val startedAt: Long
+    ) {
+        val cancelled = AtomicBoolean(false)
+        lateinit var worker: Thread
+        @Volatile var result: WorkerResult? = null
+        // Retain the exact stream through an unconfirmed close. The gate
+        // does not retry close or let a successor operate on it.
+        @Volatile var stream: OutputStream? = null
+    }
+
+    private var active: Active? = null
+
+    private fun expired(job: Active): Boolean =
+        monotonicNanos() - job.startedAt >= DEADLINE_NANOS
+
+    private fun stopped(job: Active): Boolean {
+        if (expired(job)) job.cancelled.set(true)
+        return job.cancelled.get()
+    }
+
+    /**
+     * Admission is serialized without waiting for a provider operation. The
+     * actual worker owns the stream and closes it exactly once. There is no
+     * background retry or executor queue. A start failure retains the slot.
+     */
+    @Synchronized
+    fun start(claim: VisibleChatExport.WriteClaim, opener: Opener): Owner? {
+        if (active != null) return null
+        val owner = Owner.new()
+        val job = Active(owner, claim.ticket, monotonicNanos())
+        val worker = Thread({
+            try {
+                run(job, claim, opener)
+            } catch (_: Throwable) {
+                // Unknown interruption or unexpected failure cannot certify
+                // that an acquired resource has retired. No raw exception log.
+                job.result = WorkerResult.Held
+            }
+        }, "visible-export-fixture")
+        // This fixture cannot hold process termination hostage. It never
+        // claims cleanup merely because a process or UI lifecycle ends.
+        worker.isDaemon = true
+        job.worker = worker
+        active = job
+        try {
+            worker.start()
+        } catch (_: Throwable) {
+            job.result = WorkerResult.Held
+        }
+        return owner
+    }
+
+    @Synchronized
+    fun cancel(owner: Owner): Boolean {
+        val job = active ?: return false
+        if (job.owner !== owner) return false
+        job.cancelled.set(true)
+        return true
+    }
+
+    @Synchronized
+    fun status(owner: Owner): Status {
+        val job = active ?: return Status.IGNORED
+        if (job.owner !== owner) return Status.IGNORED
+        if (job.result === WorkerResult.Held) return Status.HELD
+        val cancelled = stopped(job)
+        if (job.worker.state == Thread.State.TERMINATED) {
+            return if (job.result is WorkerResult.Retired && job.stream == null) {
+                Status.RETIRED
+            } else Status.HELD
+        }
+        return if (cancelled) Status.CANCELLING else Status.RUNNING
+    }
+
+    // Test receipt can observe exact Java worker termination even for a
+    // quarantined resource; termination alone does not release the slot.
+    @Synchronized
+    fun workerTerminated(owner: Owner): Boolean =
+        active?.let { it.owner === owner && it.worker.state == Thread.State.TERMINATED } == true
+
+    // Test-only bounded join: capture exact worker under the gate, wait off
+    // the gate, then reprove exact owner and termination. No thread escapes.
+    fun awaitWorkerTermination(owner: Owner, timeoutMs: Long): Boolean {
+        if (timeoutMs !in 1L..5000L) return false
+        val job = synchronized(this) { active?.takeIf { it.owner === owner } } ?: return false
+        if (job.worker === Thread.currentThread()) return false
+        try {
+            job.worker.join(timeoutMs)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        }
+        return synchronized(this) {
+            active === job && job.owner === owner && job.worker.state == Thread.State.TERMINATED
+        }
+    }
+
+    /**
+     * Only the exact owner may take a result, once, after the actual Java
+     * worker terminates and local stream close/no-open is proved. The caller
+     * must pass this exact result to its original export's finishWrite and
+     * revalidate the current row; a stale UI must revoke that export.
+     */
+    @Synchronized
+    fun takeRetired(owner: Owner): Settlement? {
+        val job = active ?: return null
+        if (job.owner !== owner || job.worker.state != Thread.State.TERMINATED ||
+            job.stream != null
+        ) return null
+        val result = job.result as? WorkerResult.Retired ?: return null
+        val reported = if (stopped(job)) VisibleChatExport.WriteResult.Failed else result.result
+        active = null
+        return Settlement(job.ticket, reported)
+    }
+
+    private fun run(job: Active, claim: VisibleChatExport.WriteClaim, opener: Opener) {
+        // A revocation before the claim's byte handoff prevents opening.
+        // After takeBytes succeeds, a concurrent revocation may not prevent
+        // provider effects; the eventual adapter must also cancel this owner.
+        if (stopped(job)) {
+            job.result = WorkerResult.Retired(VisibleChatExport.WriteResult.Failed)
+            return
+        }
+        val bytes = claim.takeBytes()
+        if (bytes == null || bytes.size !in 1..VisibleChatExportSource.MAX_UTF8_BYTES ||
+            stopped(job)
+        ) {
+            job.result = WorkerResult.Retired(VisibleChatExport.WriteResult.Failed)
+            return
+        }
+
+        // An exception while opening is an unknown acquisition, never a proof
+        // of absence. The outer guard retains this job without a receipt.
+        val opened = opener.open()
+        if (opened === OpenResult.NotOpened) {
+            job.result = WorkerResult.Retired(VisibleChatExport.WriteResult.Failed)
+            return
+        }
+        val stream = (opened as OpenResult.Opened).stream
+        job.stream = stream
+        var writtenCount = 0
+        var writtenDigest: ByteArray? = null
+        var closed = false
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var offset = 0
+            while (offset < bytes.size && !stopped(job)) {
+                val count = minOf(CHUNK_BYTES, bytes.size - offset)
+                // OutputStream contract: return means full requested chunk,
+                // exception means its actual extent is unknown.
+                stream.write(bytes, offset, count)
+                digest.update(bytes, offset, count)
+                offset += count
+            }
+            if (offset == bytes.size && !stopped(job)) {
+                stream.flush()
+                if (!stopped(job)) {
+                    writtenCount = offset
+                    writtenDigest = digest.digest()
+                }
+            }
+        } catch (_: Throwable) {
+            writtenDigest = null
+        } finally {
+            // Never close from the canceller or retry an uncertain close.
+            try {
+                stream.close()
+                closed = true
+            } catch (_: Throwable) {
+                job.result = WorkerResult.Held
+            }
+        }
+        if (!closed) return
+        job.stream = null
+        val completedDigest = writtenDigest
+        job.result = WorkerResult.Retired(
+            if (!stopped(job) && completedDigest != null) {
+                VisibleChatExport.WriteResult.WrittenAndClosed(writtenCount, completedDigest)
+            } else VisibleChatExport.WriteResult.Failed
+        )
+    }
+
+    companion object {
+        internal const val CHUNK_BYTES = 8192
+        internal const val DEADLINE_NANOS = 15_000_000_000L
+        // Eventual application integration must use one process-owned gate.
+        // No production registration or caller exists in this fixture.
+        internal val process by lazy { VisibleChatExportStreamWriter() }
+    }
+}

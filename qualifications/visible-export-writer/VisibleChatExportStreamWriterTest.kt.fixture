@@ -1,0 +1,292 @@
+package com.silentexec.android.ui
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import org.junit.Assert.*
+import org.junit.Test
+
+class VisibleChatExportStreamWriterTest {
+    private class Offer(text: String) {
+        val export = VisibleChatExport()
+        val source = VisibleChatExportSource.fromRenderedMessage(
+            VisibleChatExportSource.Owner(), "fixture-session", 1,
+            ChatMessage(id = "fixture-answer", role = ChatRole.ASSISTANT, content = text),
+            visible = true
+        )
+        private val offered = requireNotNull(export.begin(source, VisibleChatExportFormat.TEXT))
+        val claim = (export.resolvePicker(offered.ticket,
+            VisibleChatExport.PickerResult.DOCUMENT_SELECTED, source)
+            as VisibleChatExport.Resolution.Ready).claim
+
+        fun finish(settlement: VisibleChatExportStreamWriter.Settlement): VisibleChatExport.Receipt {
+            assertSame(claim.ticket, settlement.ticket)
+            return export.finishWrite(settlement.ticket, settlement.result, source)
+        }
+    }
+
+    private class RecordingStream(
+        private val onWrite: (ByteArray, Int, Int) -> Unit = { _, _, _ -> },
+        private val onFlush: () -> Unit = {},
+        private val onClose: () -> Unit = {}
+    ) : OutputStream() {
+        val output = ByteArrayOutputStream()
+        val chunks = mutableListOf<Int>()
+        var flushes = 0
+        var closes = 0
+        override fun write(value: Int) = error("Unexpected single-byte writer")
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            chunks.add(length)
+            onWrite(bytes, offset, length)
+            output.write(bytes, offset, length)
+        }
+        override fun flush() { flushes++; onFlush() }
+        override fun close() { closes++; onClose() }
+    }
+
+    private class Fixture {
+        val clock = AtomicLong(10)
+        val writer = VisibleChatExportStreamWriter { clock.get() }
+        fun start(offer: Offer, stream: RecordingStream): VisibleChatExportStreamWriter.Owner =
+            requireNotNull(writer.start(offer.claim) {
+                VisibleChatExportStreamWriter.OpenResult.Opened(stream)
+            })
+        fun awaitWorker(owner: VisibleChatExportStreamWriter.Owner) {
+            assertTrue("Owned fixture worker did not terminate",
+                writer.awaitWorkerTermination(owner, 5000))
+        }
+        fun finish(offer: Offer, owner: VisibleChatExportStreamWriter.Owner): VisibleChatExport.Receipt {
+            awaitWorker(owner)
+            assertEquals(VisibleChatExportStreamWriter.Status.RETIRED, writer.status(owner))
+            return offer.finish(requireNotNull(writer.takeRetired(owner))).also {
+                assertNull(writer.takeRetired(owner))
+            }
+        }
+    }
+
+    private class Block {
+        private val entered = CountDownLatch(1)
+        private val release = CountDownLatch(1)
+        fun waitInsideWorker() {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS)) { "fixture release deadline" }
+        }
+        fun awaitEntered() = assertTrue("fixture did not enter", entered.await(5, TimeUnit.SECONDS))
+        fun release() = release.countDown()
+    }
+
+    @Test fun exact_utf8_chunks_and_close_before_report() {
+        val fixture = Fixture()
+        val text = "a".repeat(VisibleChatExportSource.MAX_UTF8_BYTES - 3) + "ع\n"
+        val bytes = text.toByteArray(StandardCharsets.UTF_8)
+        assertEquals(VisibleChatExportSource.MAX_UTF8_BYTES, bytes.size)
+        val offer = Offer(text)
+        val stream = RecordingStream()
+        val owner = fixture.start(offer, stream)
+        assertEquals(VisibleChatExport.Receipt.WRITE_REPORTED, fixture.finish(offer, owner))
+        assertArrayEquals(bytes, stream.output.toByteArray())
+        assertEquals(List(32) { 8192 }, stream.chunks)
+        assertEquals(1, stream.flushes)
+        assertEquals(1, stream.closes)
+    }
+
+    @Test fun non_ascii_markdown_and_final_partial_chunk_preserved() {
+        val fixture = Fixture()
+        val text = "## عنوان\n" + "ab".repeat(5000) + "🙂\n"
+        val offer = Offer(text)
+        val stream = RecordingStream()
+        val owner = fixture.start(offer, stream)
+        assertEquals(VisibleChatExport.Receipt.WRITE_REPORTED, fixture.finish(offer, owner))
+        assertArrayEquals(text.toByteArray(StandardCharsets.UTF_8), stream.output.toByteArray())
+        assertEquals(2, stream.chunks.size)
+        assertEquals(8192, stream.chunks.first())
+        assertTrue(stream.chunks.last() in 1..8191)
+        assertEquals(1, stream.closes)
+    }
+
+    @Test fun revoked_or_consumed_claim_cannot_open() {
+        val fixture = Fixture()
+        val revoked = Offer("revoked")
+        revoked.export.revoke()
+        val owner = requireNotNull(fixture.writer.start(revoked.claim) {
+            error("revoked claim opened")
+        })
+        assertEquals(VisibleChatExport.Receipt.STALE, fixture.finish(revoked, owner))
+
+        val offer = Offer("original")
+        val first = fixture.start(offer, RecordingStream())
+        assertEquals(VisibleChatExport.Receipt.WRITE_REPORTED, fixture.finish(offer, first))
+        val duplicate = requireNotNull(fixture.writer.start(offer.claim) {
+            error("consumed claim reopened")
+        })
+        fixture.awaitWorker(duplicate)
+        val settled = requireNotNull(fixture.writer.takeRetired(duplicate))
+        assertSame(offer.claim.ticket, settled.ticket)
+        assertSame(VisibleChatExport.WriteResult.Failed, settled.result)
+    }
+
+    @Test fun cancellation_during_open_holds_exact_slot_until_close_and_worker_exit() {
+        val fixture = Fixture()
+        val offer = Offer("do not dispatch after open returns")
+        val stream = RecordingStream()
+        val blocked = Block()
+        val owner = requireNotNull(fixture.writer.start(offer.claim) {
+            blocked.waitInsideWorker()
+            VisibleChatExportStreamWriter.OpenResult.Opened(stream)
+        })
+        try {
+            blocked.awaitEntered()
+            assertTrue(fixture.writer.cancel(owner))
+            assertEquals(VisibleChatExportStreamWriter.Status.CANCELLING, fixture.writer.status(owner))
+            assertNull(fixture.writer.takeRetired(owner))
+            assertNull(fixture.writer.start(Offer("competing").claim) { error("competing open") })
+            assertFalse(fixture.writer.workerTerminated(owner))
+        } finally {
+            blocked.release()
+            fixture.awaitWorker(owner)
+        }
+        assertEquals(VisibleChatExport.Receipt.FAILED, fixture.finish(offer, owner))
+        assertTrue(stream.chunks.isEmpty())
+        assertEquals(0, stream.flushes)
+        assertEquals(1, stream.closes)
+        val next = Offer("next explicit selection")
+        assertEquals(VisibleChatExport.Receipt.WRITE_REPORTED,
+            fixture.finish(next, fixture.start(next, RecordingStream())))
+    }
+
+    @Test fun cancellation_during_chunk_never_releases_or_closes_from_canceller() {
+        val fixture = Fixture()
+        val offer = Offer("b".repeat(20000))
+        val blocked = Block()
+        val stream = RecordingStream(onWrite = { _, _, _ -> blocked.waitInsideWorker() })
+        val owner = fixture.start(offer, stream)
+        try {
+            blocked.awaitEntered()
+            assertTrue(fixture.writer.cancel(owner))
+            assertNull(fixture.writer.takeRetired(owner))
+            assertEquals(0, stream.closes)
+            assertNull(fixture.writer.start(Offer("competing").claim) { error("competing open") })
+        } finally {
+            blocked.release()
+            fixture.awaitWorker(owner)
+        }
+        assertEquals(VisibleChatExport.Receipt.FAILED, fixture.finish(offer, owner))
+        assertEquals(listOf(8192), stream.chunks)
+        assertEquals(8192, stream.output.size())
+        assertEquals(1, stream.closes)
+    }
+
+    @Test fun deadline_during_close_retains_slot_and_suppresses_success() {
+        val fixture = Fixture()
+        val offer = Offer("written but not closed")
+        val blocked = Block()
+        val stream = RecordingStream(onClose = { blocked.waitInsideWorker() })
+        val owner = fixture.start(offer, stream)
+        try {
+            blocked.awaitEntered()
+            fixture.clock.addAndGet(VisibleChatExportStreamWriter.DEADLINE_NANOS)
+            assertEquals(VisibleChatExportStreamWriter.Status.CANCELLING, fixture.writer.status(owner))
+            assertNull(fixture.writer.takeRetired(owner))
+            assertNull(fixture.writer.start(Offer("competing").claim) { error("competing open") })
+            assertEquals(1, stream.closes)
+        } finally {
+            blocked.release()
+            fixture.awaitWorker(owner)
+        }
+        assertEquals(VisibleChatExport.Receipt.FAILED, fixture.finish(offer, owner))
+        assertEquals(1, stream.closes)
+        assertArrayEquals("written but not closed".toByteArray(), stream.output.toByteArray())
+    }
+
+    @Test fun expired_after_worker_exit_before_receipt_cannot_report_success() {
+        val fixture = Fixture()
+        val offer = Offer("closed before UI receipt")
+        val owner = fixture.start(offer, RecordingStream())
+        fixture.awaitWorker(owner)
+        fixture.clock.addAndGet(VisibleChatExportStreamWriter.DEADLINE_NANOS)
+        assertEquals(VisibleChatExport.Receipt.FAILED, fixture.finish(offer, owner))
+    }
+
+    @Test fun wrong_owner_neither_cancels_nor_retires() {
+        val fixture = Fixture()
+        val offer = Offer("right owner")
+        val right = fixture.start(offer, RecordingStream())
+        fixture.awaitWorker(right)
+        val wrong = VisibleChatExportStreamWriter.Owner.new()
+        assertFalse(fixture.writer.cancel(wrong))
+        assertEquals(VisibleChatExportStreamWriter.Status.IGNORED, fixture.writer.status(wrong))
+        assertNull(fixture.writer.takeRetired(wrong))
+        assertNull(fixture.writer.start(Offer("competing").claim) { error("competing open") })
+        assertEquals(VisibleChatExport.Receipt.WRITE_REPORTED, fixture.finish(offer, right))
+    }
+
+    @Test fun explicit_no_open_is_retired_failure_but_exception_holds() {
+        val fixture = Fixture()
+        val first = Offer("no resource")
+        val firstOwner = requireNotNull(fixture.writer.start(first.claim) {
+            VisibleChatExportStreamWriter.OpenResult.NotOpened
+        })
+        assertEquals(VisibleChatExport.Receipt.FAILED, fixture.finish(first, firstOwner))
+
+        val next = Offer("unknown open")
+        val nextOwner = requireNotNull(fixture.writer.start(next.claim) {
+            throw IOException("fixture private open failure")
+        })
+        fixture.awaitWorker(nextOwner)
+        assertEquals(VisibleChatExportStreamWriter.Status.HELD, fixture.writer.status(nextOwner))
+        assertNull(fixture.writer.takeRetired(nextOwner))
+        assertNull(fixture.writer.start(Offer("competing").claim) { error("competing open") })
+    }
+
+    @Test fun partial_write_failure_closes_once_no_success() {
+        val fixture = Fixture()
+        val offer = Offer("c".repeat(20000))
+        val stream = RecordingStream(onWrite = { _, offset, _ ->
+            if (offset != 0) throw IOException("fixture partial extent unknown")
+        })
+        val owner = fixture.start(offer, stream)
+        assertEquals(VisibleChatExport.Receipt.FAILED, fixture.finish(offer, owner))
+        assertEquals(8192, stream.output.size())
+        assertEquals(0, stream.flushes)
+        assertEquals(1, stream.closes)
+    }
+
+    @Test fun flush_failure_closes_once_no_success() {
+        val fixture = Fixture()
+        val offer = Offer("flush failure")
+        val stream = RecordingStream(onFlush = { throw IOException("fixture flush failed") })
+        val owner = fixture.start(offer, stream)
+        assertEquals(VisibleChatExport.Receipt.FAILED, fixture.finish(offer, owner))
+        assertEquals(1, stream.flushes)
+        assertEquals(1, stream.closes)
+    }
+
+    @Test fun uncertain_close_retains_slot_no_retry_or_receipt() {
+        val fixture = Fixture()
+        val offer = Offer("close uncertainty")
+        val stream = RecordingStream(onClose = { throw IOException("fixture close failed") })
+        val owner = fixture.start(offer, stream)
+        fixture.awaitWorker(owner)
+        assertEquals(VisibleChatExportStreamWriter.Status.HELD, fixture.writer.status(owner))
+        assertEquals(1, stream.closes)
+        assertTrue(fixture.writer.cancel(owner))
+        assertNull(fixture.writer.takeRetired(owner))
+        assertNull(fixture.writer.start(Offer("competing").claim) { error("competing open") })
+        assertEquals(1, stream.closes)
+    }
+
+    @Test fun successful_worker_receipt_can_still_be_revoked_by_render_owner() {
+        val fixture = Fixture()
+        val offer = Offer("old visible row")
+        val stream = RecordingStream()
+        val owner = fixture.start(offer, stream)
+        fixture.awaitWorker(owner)
+        offer.export.revoke()
+        assertEquals(VisibleChatExport.Receipt.STALE, fixture.finish(offer, owner))
+        assertArrayEquals("old visible row".toByteArray(), stream.output.toByteArray())
+    }
+}
