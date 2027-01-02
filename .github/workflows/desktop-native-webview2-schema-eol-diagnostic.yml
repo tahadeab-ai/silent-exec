@@ -1,0 +1,212 @@
+name: Desktop schema line ending diagnostic
+
+on:
+  push:
+    branches: ['qual/native-webview2-schema-eol-6530cfa8-v1']
+    paths: ['.github/workflows/desktop-native-webview2-schema-eol-diagnostic.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  schema-eol:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/native-webview2-schema-eol-6530cfa8-v1' && github.event.sender.login == 'tahadeab-ai' && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Admit exact owner branch and two known source blobs
+        id: source
+        shell: pwsh
+        run: |
+          $base = '6530cfa87d162efae02b3b8265309c85000e5b2a'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Exact head HOLD' }
+          $parents = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parents -cne "$head $base") { throw 'Exact parent HOLD' }
+          $tree = (git rev-parse "$base^{tree}").Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -cne 'd9cd92e87d3ca5320c34d8451c08a70572a43964') { throw 'Exact parent tree HOLD' }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+          if ($event['before'] -cne '0000000000000000000000000000000000000000' -or
+              $event['created'] -isnot [bool] -or !$event['created'] -or
+              $event['deleted'] -isnot [bool] -or $event['deleted'] -or
+              $event['forced'] -isnot [bool] -or $event['forced'] -or
+              $event['after'] -cne $head -or $event['ref'] -cne 'refs/heads/qual/native-webview2-schema-eol-6530cfa8-v1' -or
+              $event['sender']['login'] -cne 'tahadeab-ai' -or $event['sender']['id'] -ne 298242713 -or
+              $env:GITHUB_REPOSITORY -cne 'tahadeab-ai/silent-exec' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_WORKFLOW_SHA -cne $head -or
+              $env:GITHUB_WORKFLOW_REF -cne 'tahadeab-ai/silent-exec/.github/workflows/desktop-native-webview2-schema-eol-diagnostic.yml@refs/heads/qual/native-webview2-schema-eol-6530cfa8-v1') { throw 'First owner push HOLD' }
+          $delta = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $delta.Count -ne 1 -or $delta[0] -cne "A`t.github/workflows/desktop-native-webview2-schema-eol-diagnostic.yml") { throw 'Exact delta HOLD' }
+          foreach ($name in @('desktop-schema.json','windows-schema.json')) {
+            $file = "desktop-app/src-tauri/gen/schemas/$name"
+            $blob = (git rev-parse "HEAD:$file").Trim()
+            if ($LASTEXITCODE -ne 0 -or $blob -cne 'cc36defa36991d392abd66573edc7ce5fde4f8ff') { throw 'Known schema pin HOLD' }
+          }
+          git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked source HOLD' }
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Staged source HOLD' }
+          $status = @(git status --porcelain=v1 --untracked-files=all 2>$null)
+          if ($LASTEXITCODE -ne 0 -or $status.Count -ne 0) { throw 'Source status HOLD' }
+          Write-Output 'SILENTEXEC_SCHEMA_EOL_SOURCE_PASS'
+
+      - name: Reproduce exact LF rewrite in two owned synthetic Git repositories
+        shell: pwsh
+        run: |
+          @'
+          import hashlib, os, pathlib, stat, subprocess, tempfile
+          ROOT = pathlib.Path.cwd()
+          PATHS = tuple("desktop-app/src-tauri/gen/schemas/" + name
+                        for name in ("desktop-schema.json", "windows-schema.json"))
+          OID = b"cc36defa36991d392abd66573edc7ce5fde4f8ff"
+          CRLF_WARNINGS = {
+              ("warning: in the working copy of '" + path +
+               "', LF will be replaced by CRLF the next time Git touches it").encode("ascii")
+              for path in PATHS
+          }
+          stage = "GIT"
+          def need(ok):
+              if not ok:
+                  raise RuntimeError("SCHEMA_EOL_HOLD")
+          def git(cwd, args, env=None, data=None, known_warnings=False):
+              result = subprocess.run(["git", *args], cwd=cwd, env=env, input=data,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      shell=False, timeout=20, check=False)
+              need(len(result.stdout) <= 262144 and len(result.stderr) <= 4096)
+              warnings = result.stderr.splitlines()
+              need(not warnings or (known_warnings and len(warnings) <= 2 and
+                                    len(set(warnings)) == len(warnings) and
+                                    all(row in CRLF_WARNINGS for row in warnings)))
+              need(result.returncode == 0)
+              return result.stdout
+          def plain(file):
+              info = file.lstat()
+              need(stat.S_ISREG(info.st_mode) and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+              need(file.resolve(strict=True) == file)
+          def blob_hash(data):
+              return hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest().encode("ascii")
+          def env_for(autocrlf):
+              # Only synthetic process/config scope. No host or checkout config edits.
+              env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+              env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                         GIT_CONFIG_COUNT="3",
+                         GIT_CONFIG_KEY_0="core.autocrlf", GIT_CONFIG_VALUE_0=autocrlf,
+                         GIT_CONFIG_KEY_1="core.eol", GIT_CONFIG_VALUE_1="lf",
+                         GIT_CONFIG_KEY_2="commit.gpgsign", GIT_CONFIG_VALUE_2="false",
+                         GIT_AUTHOR_NAME="Synthetic Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                         GIT_COMMITTER_NAME="Synthetic Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid",
+                         GIT_AUTHOR_DATE="2026-01-01T00:00:00Z", GIT_COMMITTER_DATE="2026-01-01T00:00:00Z")
+              return env
+          def fixture(mode, canonical):
+              global stage
+              stage = "CRLF_INIT" if mode == "true" else "LF_INIT"
+              root = pathlib.Path(tempfile.mkdtemp(prefix="silentexec-schema-eol-", dir=os.environ["RUNNER_TEMP"])).resolve(strict=True)
+              info = root.lstat()
+              need(stat.S_ISDIR(info.st_mode) and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+              need(not any(root.iterdir()))
+              env = env_for(mode)
+              need(git(root, ["init", "--quiet", "--template="], env) == b"")
+              need(git(root, ["config", "--get", "core.autocrlf"], env).strip() == mode.encode("ascii"))
+              need(git(root, ["config", "--get", "core.eol"], env).strip() == b"lf")
+              need(git(root, ["hash-object", "-w", "--stdin"], env, canonical).strip() == OID)
+              for path in PATHS:
+                  need(git(root, ["update-index", "--add", "--cacheinfo", "100644," + OID.decode("ascii") + "," + path], env) == b"")
+              tree = git(root, ["write-tree"], env).strip().decode("ascii")
+              need(len(tree) == 40 and all(ch in "0123456789abcdef" for ch in tree))
+              commit = git(root, ["commit-tree", tree, "-m", "Synthetic schema EOL fixture"], env).strip().decode("ascii")
+              need(len(commit) == 40 and all(ch in "0123456789abcdef" for ch in commit))
+              need(git(root, ["update-ref", "HEAD", commit], env) == b"")
+              need(git(root, ["checkout-index", "--all", "--index"], env) == b"")
+              expected_checkout = canonical.replace(b"\n", b"\r\n") if mode == "true" else canonical
+              for path in PATHS:
+                  file = root / path
+                  plain(file)
+                  need(file.read_bytes() == expected_checkout)
+              need(git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], env) == b"")
+              print("SILENTEXEC_SCHEMA_EOL_FIXTURE_CHECKOUT " + ("CRLF_EXACT" if mode == "true" else "LF_EXACT"), flush=True)
+              stage = "CRLF_REWRITE" if mode == "true" else "LF_REWRITE"
+              for path in PATHS:
+                  file = root / path
+                  plain(file)
+                  # Emulates only the two exact raw-byte outputs, not Tauri execution.
+                  with file.open("r+b") as stream:
+                      stream.write(canonical)
+                      stream.truncate()
+                  plain(file)
+                  need(file.read_bytes() == canonical)
+              # Same order as the actual prehost guard: tracked and staged diff first.
+              need(git(root, ["diff", "--quiet"], env, known_warnings=True) == b"")
+              need(git(root, ["diff", "--cached", "--quiet"], env, known_warnings=True) == b"")
+              actual = git(root, ["-c", "core.quotepath=true", "status", "--porcelain=v1", "-z",
+                                  "--untracked-files=all"], env, known_warnings=True)
+              expected_status = b"".join(b" M " + path.encode("ascii") + b"\0" for path in PATHS) if mode == "true" else b""
+              need(actual == expected_status)
+              for path in PATHS:
+                  file = root / path
+                  plain(file)
+                  need(file.read_bytes() == canonical)
+                  need(git(root, ["hash-object", "--path=" + path, path], env, known_warnings=True).strip() == OID)
+                  need(git(root, ["hash-object", "--no-filters", path], env).strip() == OID)
+              need(git(root, ["ls-files", "-z"], env) == b"".join(path.encode("ascii") + b"\0" for path in PATHS))
+              need(git(root, ["rev-parse", "HEAD"], env).strip() == commit.encode("ascii"))
+              print("SILENTEXEC_SCHEMA_EOL_FIXTURE_REWRITE " +
+                    ("CRLF_MODE_DIFF_ZERO_STATUS_TWO_KNOWN" if mode == "true" else "LF_MODE_DIFF_ZERO_STATUS_ZERO"), flush=True)
+              return root, actual
+          def main():
+              global stage
+              need(git(ROOT, ["--version"]).strip() == b"git version 2.56.1.windows.2")
+              stage = "SOURCE_BLOBS"
+              data = []
+              original = []
+              for path in PATHS:
+                  raw = git(ROOT, ["cat-file", "blob", "HEAD:" + path])
+                  need(len(raw) == 120794 and raw.count(b"\n") == 2381 and b"\r" not in raw and blob_hash(raw) == OID)
+                  data.append(raw)
+                  file = ROOT / path
+                  plain(file)
+                  original.append(hashlib.sha256(file.read_bytes()).digest())
+              need(data[0] == data[1])
+              print("SILENTEXEC_SCHEMA_EOL_CANONICAL_TWO_IDENTICAL_LF_BLOBS", flush=True)
+              try:
+                  first, _ = fixture("true", data[0])
+                  second, _ = fixture("false", data[0])
+                  stage = "FINAL"
+                  need(first != second)
+              finally:
+                  previous_stage = stage
+                  stage = "FINAL_SOURCE_RAW"
+                  for path, before in zip(PATHS, original):
+                      file = ROOT / path
+                      plain(file)
+                      need(hashlib.sha256(file.read_bytes()).digest() == before)
+                  print("SILENTEXEC_SCHEMA_EOL_REAL_RAW_BYTES_UNCHANGED", flush=True)
+                  stage = previous_stage
+              print("SILENTEXEC_SCHEMA_EOL_SYNTHETIC_ONLY_NO_BUILD_NO_HOST", flush=True)
+          try:
+              main()
+          except Exception:
+              print("SILENTEXEC_SCHEMA_EOL_DIAGNOSTIC_HOLD STAGE=" + stage, flush=True)
+              raise SystemExit(1) from None
+          '@ | python -B -I -
+          if ($LASTEXITCODE -ne 0) { throw 'Schema EOL diagnostic HOLD' }
+
+      - name: Verify unchanged real checkout
+        if: always() && steps.source.outcome == 'success'
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or $LASTEXITCODE -ne 0) { throw 'Head HOLD' }
+          git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked source HOLD' }
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Staged source HOLD' }
+          $status = @(git status --porcelain=v1 --untracked-files=all 2>$null)
+          if ($LASTEXITCODE -ne 0 -or $status.Count -ne 0) { throw 'Source status HOLD' }
+          Write-Output 'SILENTEXEC_SCHEMA_EOL_FINAL_SOURCE_PASS'
