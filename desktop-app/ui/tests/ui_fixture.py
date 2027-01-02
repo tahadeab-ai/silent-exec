@@ -507,6 +507,70 @@ def review_ui_regressions(browser, url, http_route, websocket_route, errors):
         finally:
             context.close()
 
+    # An unavailable initial list must not orphan or silently transfer the
+    # unowned draft when the authoritative history later becomes available.
+    # Exercise both explicit creation modes after wide and compact navigation.
+    for temporary in (False, True):
+        context, page = open_page(fail_history=True)
+        try:
+            message = page.get_by_role("textbox", name="Message", exact=True)
+            history = page.locator(".chat-history-list")
+            reload_history = page.get_by_role("button", name="Reload history", exact=True)
+            expect(reload_history).to_be_visible()
+            expect(history.get_by_role("button")).to_have_count(0)
+            initial = "  Recovered unowned draft\nsecond line  "
+            message.fill(initial)
+            reload_history.click()
+            expect(reload_history).to_have_count(0)
+            unsaved = history.get_by_role("button", name="New conversation draft", exact=True)
+            expect(unsaved).to_have_attribute("aria-current", "true")
+            expect(message).to_have_value(initial)
+            first = history.get_by_role("button", name="Project discussion", exact=True)
+            second = history.get_by_role("button", name="مراجعة المشروع", exact=True)
+            first.click()
+            expect(message).to_have_value("")
+            message.fill("Independent saved-session draft")
+            second.click()
+            expect(message).to_have_value("")
+            unsaved.click()
+            expect(message).to_have_value(initial)
+            page.set_viewport_size({"width":NARROW[0],"height":NARROW[1]})
+            compact = page.get_by_role("combobox", name="Local conversations", exact=True)
+            expect(compact).to_be_visible()
+            expect(compact).to_have_value("")
+            compact.select_option("1")
+            expect(message).to_have_value("Independent saved-session draft")
+            compact.select_option("2")
+            expect(message).to_have_value("")
+            compact.select_option("")
+            expect(message).to_have_value(initial)
+            assert page.evaluate("window.__fixtureCalls.filter(c=>c==='local_chat_list').length") == 2
+            assert set(page.evaluate("window.__fixtureChatCalls.map(c=>c.cmd)")) <= {"local_chat_model_selected"}
+            assert page.evaluate("window.__fixtureStream.turns(1)") == 2
+            assert page.evaluate("window.__fixtureStream.turns(2)") == 2
+            page.set_viewport_size({"width":WIDE[0],"height":WIDE[1]})
+            start_label = "Temporary file chat" if temporary else "New conversation"
+            command = "local_chat_temporary_new" if temporary else "local_chat_new"
+            page.get_by_role("button", name=start_label, exact=True).click()
+            expected_label = "[Temporary] Untitled conversation" if temporary else "Untitled conversation"
+            created = history.get_by_role("button", name=expected_label, exact=True)
+            expect(created).to_have_attribute("aria-current", "true")
+            expect(unsaved).to_have_count(0)
+            expect(message).to_have_value(initial)
+            first.click()
+            expect(message).to_have_value("Independent saved-session draft")
+            second.click()
+            expect(message).to_have_value("")
+            created.click()
+            expect(message).to_have_value(initial)
+            commands = page.evaluate("window.__fixtureChatCalls.map(c=>c.cmd)")
+            assert [cmd for cmd in commands if cmd != "local_chat_model_selected"] == [command]
+            assert page.evaluate("window.__fixtureStream.turns(2**52)" if temporary else "window.__fixtureStream.turns(3)") == 0
+            checks.append("history-reload-unowned-draft-temporary" if temporary else "history-reload-unowned-draft-ordinary")
+            calls += page.evaluate("window.__fixtureCalls")
+        finally:
+            context.close()
+
     context,page = open_page(fail_history=True)
     try:
         warning=page.get_by_role("status").filter(has_text="Local history is not fully loaded.")
@@ -544,7 +608,7 @@ def review_ui_regressions(browser, url, http_route, websocket_route, errors):
         calls += page.evaluate("window.__fixtureCalls")
     finally:
         context.close()
-    assert len(checks)==5 and len(set(checks))==5
+    assert len(checks)==7 and len(set(checks))==7
     return checks,calls
 
 

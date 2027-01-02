@@ -128,6 +128,7 @@ export function ChatView({ model, isArabic }: Props) {
   const sendButton = useRef<HTMLButtonElement | null>(null);
   const draftKey = selected ?? 0;
   const draft = drafts[draftKey] ?? "";
+  const hasUnownedDraft = Boolean(drafts[0]);
   const setDraft = (value: string) => setDrafts((previous) => ({ ...previous, [draftKey]: value }));
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -182,7 +183,11 @@ export function ChatView({ model, isArabic }: Props) {
       const result = await tauriInvoke<LocalChatSession[]>("local_chat_list");
       setSessions(result);
       acknowledgeAuthoritativeReload(result);
-      setSelected((current) => result.some((item) => item.id === current) ? current : result[result.length - 1]?.id ?? null);
+      // The unowned composer is not part of any saved conversation. If
+      // history was unavailable when it was written, keep it selected on
+      // reload rather than attaching it to the newly discovered history.
+      setSelected((current) => current === null && Boolean(drafts[0])
+        ? null : result.some((item) => item.id === current) ? current : result[result.length - 1]?.id ?? null);
       setHistoryLoaded(true);
     } catch (err) {
       setError(String(err));
@@ -725,13 +730,20 @@ export function ChatView({ model, isArabic }: Props) {
           disabled={loading || busy || sessions.length === 0}
           value={selected ?? ""}
           onChange={(event) => {
+            if (event.target.value === "" && hasUnownedDraft) {
+              setSelected(null);
+              setError("");
+              return;
+            }
             const id = Number(event.target.value);
             if (!sessions.some((item) => item.id === id)) return;
             setSelected(id);
             setError("");
           }}
         >
-          {!selected && <option value="">{t("اختر محادثة", "Choose conversation")}</option>}
+          {hasUnownedDraft
+            ? <option value="">{t("مسودة محادثة جديدة", "New conversation draft")}</option>
+            : !selected && <option value="">{t("اختر محادثة", "Choose conversation")}</option>}
           {sessions.slice().reverse().map((item) => (
             <option key={item.id} value={item.id}>
               {item.temporary ? t("[مؤقتة] ", "[Temporary] ") : ""}{item.title || t("محادثة بدون عنوان", "Untitled conversation")}
@@ -739,6 +751,15 @@ export function ChatView({ model, isArabic }: Props) {
           ))}
         </select>
         <div className="chat-history-list space-y-1">
+        {hasUnownedDraft && sessions.length > 0 && (
+          <button type="button" disabled={loading || busy}
+            aria-current={selected === null ? "true" : undefined}
+            onClick={() => { setSelected(null); setError(""); }}
+            className={"w-full rounded-lg px-3 py-2 text-sm text-start truncate disabled:opacity-60 " +
+              (selected === null ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:bg-slate-800/50")}>
+            {t("مسودة محادثة جديدة", "New conversation draft")}
+          </button>
+        )}
         {sessions.slice().reverse().map((item) => (
           <button
             type="button"
