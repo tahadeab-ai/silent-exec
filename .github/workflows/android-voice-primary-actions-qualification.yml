@@ -1,0 +1,177 @@
+name: Android Voice primary ownership JVM qualification
+on:
+  push:
+    branches: ['qual/voice-primary-actions-844f5030-v2']
+    paths: ['.github/workflows/android-voice-primary-actions-qualification.yml']
+permissions:
+  contents: read
+concurrency:
+  group: voice-primary-actions-844f5030-v2
+  cancel-in-progress: false
+jobs:
+  voice-primary:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/voice-primary-actions-844f5030-v2' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact first owner branch and all source carriers
+        id: initial
+        shell: bash
+        run: |
+          set -euo pipefail
+          harness="$GITHUB_WORKSPACE/qualifications/voice-primary-actions-v2/qualify.py"
+          python3 -B -I - "$harness" <<'PY'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          def need(ok):
+              if not ok: raise RuntimeError("VOICE_PRIMARY_HARNESS_HOLD")
+          def identity(s):
+              return (s.st_dev,s.st_ino,s.st_uid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+          before=p.lstat()
+          need(p.is_absolute() and p.resolve(strict=True)==p and stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1 and before.st_size==31851)
+          fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+          with os.fdopen(fd,"rb") as f:
+              need(identity(os.fstat(f.fileno()))==identity(before))
+              raw=f.read(31852)
+              need(len(raw)==31851 and hashlib.sha256(raw).hexdigest()=="565c8dbb15accf9e0274fb3778c606a18ce3d4b67ac7f26065e9c9c45661006f" and identity(os.fstat(f.fileno()))==identity(before)==identity(p.lstat()))
+          PY
+          python3 -B -I "$harness" initial
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Stage only exact twelve reviewed sources in fresh private checkout
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          harness="$GITHUB_WORKSPACE/qualifications/voice-primary-actions-v2/qualify.py"
+          python3 -B -I - "$harness" <<'PY'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          def need(ok):
+              if not ok: raise RuntimeError("VOICE_PRIMARY_HARNESS_HOLD")
+          def identity(s):
+              return (s.st_dev,s.st_ino,s.st_uid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+          before=p.lstat()
+          need(p.is_absolute() and p.resolve(strict=True)==p and stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1 and before.st_size==31851)
+          fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+          with os.fdopen(fd,"rb") as f:
+              need(identity(os.fstat(f.fileno()))==identity(before))
+              raw=f.read(31852)
+              need(len(raw)==31851 and hashlib.sha256(raw).hexdigest()=="565c8dbb15accf9e0274fb3778c606a18ce3d4b67ac7f26065e9c9c45661006f" and identity(os.fstat(f.fileno()))==identity(before)==identity(p.lstat()))
+          PY
+          runner_temp="$(realpath -e -- "$RUNNER_TEMP")"
+          root="$(mktemp -d "$runner_temp/voice-primary-actions.XXXXXXXX")"
+          test -d "$root"
+          test ! -L "$root"
+          test "$(stat -c '%a' "$root")" = 700
+          export VOICE_PRIMARY_STAGE_ROOT="$root"
+          printf 'VOICE_PRIMARY_STAGE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          mkdir -- "$root/gradle-home" "$root/project-cache" "$root/kotlin-cache" "$root/java-tmp"
+          test ! -e "$root/stage"
+          test ! -L "$root/stage"
+          GIT_LFS_SKIP_SMUDGE=1 git -c core.hooksPath=/dev/null worktree add --detach "$root/stage" "$GITHUB_SHA"
+          python3 -B -I "$harness" stage
+      - name: Run exact eight model-free Voice JVM classes
+        id: tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${ANDROID_KEYSTORE_PATH:-}"
+          test -z "${ANDROID_KEYSTORE_PASSWORD:-}"
+          test -z "${ANDROID_KEY_ALIAS:-}"
+          test -z "${ANDROID_KEY_PASSWORD:-}"
+          harness="$GITHUB_WORKSPACE/qualifications/voice-primary-actions-v2/qualify.py"
+          python3 -B -I - "$harness" <<'PY'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          def need(ok):
+              if not ok: raise RuntimeError("VOICE_PRIMARY_HARNESS_HOLD")
+          def identity(s):
+              return (s.st_dev,s.st_ino,s.st_uid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+          before=p.lstat()
+          need(p.is_absolute() and p.resolve(strict=True)==p and stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1 and before.st_size==31851)
+          fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+          with os.fdopen(fd,"rb") as f:
+              need(identity(os.fstat(f.fileno()))==identity(before))
+              raw=f.read(31852)
+              need(len(raw)==31851 and hashlib.sha256(raw).hexdigest()=="565c8dbb15accf9e0274fb3778c606a18ce3d4b67ac7f26065e9c9c45661006f" and identity(os.fstat(f.fileno()))==identity(before)==identity(p.lstat()))
+          PY
+          python3 -B -I "$harness" pre
+          root="$VOICE_PRIMARY_STAGE_ROOT"
+          export GRADLE_USER_HOME="$root/gradle-home"
+          export TMPDIR="$root/java-tmp"
+          cd "$root/stage/android-agent"
+          timeout --signal=TERM --kill-after=30s 900s bash ./gradlew :app:testDebugUnitTest \
+            --init-script "$root/test-graph.gradle" \
+            --tests 'com.silentexec.android.voice.VoicePrimaryActionFenceTest' \
+            --tests 'com.silentexec.android.voice.VoicePrimaryActionSourceContractTest' \
+            --tests 'com.silentexec.android.ui.VoiceDraftOwnershipTest' \
+            --tests 'com.silentexec.android.MicrophonePermissionSourceContractTest' \
+            --tests 'com.silentexec.android.VoiceCaptureFenceTest' \
+            --tests 'com.silentexec.android.voice.LocalPlaybackSessionTest' \
+            --tests 'com.silentexec.android.voice.VoiceCapabilityDiagnosticsTest' \
+            --tests 'com.silentexec.android.V590VoiceAndUiTest' \
+            --no-daemon --console=plain --no-build-cache --no-configuration-cache \
+            --project-cache-dir "$root/project-cache" \
+            -Pkotlin.project.persistent.dir="$root/kotlin-cache" \
+            -Pkotlin.compiler.execution.strategy=in-process -Pandroid.builder.sdkDownload=false
+          cd "$GITHUB_WORKSPACE"
+          harness="$GITHUB_WORKSPACE/qualifications/voice-primary-actions-v2/qualify.py"
+          python3 -B -I - "$harness" <<'PY'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          def need(ok):
+              if not ok: raise RuntimeError("VOICE_PRIMARY_HARNESS_HOLD")
+          def identity(s):
+              return (s.st_dev,s.st_ino,s.st_uid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+          before=p.lstat()
+          need(p.is_absolute() and p.resolve(strict=True)==p and stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1 and before.st_size==31851)
+          fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+          with os.fdopen(fd,"rb") as f:
+              need(identity(os.fstat(f.fileno()))==identity(before))
+              raw=f.read(31852)
+              need(len(raw)==31851 and hashlib.sha256(raw).hexdigest()=="565c8dbb15accf9e0274fb3778c606a18ce3d4b67ac7f26065e9c9c45661006f" and identity(os.fstat(f.fileno()))==identity(before)==identity(p.lstat()))
+          PY
+          python3 -B -I "$harness" results
+      - name: Reprove primary source and exact staged scope even on failure
+        id: final
+        if: always() && steps.initial.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          harness="$GITHUB_WORKSPACE/qualifications/voice-primary-actions-v2/qualify.py"
+          python3 -B -I - "$harness" <<'PY'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          def need(ok):
+              if not ok: raise RuntimeError("VOICE_PRIMARY_HARNESS_HOLD")
+          def identity(s):
+              return (s.st_dev,s.st_ino,s.st_uid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+          before=p.lstat()
+          need(p.is_absolute() and p.resolve(strict=True)==p and stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1 and before.st_size==31851)
+          fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+          with os.fdopen(fd,"rb") as f:
+              need(identity(os.fstat(f.fileno()))==identity(before))
+              raw=f.read(31852)
+              need(len(raw)==31851 and hashlib.sha256(raw).hexdigest()=="565c8dbb15accf9e0274fb3778c606a18ce3d4b67ac7f26065e9c9c45661006f" and identity(os.fstat(f.fileno()))==identity(before)==identity(p.lstat()))
+          PY
+          python3 -B -I "$harness" final
+      - name: Terminal focused JVM qualification
+        if: steps.tests.outcome == 'success' && steps.final.outcome == 'success'
+        shell: bash
+        run: |
+          echo "VOICE_PRIMARY_QUALIFICATION_PASS actual_jvm=51 graph=34 no_apk=1 no_native=1 no_audio=1 no_agent=1 instrumentation_source_only=1"
