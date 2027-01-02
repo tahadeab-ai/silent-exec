@@ -29,6 +29,7 @@ internal class VoiceDraftScope private constructor(
 /** One overlay's draft ownership, in addition to the controller's capture callback token. */
 internal class VoiceDraftFence {
     private var origin: VoiceDraftScope? = null
+    private var originIdentity: Any? = null
     var isForeground: Boolean = false
         private set
 
@@ -42,17 +43,27 @@ internal class VoiceDraftFence {
     fun arm(scope: VoiceDraftScope?): Boolean {
         if (!isForeground || scope == null || origin != null) return false
         origin = scope
+        originIdentity = Any()
         return true
+    }
+
+    /** Read-only exact origin proof for the current overlay, without consuming the transcript. */
+    fun currentOrigin(current: VoiceDraftScope?): Any? {
+        val expected = origin ?: return null
+        return originIdentity.takeIf { isForeground && current != null && expected.matches(current) }
     }
 
     /** Consume even on refusal; never retain a stale draft for a later callback. */
     fun consume(current: VoiceDraftScope?, overlayOpen: Boolean): Boolean {
         val expected = origin
-        origin = null
+        revoke()
         return isForeground && overlayOpen && expected != null && current != null && expected.matches(current)
     }
 
-    fun revoke() { origin = null }
+    fun revoke() {
+        origin = null
+        originIdentity = null
+    }
 }
 
 /** The mic belongs to the rendered Chat destination, not whichever screen a delayed click finds. */

@@ -50,6 +50,8 @@ internal class LocalPlaybackSession {
         return true
     }
 
+    internal fun currentIdentity(): String? = fence.currentIdentity()
+
     fun cancel() = fence.cancel()
 
     fun destroy() {
