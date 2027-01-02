@@ -466,8 +466,16 @@ mod tests {
         assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
         let child = home.join("child");
         fs::create_dir(&child).unwrap();
-        let alias = child.join("..");
-        let alias_root = alias.join(".config").join("silent-exec");
+        // canonicalize() produces a Windows verbatim prefix. PathBuf::join
+        // normalizes parent components on that prefix, so construct literal
+        // paths as OS strings and prove the alias survives into admission.
+        let mut alias_os = child.as_os_str().to_os_string();
+        alias_os.push(r"\..");
+        let alias = std::path::PathBuf::from(alias_os.clone());
+        alias_os.push(r"\.config\silent-exec");
+        let alias_root = std::path::PathBuf::from(alias_os);
+        assert!(alias.components().any(|part| part == std::path::Component::ParentDir));
+        assert!(alias_root.components().any(|part| part == std::path::Component::ParentDir));
         assert!(HistoryWriter::acquire_with_fallback(&alias_root, Some(&alias)).is_err());
         assert!(!home.join(".config").exists());
         fs::remove_dir(child).unwrap();

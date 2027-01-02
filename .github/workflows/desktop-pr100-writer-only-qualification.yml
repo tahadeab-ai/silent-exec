@@ -1,0 +1,185 @@
+name: Desktop PR100 exact writer-only correction
+on:
+  push:
+    branches: ['qualify/desktop-pr100-writer-9e55563a-v3']
+    paths: ['.github/workflows/desktop-pr100-writer-only-qualification.yml']
+permissions:
+  contents: read
+concurrency:
+  group: desktop-pr100-writer-only-9e55563a-v3
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 2
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+jobs:
+  writer:
+    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qualify/desktop-pr100-writer-9e55563a-v3' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.run_attempt == '1' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact branch without persisted credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact first-push and clean source
+        id: initial
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard INITIAL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '22.24.0'
+          architecture: x64
+          package-manager-cache: false
+      - name: Install pinned Rust MSVC toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version=rustc +1.101.0-x86_64-pc-windows-msvc --version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'rustc 1.101.0 (4fe83d837 2026-12-22)') { throw 'RUST_VERSION_HOLD' }
+      - name: Source clean before locked npm
+        id: pre_npm
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard PRE_NPM
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install locked UI dependency set
+        id: npm_ci
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source hygiene after npm ci
+        id: post_npm
+        if: always() && steps.initial.outcome == 'success' && steps.npm_ci.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard POST_NPM_CI
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build locked UI for Tauri frontend asset compile
+        id: ui_build
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source hygiene after UI build
+        id: post_ui
+        if: always() && steps.initial.outcome == 'success' && steps.ui_build.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard POST_UI_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source clean before native compile
+        id: pre_native
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard PRE_NATIVE_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile only exact locked native writer test target
+        id: native_build
+        shell: pwsh
+        run: |
+          cargo +1.101.0-x86_64-pc-windows-msvc test --color never --locked --no-run --manifest-path desktop-app/src-tauri/Cargo.toml --bin silent-exec-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source hygiene after native compile
+        id: post_native
+        if: always() && steps.initial.outcome == 'success' && steps.native_build.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard POST_NATIVE_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Source clean before writer test suite
+        id: pre_writer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard PRE_WRITER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run exactly six writer tests and one ignored child fixture
+        id: writer_suite
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($name in @('SILENTEXEC_TEST_LOCK_PATH','SILENTEXEC_TEST_LOCK_EXPECT','SILENTEXEC_CHAT_LOCK_FIXTURE_DIR','SILENTEXEC_CHAT_LOCK_FIXTURE_EXPECT')) {
+            if (Test-Path ("Env:" + $name)) { throw "AMBIENT_FIXTURE_ENV_HOLD" }
+          }
+          function Run-ExactSuite($label, $manifest, $argsForCargo, $expected, $expectedIgnored, $argsForHarness) {
+            $lines = @()
+            cargo +1.101.0-x86_64-pc-windows-msvc test --color never --locked --manifest-path $manifest @argsForCargo -- --test-threads=1 @argsForHarness | Tee-Object -Variable lines
+            if ($LASTEXITCODE -ne 0) { throw "NATIVE_SUITE_EXIT_HOLD_$label" }
+            $passed = @()
+            $ignored = @()
+            $summaries = @()
+            foreach ($line in @($lines)) {
+              if ($line -match '^test ([A-Za-z0-9_:]+) \.\.\. ok$') { $passed += $Matches[1] }
+              elseif ($line -match '^test ([A-Za-z0-9_:]+) \.\.\. ignored(?:, Only the exact owned synthetic parent launches this child)?$') { $ignored += $Matches[1] }
+              elseif ($line -match '^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; \d+ measured; \d+ filtered out; finished in [0-9.]+s$') {
+                $summaries += [pscustomobject]@{Passed=[int]$Matches[1];Ignored=[int]$Matches[2]}
+              }
+              elseif ($line -match '^test (?!result:)' -or $line -match '^test result:') { throw "NATIVE_UNKNOWN_TEST_ROW_HOLD_$label" }
+            }
+            if ($passed.Count -ne $expected.Count -or $ignored.Count -ne $expectedIgnored.Count -or $summaries.Count -ne 1) { throw "NATIVE_COUNT_HOLD_$label" }
+            if ((($passed | Sort-Object) -join '|') -cne (($expected | Sort-Object) -join '|') -or (($ignored | Sort-Object) -join '|') -cne (($expectedIgnored | Sort-Object) -join '|')) { throw "NATIVE_NAMES_HOLD_$label" }
+            if ($summaries[0].Passed -ne $expected.Count -or $summaries[0].Ignored -ne $expectedIgnored.Count) { throw "NATIVE_SUMMARY_HOLD_$label" }
+            Write-Output "DESKTOP_PR100_WRITER_${label}_PASS count=$($passed.Count) ignored=$($ignored.Count)"
+          }
+          Run-ExactSuite 'WRITER' 'desktop-app/src-tauri/Cargo.toml' @('--bin','silent-exec-desktop','history_writer::tests') @('history_writer::tests::independent_process_writer_is_denied_then_reopens_without_deleting_lock','history_writer::tests::fallback_drive_classification_requires_fixed_and_rejects_unc_without_os_probe','history_writer::tests::missing_exact_fallback_parent_creates_only_fixed_directory_and_exclusive_writer','history_writer::tests::existing_plain_fallback_parent_preserves_unrelated_file','history_writer::tests::missing_unapproved_ancestor_and_nonplain_parent_are_not_created_or_removed','history_writer::tests::startup_refusal_copy_is_fixed_bilingual_and_non_sensitive') @('history_writer::tests::exact_history_writer_child') @()
+      - name: Source hygiene after writer test suite
+        id: post_writer
+        if: always() && steps.initial.outcome == 'success' && steps.writer_suite.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard POST_WRITER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Final exact source and locks gate, no cleanup
+        id: final_guard
+        if: always() && steps.initial.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $guard='desktop-app/tests/pr100_writer_qualification_guard.py'
+          $blob=git hash-object --no-filters $guard
+          if ($LASTEXITCODE -ne 0 -or $blob -cne '7cfeb45579e04e660ace6db866459f66029099f3') { throw 'GUARD_PIN_HOLD' }
+          python -I -B $guard FINAL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
