@@ -247,6 +247,7 @@ class MainActivity : AppCompatActivity() {
     }
     private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var voiceController: VoiceController? = null
+    private val voiceDraftFence = VoiceDraftFence()
     private var cloudAttachmentConfirmation: AlertDialog? = null
     private var incomingReviewDialog: AlertDialog? = null
     private var historyRecoveryConfirmation: AlertDialog? = null
@@ -412,8 +413,44 @@ class MainActivity : AppCompatActivity() {
         uiState.notificationsEnabled = granted
     }
 
-    /** A final recognition result is draft input, never a chat submission or a task command. */
+    private fun ownsVoiceDraftActivity(): Boolean =
+        voiceDraftFence.isForeground && ownedActivityInitialized && !isDestroyed && !isFinishing &&
+            activeInstance === this && sessionVm.hasRuntimeAdmission()
+
+    private fun currentVoiceDraftScope(): VoiceDraftScope? =
+        if (ownsVoiceDraftActivity()) VoiceDraftScope.from(chatState, uiState.activeTab, localLaunchMutationRevision)
+        else null
+
+    /** Called only after the existing microphone permission gate; this does not start audio. */
+    private fun openOwnedVoiceDraftOverlay(): Boolean {
+        val controller = voiceController ?: return false
+        if (controller.state.isOverlayOpen || !voiceDraftFence.arm(currentVoiceDraftScope())) return false
+        controller.state.isOverlayOpen = true
+        return true
+    }
+
+    private fun closeOwnedVoiceDraftOverlay() {
+        voiceDraftFence.revoke()
+        voiceController?.state?.isOverlayOpen = false
+    }
+
+    private fun voiceDraftNotice() {
+        Toast.makeText(this,
+            if (uiState.isArabic) "تغيّرت المحادثة أو المسودة. احتُفظ بمسودتك؛ افتح المحادثة المطلوبة وابدأ إملاءً جديدًا."
+            else "The chat or draft changed. Your draft is unchanged; open the intended chat and start dictating again.",
+            Toast.LENGTH_LONG).show()
+    }
+
+    /** A final recognition result is draft input only, bound to the original live Chat draft. */
     internal fun acceptVoiceTranscript(transcript: String) {
+        val controller = voiceController ?: return
+        if (!voiceDraftFence.consume(currentVoiceDraftScope(), controller.state.isOverlayOpen)) {
+            if (ownsVoiceDraftActivity() && controller.state.isOverlayOpen) {
+                closeOwnedVoiceDraftOverlay()
+                voiceDraftNotice()
+            }
+            return
+        }
         beforeLocalLaunchScopeMutation()
         val before = chatState.composerText
         if (voiceDraftWouldExceedLimit(before, transcript)) {
@@ -421,8 +458,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             chatState.acceptComposerText(com.silentexec.android.voice.appendVoiceDraft(before, transcript))
         }
-        uiState.activeTab = AgentTab.CHAT
-        voiceController?.state?.isOverlayOpen = false
+        closeOwnedVoiceDraftOverlay()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -799,6 +835,7 @@ class MainActivity : AppCompatActivity() {
                         else if (appUpdateAutomatic) appUpdateJob?.cancel()
                     },
                     voiceController = voiceController,
+                    onVoiceClose = ::closeOwnedVoiceDraftOverlay,
                     onReadAloud = { text -> voiceController?.speak(text) }
                 )
             }
@@ -835,6 +872,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPostResume() {
         super.onPostResume()
+        voiceDraftFence.enterForeground()
         incomingReviewForeground = true
         showIncomingReview()
     }
@@ -893,6 +931,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        voiceDraftFence.leaveForeground()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         // Remove only the foreground presentation; leaving the app does not decide the pending action.
@@ -949,6 +988,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        voiceDraftFence.leaveForeground()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
@@ -2301,15 +2341,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVoiceButtonClicked() {
+        if (!ownsVoiceDraftActivity() || voiceController?.state?.isOverlayOpen == true) return
         beforeLocalLaunchScopeMutation()
+        if (currentVoiceDraftScope() == null) {
+            voiceDraftNotice()
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        voiceController?.let { vc ->
-            vc.state.isOverlayOpen = true
-            vc.startListening(uiState.isArabic)
-        }
+        if (openOwnedVoiceDraftOverlay()) voiceController?.startListening(uiState.isArabic)
     }
 
     private fun selectPreset(preset: ProviderPreset) {
@@ -4126,6 +4168,7 @@ private fun SilentExecApp(
     onCancelUpdate: () -> Unit,
     onToggleAutoUpdateDiscovery: (Boolean) -> Unit,
     voiceController: VoiceController? = null,
+    onVoiceClose: () -> Unit,
     onReadAloud: (String) -> Unit = {},
     onSendComposerGoal: (String) -> Boolean = onSendGoal,
     onBeforeScopeMutation: () -> Unit = {}
@@ -4357,7 +4400,7 @@ private fun SilentExecApp(
             voiceController = voiceController,
             isArabic = ar,
             allowSettingsSheet = foregroundPrompt == null,
-            onClose = { voiceController.state.isOverlayOpen = false }
+            onClose = onVoiceClose
         )
     }
     // The shared Chat/Agent shell owns exactly one foreground approval presentation.

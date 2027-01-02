@@ -1,0 +1,103 @@
+name: Android voice draft ownership JVM qualification
+on:
+  push:
+    branches: ['qual/voice-draft-owner-9e8dfde5-v2']
+    paths: ['.github/workflows/android-voice-draft-owner-qualification.yml']
+permissions:
+  contents: read
+concurrency:
+  group: voice-draft-owner-9e8dfde5-v2
+  cancel-in-progress: false
+jobs:
+  draft-ownership:
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/voice-draft-owner-9e8dfde5-v2' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require exact direct-parent source and first owner push
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -I - <<'PY'
+          import json,os,subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          def need(ok):
+              if not ok: raise RuntimeError("Voice draft ownership exact source HOLD")
+          base="9e8dfde503851a7bd516aa55f0e9b18fe6cafc65"
+          branch="refs/heads/qual/voice-draft-owner-9e8dfde5-v2"
+          workflow=".github/workflows/android-voice-draft-owner-qualification.yml"
+          head=git("rev-parse","HEAD")
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1",head)==f"{head} {base}")
+          need(event.get("before")=="0"*40 and event.get("after")==head and event.get("created") is True and event.get("deleted") is False and event.get("ref")==branch)
+          need(event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
+          need(os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]=="tahadeab-ai/silent-exec/"+workflow+"@"+branch)
+          delta={"android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"M","android-agent/app/src/main/java/com/silentexec/android/ui/VoiceDraftOwnership.kt":"A","android-agent/app/src/test/java/com/silentexec/android/ui/VoiceDraftOwnershipTest.kt":"A","android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt":"M","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"M",".github/workflows/android-voice-draft-owner-qualification.yml":"A"}
+          before={"android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt":"dc1f037ed60602c933bb3396bc0d170fb67b9d4a","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d"}
+          after={"android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"fdf339aa01f7ded68a462395d85846bd7cf012ec","android-agent/app/src/main/java/com/silentexec/android/ui/VoiceDraftOwnership.kt":"1c49952d466a8719ed7301912367a5474830912e","android-agent/app/src/test/java/com/silentexec/android/ui/VoiceDraftOwnershipTest.kt":"c881c5d59a16af507bcf64fde0767ed6017fda5e","android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt":"0088d6ea1041374b8b2ed45b751803ad58fe0797","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"19a78452a50de37493d87fec1e9d4ede65700a20"}
+          pins={"android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/androidTest/java/com/silentexec/android/voice/LocalSpeechCapabilityFixtureTest.kt":"bef4f4260e9078a3b10a3546702800f8d277ed79","android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt":"40b0b22e230e8a10ab0eb1f66b6623c8a7a514eb","android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt":"64dc0b4da2ff9ddad470882477e0c2b9f01cc9ce","android-agent/app/src/main/java/com/silentexec/android/ui/VoiceInputHelper.kt":"7f18bc90d58c91098b622d54d742dc44986d6df6","android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt":"f1701af926f2f456a33b79fc5bce4d2c6503252b","android-agent/app/src/main/java/com/silentexec/android/voice/LocalPlaybackSession.kt":"3a55680a65a8cbcd642a93aa03c1b895a493b889","android-agent/app/src/main/java/com/silentexec/android/voice/LocalSpeechRuntime.kt":"314b50fbff25817681e225c8551b79fa379574ee","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt":"38cccee15130bd13181732b04c6f3c83179bfbfd","android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt":"6427b4b454a5de6d3ec803dee5149c0995e6f7cf","android-agent/app/src/test/java/com/silentexec/android/ui/AttachmentDraftScopeTest.kt":"b595910579a5725490b87cb8290d071feff7f545","android-agent/app/src/test/java/com/silentexec/android/ui/ComposerAdmissionTest.kt":"345fc6566af197cc1a9584a2f2b7c0000db81864","android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt":"ec1a3fd84fbcc6d60fed5128a85dc7e2e25ec6b7","android-agent/app/src/test/java/com/silentexec/android/voice/LocalPlaybackSessionTest.kt":"492d3e632fda39283f16ab9f49ae9de36c50bc56","android-agent/app/src/test/java/com/silentexec/android/voice/VoiceCapabilityDiagnosticsTest.kt":"f8e4c345ef6239b9a115fbcf66081faf8678f0d5","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt":"bfa06c86ca86e3a8626f93935231ed6c84bf05b6","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189"}
+          need(len(delta)==6 and len(before)==3 and len(after)==5 and len(pins)==23)
+          need(sorted(git("diff","--name-status","--no-renames",base,head).splitlines())==sorted(f"{status}\t{path}" for path,status in delta.items()))
+          for path,status in delta.items():
+              if status=="A": need(not git("ls-tree",base,"--",path))
+              else: need(git("rev-parse",base+":"+path)==before[path])
+          for path,digest in pins.items(): need(git("rev-parse",base+":"+path)==digest)
+          for path,digest in {**after,**pins}.items():
+              p=Path(path)
+              need(p.is_file() and not p.is_symlink() and git("rev-parse",head+":"+path)==digest and git("hash-object","--no-filters",path)==digest)
+          need(Path(workflow).is_file() and not Path(workflow).is_symlink() and git("hash-object","--no-filters",workflow)==git("rev-parse",head+":"+workflow))
+          need(not git("status","--porcelain"))
+          print("VOICE_DRAFT_OWNER_EXACT_SOURCE_PASS delta=6 pins=28")
+          PY
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-read-only: true
+      - name: Run only the ten exact draft ownership JVM tests
+        shell: bash
+        working-directory: android-agent
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${ANDROID_KEYSTORE_PATH:-}"
+          test ! -e app/build/test-results/testDebugUnitTest
+          test ! -d app/build/outputs/apk
+          timeout --signal=TERM --kill-after=30s 720s bash ./gradlew :app:testDebugUnitTest --tests 'com.silentexec.android.ui.VoiceDraftOwnershipTest' --no-daemon --console=plain
+          python3 -B -I - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          cls="com.silentexec.android.ui.VoiceDraftOwnershipTest"
+          expected=["matchingOwnerConsumesExactlyOnce","missingClosedOrRevokedOwnerCannotDeliver","editedDraftDeniesAndCannotResumeOldOwner","sameTextAfterEditingStillRequiresFreshRevision","sessionRoundTripInvalidatesSameDraftAndRevision","historyClearAttemptInvalidatesOriginalScopeEvenOnFailure","unhydratedOrIneligibleConversationCannotArm","attachmentChangesDenyEvenWithUnchangedText","pauseRevokesAndLateCallbacksCannotRearmUntilForegroundReturns","staleRenderedVoiceClickCannotRequestPermissionOrOpenAnotherChat"]
+          directory=Path("app/build/test-results/testDebugUnitTest")
+          path=directory/("TEST-"+cls+".xml")
+          assert directory.is_dir() and not directory.is_symlink()
+          assert sorted(directory.glob("TEST-*.xml"))==[path]
+          assert path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=65536
+          raw=path.read_bytes()
+          assert 0<len(raw)<=65536 and b"<!DOCTYPE" not in raw and b"<!ENTITY" not in raw
+          suite=ET.fromstring(raw)
+          assert suite.tag=="testsuite" and suite.attrib["name"]==cls
+          assert suite.attrib["tests"]=="10" and all(suite.attrib.get(k)=="0" for k in ("failures","errors","skipped"))
+          cases=suite.findall("testcase")
+          assert len(cases)==10 and len(set(expected))==10
+          assert sorted(c.attrib["name"] for c in cases)==sorted(expected)
+          assert all(c.attrib["classname"]==cls and len(c)==0 for c in cases)
+          assert not any(Path("app/build").rglob("*.apk"))
+          for name in expected: print("VOICE_DRAFT_OWNER_TEST_PASS "+name)
+          print("VOICE_DRAFT_OWNER_TEN_ACTUAL_JVM_TESTS_PASS")
+          PY
+          git diff --exit-code
+          git diff --cached --exit-code
+          worktree_status="$(git status --porcelain)"
+          test -z "$worktree_status"
