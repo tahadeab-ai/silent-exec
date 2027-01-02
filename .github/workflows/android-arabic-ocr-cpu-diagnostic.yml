@@ -1,0 +1,138 @@
+name: Arabic OCR host CPU synthetic diagnostic
+on:
+  push:
+    branches: ['qualify/android-arabic-ocr-cpu-9e8dfde5-v2']
+    paths: ['.github/workflows/android-arabic-ocr-cpu-diagnostic.yml']
+permissions:
+  contents: read
+concurrency:
+  group: arabic-ocr-cpu-9e8dfde5-v2
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qualify/android-arabic-ocr-cpu-9e8dfde5-v2' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713 && github.run_attempt == '1' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact first-push and source admission
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B - <<'PY'
+          import json,os,stat,subprocess
+          from pathlib import Path
+          def g(*a): return subprocess.check_output(["git",*a],text=True).strip()
+          def need(ok):
+              if not ok: raise ValueError("OCR exact source HOLD")
+          base="9e8dfde503851a7bd516aa55f0e9b18fe6cafc65"
+          branch="refs/heads/qualify/android-arabic-ocr-cpu-9e8dfde5-v2"
+          script="scripts/arabic_ocr_cpu_diagnostic.py"
+          workflow=".github/workflows/android-arabic-ocr-cpu-diagnostic.yml"
+          pins={".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-scoped-reader-regression.yml":"37b13f55d6bbbb4209914b1b2a027853a38db8ef",".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/release-android.yml":"b6d13d8e5a31343936ba960550301cff264a7956",".github/workflows/release-pc.yml":"21833001364291f96b58433049a588850c1093d8",".github/workflows/release.yml":"5bef56782940745dece03609b6c8349a855d3151","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/core/AttachmentExtractor.kt":"d78dfb0bf921024893d14cead232576058cc3799","android-agent/app/src/main/java/com/silentexec/android/core/ChatAttachmentEvidence.kt":"552e40e76f5bd6a780197ec0754114b30755cb0d","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/androidTest/java/com/silentexec/android/ChatImageOcrEvidenceFixtureTest.kt":"2284699a4eeadceb585093105936474adf7bbc6a"}
+          head=g("rev-parse","HEAD")
+          ev=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(head==os.environ["GITHUB_SHA"] and g("rev-list","--parents","-n","1","HEAD")==head+" "+base)
+          need(ev.get("before")=="0"*40 and ev.get("after")==head and ev.get("ref")==branch and
+               ev.get("created") is True and ev.get("deleted") is False and
+               ev.get("sender",{}).get("login")=="tahadeab-ai" and ev.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1" and
+               os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_REF"]==branch and
+               os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]==
+               "tahadeab-ai/silent-exec/"+workflow+"@"+branch)
+          need(sorted(g("diff","--name-status","--no-renames",base,"HEAD").splitlines())==sorted(["A\t"+script,"A\t"+workflow]))
+          need(len(pins)==14 and all(not g("ls-tree",base,"--",p) for p in (script,workflow)))
+          for path,sha in pins.items():
+              need(stat.S_ISREG(Path(path).lstat().st_mode) and g("rev-parse",base+":"+path)==sha and
+                   g("rev-parse","HEAD:"+path)==sha and g("hash-object","--no-filters",path)==sha)
+          need(g("rev-parse","HEAD:"+script)=="2bc61071497f27d1edad48d1cf9fb01ae87a1cba")
+          for p in (script,workflow):
+              need(stat.S_ISREG(Path(p).lstat().st_mode) and g("hash-object","--no-filters",p)==g("rev-parse","HEAD:"+p))
+          need(not g("status","--porcelain","--untracked-files=all"))
+          print("OCR_CPU_EXACT_SOURCE_PASS pins=14 delta=2")
+          PY
+      - name: Authenticated private inputs then isolated host CPU OCR (no Android)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          script="$(pwd -P)/scripts/arabic_ocr_cpu_diagnostic.py"
+          test "$(git hash-object --no-filters "$script")" = "2bc61071497f27d1edad48d1cf9fb01ae87a1cba"
+          # Only the known disposable GitHub runner's private temp.
+          test "$(realpath -e "$RUNNER_TEMP")" = "$RUNNER_TEMP"
+          test -d "$RUNNER_TEMP"
+          test "$(stat -c %u "$RUNNER_TEMP")" = "$(id -u)"
+          uid="$(id -u)"
+          gid="$(id -g)"
+          old_ns="$(readlink /proc/self/ns/net)"
+          test "$uid" -gt 0
+          work="$(mktemp -d "$RUNNER_TEMP/silentexec-arabic-ocr-cpu.XXXXXXXX")"
+          test "$(stat -c %u "$work")" = "$uid"
+          test "$(stat -c %a "$work")" = 700
+          # Prepare authenticated fixed source inputs only; no global install.
+          # Explicit finite deadline. No retries, no secret environment.
+          # A distinct owned PID namespace bounds acquisition children too;
+          # networking remains available only for the admitted public inputs.
+          /usr/bin/timeout --signal=TERM --kill-after=10s 710s /usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 /usr/bin/unshare --pid --fork --kill-child=SIGKILL --mount-proc /bin/bash -eu -c '
+            test "$(readlink /proc/self/ns/net)" = "$3"
+            test "$(stat -c %u "$2")" = "$4"
+            /usr/bin/setpriv --reuid "$4" --regid "$5" --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs /usr/bin/python3 -I -B "$1" prepare "$2" "$4" "$5"
+            rc=$?
+            exit "$rc"
+          ' bash "$script" "$work" "$old_ns" "$uid" "$gid"
+          # Evaluate only in fresh owner-controlled offline PID+net namespace.
+          # Root namespace shell stays PID1; nonroot worker independently
+          # proves no capabilities, lo down, no routes and exact uid/gid.
+          /usr/bin/timeout --signal=TERM --kill-after=10s 240s /usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 /usr/bin/unshare --net --pid --fork --kill-child=SIGKILL --mount-proc /bin/bash -eu -c '
+            test "$(readlink /proc/self/ns/net)" != "$3"
+            test "$(stat -c %u "$2")" = "$4"
+            /usr/bin/setpriv --reuid "$4" --regid "$5" --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs /usr/bin/python3 -I -B "$1" evaluate "$2" "$3" "$4" "$5"
+            rc=$?
+            exit "$rc"
+          ' bash "$script" "$work" "$old_ns" "$uid" "$gid"
+          # No artifact upload; private synthetic workspace is retained only
+          # for disposable runner lifecycle. Do not recursively delete unknowns.
+          printf '%s\n' OCR_CPU_OWNED_EPHEMERAL_ROOT_RETAINED_NO_UPLOAD
+      - name: Final exact source and product unchanged
+        if: always() && steps.source.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B - <<'PY'
+          import json,os,stat,subprocess
+          from pathlib import Path
+          def g(*a): return subprocess.check_output(["git",*a],text=True).strip()
+          def need(ok):
+              if not ok: raise ValueError("OCR exact source HOLD")
+          base="9e8dfde503851a7bd516aa55f0e9b18fe6cafc65"
+          branch="refs/heads/qualify/android-arabic-ocr-cpu-9e8dfde5-v2"
+          script="scripts/arabic_ocr_cpu_diagnostic.py"
+          workflow=".github/workflows/android-arabic-ocr-cpu-diagnostic.yml"
+          pins={".github/workflows/android-adaptive-integration.yml":"232c504cf59675d484318a1a284532303dd44032",".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac",".github/workflows/android-emulator-smoke.yml":"b7da22aa737d0f420397ee6f88a7060ec948d070",".github/workflows/android-scoped-reader-regression.yml":"37b13f55d6bbbb4209914b1b2a027853a38db8ef",".github/workflows/ci.yml":"e81eef7951300559fc38e5dbb0ff3c03804f09b4",".github/workflows/release-android.yml":"b6d13d8e5a31343936ba960550301cff264a7956",".github/workflows/release-pc.yml":"21833001364291f96b58433049a588850c1093d8",".github/workflows/release.yml":"5bef56782940745dece03609b6c8349a855d3151","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/app/src/main/java/com/silentexec/android/core/AttachmentExtractor.kt":"d78dfb0bf921024893d14cead232576058cc3799","android-agent/app/src/main/java/com/silentexec/android/core/ChatAttachmentEvidence.kt":"552e40e76f5bd6a780197ec0754114b30755cb0d","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt":"e932df72ec05cfcc4bfd9fe436cd8276bbde433d","android-agent/app/src/androidTest/java/com/silentexec/android/ChatImageOcrEvidenceFixtureTest.kt":"2284699a4eeadceb585093105936474adf7bbc6a"}
+          head=g("rev-parse","HEAD")
+          ev=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(head==os.environ["GITHUB_SHA"] and g("rev-list","--parents","-n","1","HEAD")==head+" "+base)
+          need(ev.get("before")=="0"*40 and ev.get("after")==head and ev.get("ref")==branch and
+               ev.get("created") is True and ev.get("deleted") is False and
+               ev.get("sender",{}).get("login")=="tahadeab-ai" and ev.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_EVENT_NAME"]=="push" and os.environ["GITHUB_RUN_ATTEMPT"]=="1" and
+               os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and os.environ["GITHUB_REF"]==branch and
+               os.environ["GITHUB_WORKFLOW_SHA"]==head and os.environ["GITHUB_WORKFLOW_REF"]==
+               "tahadeab-ai/silent-exec/"+workflow+"@"+branch)
+          need(sorted(g("diff","--name-status","--no-renames",base,"HEAD").splitlines())==sorted(["A\t"+script,"A\t"+workflow]))
+          need(len(pins)==14 and all(not g("ls-tree",base,"--",p) for p in (script,workflow)))
+          for path,sha in pins.items():
+              need(stat.S_ISREG(Path(path).lstat().st_mode) and g("rev-parse",base+":"+path)==sha and
+                   g("rev-parse","HEAD:"+path)==sha and g("hash-object","--no-filters",path)==sha)
+          need(g("rev-parse","HEAD:"+script)=="2bc61071497f27d1edad48d1cf9fb01ae87a1cba")
+          for p in (script,workflow):
+              need(stat.S_ISREG(Path(p).lstat().st_mode) and g("hash-object","--no-filters",p)==g("rev-parse","HEAD:"+p))
+          need(not g("status","--porcelain","--untracked-files=all"))
+          print("OCR_CPU_EXACT_SOURCE_PASS pins=14 delta=2")
+          PY
+          printf '%s\n' OCR_CPU_FINAL_CHECKOUT_SOURCE_UNCHANGED
